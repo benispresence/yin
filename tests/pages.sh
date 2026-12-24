@@ -22,7 +22,7 @@ curl -s $url/ | grep -q '"client"' || fail "a program that asks for / gets no JS
 page -D "$dir/head" $url/ >/dev/null
 grep -qi "^content-security-policy: default-src 'none'" "$dir/head" || fail "no content security policy"
 grep -qi "^access-control-allow-origin" "$dir/head" && fail "other sites may read the pages"
-for p in blocks block/1 validators consensus pending; do [ "$(code $url/$p)" = 200 ] || fail "/$p"; done
+for p in blocks block/1 validators time consensus pending; do [ "$(code $url/$p)" = 200 ] || fail "/$p"; done
 for p in block/999999 tx/0x12 address/0x12 accounts send mining; do [ "$(code $url/$p)" = 404 ] || fail "/$p is there"; done
 page "$url/search?q=%3Cscript%3Ealert(1)%3C/script%3E" >"$dir/r"
 grep -q "<script>alert" "$dir/r" && fail "a search can put a script into the page"
@@ -46,6 +46,25 @@ rpc yin_getTransactions "[\"$b\"]" | grep -q '"value":"0x1158e460913d0000"' || f
 page $url/address/$b | grep -q "1.25 YIN" || fail "the explorer lacks the transfer"
 page -d "name=pages test" -o /dev/null "$own/accounts/new" || fail "a new account"
 page "$own/accounts" | grep -q "pages test" || fail "the new account is not there"
+# A time stake: nothing leaves before the owner said yes, and it is there after
+time=0x0000000000000000000000000000000000000947
+fields=(--data-urlencode "from=$a" --data-urlencode "amount=250" --data-urlencode "days=5555")
+page "${fields[@]}" "$own/time/start" >"$dir/r"
+grep -q "with 200% extra for the time" "$dir/r" && grep -q "what 2.778 days earn" "$dir/r" || fail "no page to check a time stake"
+rpc yin_timeStakes "[\"$a\"]" | grep -q '"result":\[\]' || fail "a stake began before the owner said yes"
+page "${fields[@]}" -d sure=yes -o /dev/null -w '%{redirect_url}' "$own/time/start" | grep -q "done=Sent" || fail "starting a time stake"
+for _ in $(seq 20); do rpc yin_timeStakes "[\"$a\"]" | grep -q '"days":"0x15b3"' && break; sleep 0.5; done
+rpc yin_timeStakes "[\"$a\"]" | grep -q '"shares":"0x28a857425466f80000"' || fail "250 YIN for 5555 days are not 750 shares"
+page "$own/time" | grep -q "Your time stakes" || fail "the page lacks the stake"
+page $url/address/$a | grep -q "250 YIN for" || fail "the explorer lacks the stake"
+page $url/time | grep -q "Your time stakes" && fail "everybody sees the owner's page"
+page "${fields[@]/5555/5556}" "$own/time/start" -o /dev/null -w '%{redirect_url}' | grep -q "problem=" || fail "5556 days"
+page -d id=1 "$own/time/end" | grep -q "You get" || fail "no page to check the end of a stake"
+page -d id=1 -d sure=yes -o /dev/null "$own/time/end"
+for _ in $(seq 20); do rpc yin_timeStakes "[\"$a\"]" | grep -q '"result":\[\]' && break; sleep 0.5; done
+rpc yin_timeStakes "[\"$a\"]" | grep -q '"result":\[\]' || fail "ending the stake"
+rpc yin_timeStaking '[]' | grep -q '"staked":"0x0"' || fail "coins stayed in the contract"
+echo "time staking: starts and ends from the owner's pages"
 echo "controls: only the owner's address and pages can use them"
 
 # After a restart, on an address that others can reach

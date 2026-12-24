@@ -11,6 +11,12 @@ pub const MAX_TX_GAS: u64 = 1 << 24;
 
 pub const LEANSPHINCS_VERIFIER: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0xa3];
 
+/// The contract that keeps the time stakes: 0x..0947, next to the validators'.
+pub const TIME: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x47];
+
+/// The longest time stake, in days.
+pub const MAX_DAYS: u64 = 5555;
+
 /// The contract that checks a frame transaction's deadline.
 pub const EXPIRY_VERIFIER: Address = [
     0x81, 0x41, 0x3f, 0x0c, 0xf1, 0x2e, 0x9b, 0x6a, 0x49, 0xb1, 0xd0, 0x43, 0x9e, 0x08, 0x1c, 0x57, 0x7d, 0x57, 0xff,

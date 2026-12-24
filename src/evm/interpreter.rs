@@ -515,7 +515,7 @@ impl<'a> Evm<'a> {
                         self.state.set_balance(&m.address, U256::ZERO);
                         self.state.credit(&heir, balance);
                     } else if created {
-                        self.state.set_balance(&m.address, U256::ZERO);
+                        self.state.destroy_balance(&m.address);
                     }
                     if created {
                         self.state.destruct(&m.address);

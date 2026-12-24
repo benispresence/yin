@@ -9,11 +9,12 @@ use crate::evm::{frames, Env, MAX_TX_GAS};
 use crate::json::{data, object, quantity, text, Json};
 use crate::node::{spawn, Node};
 use crate::state::{Account, Address, Log, State, World};
+use crate::timestake::{self, TimeStake, Totals};
 use crate::trie::{EMPTY_ROOT, H256};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
 use crate::keys::Signer;
-use crate::{ethash, hex, history, json, keys, schedule, stake, ui, wallet};
+use crate::{ethash, hex, history, json, keys, schedule, shares, stake, ui, wallet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -124,6 +125,9 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_schedule", &["from", "count"], "Which heights are proof of work and which are proof of stake."),
     ("yin_validators", &["block?"], "The proof-of-stake validators."),
     ("yin_accountKey", &["address", "block?"], "Which key controls an account."),
+    ("yin_timeStaking", &["block?"], "Staking for time: the day, its reward, all shares, and the price of a share."),
+    ("yin_timeStakes", &["address", "block?"], "An account's time stakes, and what ending each one would pay now."),
+    ("yin_quoteTimeStake", &["amount", "days"], "What a new time stake would get: its shares, its end, and what a day pays if nothing else changes."),
     ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
 ];
 
@@ -437,15 +441,27 @@ fn apply_overrides(world: &mut World, overrides: &Json) -> Option<()> {
     Some(())
 }
 
+/// What a transaction finds in the block after another one: if a new day of
+/// time staking has begun by now, it is open.
+fn next_block(node: &Node, which: Option<&Json>) -> Result<(World, Env), Fault> {
+    let (entry, world) = world_at(node, which)?;
+    let chain = node.chain.lock().unwrap();
+    let soonest = entry.block.header.timestamp + 1;
+    let time = if chain.head().hash == entry.hash { now().max(soonest) } else { soonest };
+    let env = chain.env(&entry, entry.block.header.coinbase, time, entry.block.header.gas_limit);
+    let config = chain.config.clone();
+    drop(chain);
+    let mut state = State::new(world);
+    timestake::open_day(&mut state, &config, time);
+    Ok((state.commit(), env))
+}
+
 /// The call of a request, with the state and the block that it runs in.
 fn prepare_call(node: &Node, params: &[Json]) -> Result<(Tx, World, Env), Fault> {
-    let (entry, mut world) = world_at(node, arg(params, 1))?;
     let call = arg(params, 0).ok_or_else(|| invalid("expected a transaction"))?;
-    let chain = node.chain.lock().unwrap();
-    let mut tx = read_call(call, chain.config.chain_id).ok_or_else(|| invalid("invalid transaction"))?;
-    let time = now().max(entry.block.header.timestamp + 1);
-    let env = chain.env(&entry, entry.block.header.coinbase, time, entry.block.header.gas_limit);
-    drop(chain);
+    let chain_id = node.chain.lock().unwrap().config.chain_id;
+    let mut tx = read_call(call, chain_id).ok_or_else(|| invalid("invalid transaction"))?;
+    let (mut world, env) = next_block(node, arg(params, 1))?;
     if tx.gas == 0 || tx.gas > MAX_TX_GAS {
         tx.gas = MAX_TX_GAS;
     }
@@ -970,6 +986,115 @@ fn account_key(node: &Node, params: &[Json]) -> Answer {
     ]))
 }
 
+/// A time stake and what ending it would pay now.
+pub struct TimeValue {
+    pub stake: TimeStake,
+    pub back: U256,
+    pub payout: U256,
+    pub penalty: U256,
+}
+
+/// How many of an account's time stakes are shown.
+const SHOWN_STAKES: u64 = 200;
+
+fn time_state(node: &Node, which: Option<&Json>) -> Result<(Totals, World, Env), Fault> {
+    let (world, env) = next_block(node, which)?;
+    let totals = Totals::read(world.get(&timestake::TIME)).ok_or_else(|| server("there is no time staking here"))?;
+    Ok((totals, world, env))
+}
+
+fn time_values(node: &Node, owner: &Address, which: Option<&Json>) -> Result<(Totals, Vec<TimeValue>), Fault> {
+    let (totals, world, env) = time_state(node, which)?;
+    let contract = world.get(&timestake::TIME).cloned().unwrap_or_else(Account::empty);
+    let mut out = Vec::new();
+    for stake in timestake::stakes_of(&contract, owner, SHOWN_STAKES) {
+        // The contract's own answer, so that this can't differ from it.
+        let ask = timestake::call("stakeValue(uint256)", stake.id);
+        let tx = Tx { gas: MAX_TX_GAS, ..a_call([0; 20], Some(timestake::TIME), U256::ZERO, ask) };
+        let done = simulate(&tx, &world, &env)?;
+        let word = |i: usize| done.output.get(32 * i..32 * i + 32).map_or(U256::ZERO, U256::from_be);
+        if !done.success {
+            return Err(failed(&done));
+        }
+        out.push(TimeValue { stake, back: word(0), payout: word(1), penalty: word(2) });
+    }
+    Ok((totals, out))
+}
+
+/// Time staking as the next block would find it, for the pages.
+pub fn time_totals(node: &Node) -> Option<Totals> {
+    Some(time_state(node, None).ok()?.0)
+}
+
+pub fn time_stakes_of(node: &Node, owner: &Address) -> Vec<TimeValue> {
+    time_values(node, owner, None).map_or(Vec::new(), |v| v.1)
+}
+
+fn time_staking(node: &Node, params: &[Json]) -> Answer {
+    let (t, ..) = time_state(node, arg(params, 0))?;
+    Ok(object(vec![
+        ("contract", data(&timestake::TIME)),
+        ("day", quantity(t.today)),
+        ("daySeconds", quantity(t.day_length)),
+        ("nextDayTime", quantity(t.time_of(t.today + 1))),
+        ("minDays", quantity(1)),
+        ("maxDays", quantity(shares::MAX_DAYS)),
+        ("supply", big(t.supply)),
+        ("dayReward", big(t.pot())),
+        ("penalties", big(t.pool)),
+        ("shareRate", big(t.rate)),
+        ("activeShares", big(shares::shares(t.active))),
+        ("pendingShares", big(shares::shares(t.pending))),
+        ("ownerlessShares", big(shares::shares(shares::reserve(t.supply, t.rate)))),
+        ("staked", big(t.locked)),
+        ("stakesEver", quantity(t.last_id)),
+    ]))
+}
+
+fn time_stakes(node: &Node, params: &[Json]) -> Answer {
+    let (t, list) = time_values(node, &arg_address(params, 0)?, arg(params, 1))?;
+    let show = |v: &TimeValue| {
+        let s = &v.stake;
+        object(vec![
+            ("id", quantity(s.id)),
+            ("owner", data(&s.owner)),
+            ("amount", big(s.amount)),
+            ("days", quantity(s.days)),
+            ("shares", big(shares::shares(s.units))),
+            ("firstDay", quantity(s.first)),
+            ("endDay", quantity(s.end())),
+            ("endTime", quantity(t.time_of(s.end()))),
+            ("state", text(s.state(t.today))),
+            ("payout", big(v.payout)),
+            ("penalty", big(v.penalty)),
+            ("value", big(v.back)),
+        ])
+    };
+    Ok(Json::Array(list.iter().map(show).collect()))
+}
+
+fn quote_time_stake(node: &Node, params: &[Json]) -> Answer {
+    let amount = arg(params, 0).and_then(|v| v.u256()).ok_or_else(|| invalid("expected an amount"))?;
+    let days = arg_number(params, 1)?;
+    if days == 0 || days > shares::MAX_DAYS {
+        return Err(invalid("a time stake is for 1 to 5555 days"));
+    }
+    if amount.to_u128().is_none() {
+        return Err(invalid("there are not so many coins"));
+    }
+    let (t, ..) = time_state(node, None)?;
+    let units = t.units_for(amount, days);
+    Ok(object(vec![
+        ("shares", big(shares::shares(units))),
+        ("bonusBps", quantity(shares::bonus(days))),
+        ("firstDay", quantity(t.today + 1)),
+        ("endDay", quantity(t.today + 1 + days)),
+        ("endTime", quantity(t.time_of(t.today + 1 + days))),
+        ("dayPayout", big(t.day_payout(units))),
+        ("penaltyDays", quantity(timestake::penalty_days(days))),
+    ]))
+}
+
 fn schedule_of(node: &Node, params: &[Json]) -> Answer {
     let (from, count) = (arg_number(params, 0)?, arg_number(params, 1)?.min(1000));
     let t = node.chain.lock().unwrap().config.transition;
@@ -996,6 +1121,7 @@ fn schema(name: &str) -> Json {
             ("type", text("object")),
             ("description", text("Any of fromBlock, toBlock, blockHash, address, topics")),
         ]),
+        "amount" => string("An amount in wei, in decimal or in hexadecimal with 0x"),
         "stateOverrides" => object(vec![("type", text("object"))]),
         "slots" | "rewardPercentiles" => object(vec![("type", text("array"))]),
         _ => any("A number, in decimal or in hexadecimal with 0x"),
@@ -1221,6 +1347,9 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_schedule" => schedule_of(node, params)?,
         "yin_validators" => validators(node, params)?,
         "yin_accountKey" => account_key(node, params)?,
+        "yin_timeStaking" => time_staking(node, params)?,
+        "yin_timeStakes" => time_stakes(node, params)?,
+        "yin_quoteTimeStake" => quote_time_stake(node, params)?,
         "yin_getTransactions" => transactions_of(node, params)?,
         _ => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
     })

@@ -52,3 +52,13 @@ value l0 l1 l2 l3 = l0 + 2 ^ 64 * l1 + 2 ^ 128 * l2 + 2 ^ 192 * l3
 -- The gas that a transaction pays for.
 abbrev pub charge : (spent refund floor limit : ℕ) → ℕ
 charge spent refund floor limit = min (max (spent - min refund (spent / 5)) floor) limit
+
+-- ---- Staking for time
+
+-- What a day counts for in a stake of so many days.
+abbrev pub weight : ℕ → ℕ
+weight days = 1820 + min (days - 1) 3640
+
+-- The reward of a day: 3.69% of the supply for each 364 days.
+abbrev pub day_reward : ℕ → ℕ
+day_reward supply = supply * 10000 / 100448995

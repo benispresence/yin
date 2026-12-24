@@ -6,7 +6,7 @@ use crate::predeploys;
 use crate::stake::{validator_slot, STAKING};
 use crate::state::{Account, Address, World};
 use crate::u256::U256;
-use crate::hex;
+use crate::{hex, timestake};
 use std::sync::Arc;
 
 /// 10^18
@@ -20,6 +20,8 @@ pub struct Config {
     /// The time between blocks that the chain aims for, in seconds. It is also
     /// the length of a proof-of-stake round.
     pub slot: u64,
+    /// How long a day of time staking is, in seconds.
+    pub day: u64,
     /// How many blocks it takes to go from 100% proof of work to 50/50.
     pub transition: u64,
     pub gas_limit: u64,
@@ -54,6 +56,7 @@ impl Config {
             chain_id: 946,
             genesis_time: 1_798_761_600, // 2027-01-01T00:00:00Z
             slot: 12,
+            day: 86_400,
             transition: YEAR,
             gas_limit: 30_000_000,
             base_fee: 1_000_000_000,
@@ -79,6 +82,7 @@ impl Config {
             chain_id: 94646,
             genesis_time: 1_766_534_400,
             slot,
+            day: 60,
             transition,
             gas_limit: 30_000_000,
             base_fee: 1_000_000_000,
@@ -97,6 +101,7 @@ impl Config {
             account.balance = *v;
             world.put(a, account);
         }
+        let coins = self.alloc.iter().fold(U256::ZERO, |sum, a| sum.wadd(a.1));
         let mut deploy = |at: Address, code: &str| {
             let code = hex::decode(code).expect("a predeploy's code is hexadecimal");
             let mut account = Account::empty();
@@ -117,9 +122,18 @@ impl Config {
                     account.balance = stake.wmul(n);
                 }
             }
+            if at == timestake::TIME {
+                let staked = COIN.wmul(U256::from_u64(32 * self.validators.len() as u64));
+                for (slot, v) in timestake::genesis(self, coins.wadd(staked)) {
+                    if !v.is_zero() {
+                        account.storage.insert(&keccak256(&slot.to_be()), v);
+                    }
+                }
+            }
             world.put(&at, account);
         };
         deploy(STAKING, predeploys::STAKING);
+        deploy(timestake::TIME, predeploys::TIME_STAKING);
         deploy(hex::address("ca11bde05977b3631167028862be2a173976ca11").expect("an address"), predeploys::MULTICALL3);
         deploy(hex::address("4e59b44847b379578588920ca78fbf26c0b4956c").expect("an address"), predeploys::CREATE2_FACTORY);
         deploy(crate::evm::EXPIRY_VERIFIER, predeploys::EXPIRY);

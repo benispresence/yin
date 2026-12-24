@@ -1,0 +1,235 @@
+-- Staking for time: longer pays better. Whoever stakes coins once for long ends with at least as
+-- much as somebody who stakes the same coins over and over from the same day on, however they
+-- choose the shorter lengths and the pauses, and whether they end stakes early, late or on time.
+--
+-- The model takes its arithmetic from contracts/YinTimeStaking.sol and src/shares.rs, with the
+-- same rounding. It holds for whatever a day pays, so also for whatever others do.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, suc, zero
+from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le, le_of_mul-le-mul_left, lt-mul-div-succ, mul-add,
+    mul-div-le, mul-le-mul_left, mul-le-mul_right, div-mul-le_self
+from Rattle.yin.specs use weight
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ap, ◌∙◌
+
+-- ---- The weight of a day
+
+pub longer_counts_more : (a b : ℕ) → a ≤ b → weight a ≤ weight b
+longer_counts_more a b more = omega
+
+-- Up to 3641 days, each further day adds something.
+pub each_day_adds : (a b : ℕ) → 0 < a → a < b → a ≤ 3640 → weight a < weight b
+each_day_adds a b some more below = omega
+
+pub at_most_three_times : (days : ℕ) → (1820 ≤ weight days) × (weight days ≤ 3 * 1820)
+at_most_three_times days = omega
+
+-- ---- The amount
+
+-- Bigger doesn't pay better: two stakes get what one stake of both amounts gets, up to rounding
+-- by a single part in 10^18 of a share.
+pub size_changes_nothing : (a b one rate : ℕ) → 0 < rate
+    → (a * one / rate + b * one / rate ≤ (a + b) * one / rate)
+      × ((a + b) * one / rate ≤ a * one / rate + b * one / rate + 1)
+size_changes_nothing a b one rate some =
+    let x = a * one in
+    let y = b * one in
+    let both : (a + b) * one ≡ x + y = grind in
+    let p = x / rate in
+    let q = y / rate in
+    let low : (p + q) * rate ≤ x + y = grind_qf (div-mul-le_self x rate, div-mul-le_self y rate) in
+    let high : x + y < (p + q + 2) * rate =
+        grind_qf (lt-mul-div-succ x some, lt-mul-div-succ y some) in
+    ( grind_qf (both, (le-div_iff_mul-le {x = p + q} {y = x + y} some).1 low)
+    , grind_qf (both, (div-lt_iff_lt-mul {x = x + y} {y = p + q + 2} some).1 high))
+
+-- ---- Over and over
+
+-- A wei has `parts` parts (2^96), and the share rate is the price of `one` base (10^18). On day d
+-- each unit earns `earned d` parts.
+mod _ (parts one : ℕ) (divides : 0 < parts) (earned : ℕ → ℕ) (launch : ℕ) (priced : 0 < launch) where
+
+  -- What a unit has earned before a day begins.
+  abbrev pub per_unit : ℕ → ℕ
+  per_unit zero = 0
+  per_unit (suc d) = per_unit d + earned d
+
+  -- The share rate of a day. It rises by what the longest stakes earned, rounded up.
+  abbrev pub rate : ℕ → ℕ
+  rate zero = launch
+  rate (suc d) = rate d + (earned d * 5460 * one + (parts - 1)) / parts
+
+  abbrev pub base : (amount day : ℕ) → ℕ
+  base amount day = amount * one / rate day
+
+  -- What a stake for `days` earns that starts on `day` and serves the `served` days after it.
+  abbrev pub payout : (amount day days served : ℕ) → ℕ
+  payout amount day days served =
+      base amount day * weight days * (per_unit (day + 1 + served) - per_unit (day + 1)) / parts
+
+  -- Stakes in a row. Each one waits some days and then takes all coins. It is for some days, and
+  -- serves as many or fewer. In the end it loses something: a penalty for ending early or late,
+  -- the fees, or whatever its owner spends.
+  abbrev pub Stakes : Type 0
+  Stakes = List (ℕ × ℕ × ℕ × ℕ)
+
+  abbrev pub last_day : Stakes → ℕ → ℕ
+  last_day [] day = day
+  last_day ((wait, days, served, lost) ∷ rest) day = last_day rest (day + wait + 1 + served)
+
+  abbrev pub held : Stakes → (day amount : ℕ) → ℕ
+  held [] day amount = amount
+  held ((wait, days, served, lost) ∷ rest) day amount =
+      held rest (day + wait + 1 + served) (amount + payout amount (day + wait) days served - lost)
+
+  -- No stake of the row is for more than n days.
+  abbrev pub UpTo : ℕ → Stakes → Type 0
+  UpTo n [] = 0 ≤ n
+  UpTo n ((wait, days, served, lost) ∷ rest) = (days ≤ n) × UpTo n rest
+
+  earns : (d n : ℕ) → per_unit d ≤ per_unit (d + n)
+  earns d zero = grind
+  earns d (suc n) = grind (earns d n)
+
+  dearer : (d n : ℕ) → rate d ≤ rate (d + n)
+  dearer d zero = grind
+  dearer d (suc n) = grind (dearer d n)
+
+  has_price : (d : ℕ) → 0 < rate d
+  has_price d = grind (dearer 0 d)
+
+  rounded_up : (x : ℕ) → x ≤ parts * ((x + (parts - 1)) / parts)
+  rounded_up x = grind_qf (lt-mul-div-succ (x + (parts - 1)) divides)
+
+  -- The rate keeps up with what the longest stakes earn.
+  keeps_up : (d n : ℕ)
+      → parts * rate d + 5460 * one * per_unit (d + n) ≤ parts * rate (d + n) + 5460 * one * per_unit d
+  keeps_up d zero = grind
+  keeps_up d (suc n) = grind (keeps_up d n, rounded_up (earned (d + n) * 5460 * one))
+
+  -- So what a stake pays out buys no more base than the stake had.
+  no_more_base : (b w amount r0 r1 gain : ℕ) → w ≤ 5460
+      → amount * one < (b + 1) * r0
+      → parts * r0 + 5460 * one * gain ≤ parts * r1
+      → (amount + b * w * gain / parts) * one < (b + 1) * r1
+  no_more_base b w amount r0 r1 gain most bought rose =
+      let q = b * w * gain / parts in
+      let paid : parts * q ≤ b * w * gain = mul-div-le (b * w * gain) parts in
+      let less : b * w * gain ≤ b * 5460 * gain = mul-le-mul_right gain (mul-le-mul_left b most) in
+      let as_rate : parts * q * one ≤ b * 5460 * gain * one = mul-le-mul_right one (grind_qf (paid, less)) in
+      let times : b * (parts * r0 + 5460 * one * gain) ≤ b * (parts * r1) = mul-le-mul_left b rose in
+      let scaled : parts * (q * one + b * r0) ≤ parts * (b * r1) = grind_qf (as_rate, times) in
+      let covered : q * one + b * r0 ≤ b * r1 = le_of_mul-le-mul_left scaled divides in
+      let higher : r0 ≤ r1 = le_of_mul-le-mul_left {k = parts} (grind_qf rose) divides in
+      grind_qf (covered, higher, bought)
+
+  two_roundings : (x y : ℕ) → x / parts + y / parts ≤ (x + y) / parts
+  two_roundings x y =
+      (le-div_iff_mul-le {x = x / parts + y / parts} {y = x + y} divides).1
+        (grind_qf (div-mul-le_self x parts, div-mul-le_self y parts))
+
+  smaller : (x y : ℕ) → x ≤ y → x / parts ≤ y / parts
+  smaller x y less =
+      (le-div_iff_mul-le {x = x / parts} {y = y} divides).1 (omega (div-mul-le_self x parts, less))
+
+  ends_later : (stakes : Stakes) (day : ℕ) → day ≤ last_day stakes day
+  ends_later [] day = omega
+  ends_later ((wait, days, served, lost) ∷ rest) day = omega (ends_later rest (day + wait + 1 + served))
+
+  -- Both parts of the time lie within the whole.
+  within : (d wait served last : ℕ) → d + wait + 1 + served ≤ last
+      → (per_unit (d + wait + 1 + served) - per_unit (d + wait + 1))
+          + (per_unit last - per_unit (d + wait + 1 + served + 1))
+        ≤ per_unit last - per_unit (d + 1)
+  within d wait served last inside =
+      let first = d + wait + 1 in
+      let end = first + served in
+      let a : per_unit (d + 1) ≤ per_unit first = grind (earns (d + 1) wait) in
+      let b : per_unit first ≤ per_unit end = earns first served in
+      let c : per_unit end ≤ per_unit (end + 1) = earns end 1 in
+      let e : per_unit end ≤ per_unit last = grind (earns end (last - end)) in
+      omega (a, b, c, e)
+
+  -- Stakes in a row whose coins buy at most b base on their first day, and that all end by a last
+  -- day, earn at most what b base earns in that whole time at the weight of n days.
+  at_most : (n b last : ℕ) (stakes : Stakes) (day amount : ℕ) → UpTo n stakes
+      → amount * one < (b + 1) * rate day → last_day stakes day ≤ last
+      → held stakes day amount
+        ≤ amount + b * weight n * (per_unit last - per_unit (day + 1)) / parts
+  at_most n b last [] day amount short bought ends = omega
+  at_most n b last ((wait, days, served, lost) ∷ rest) day amount (short, shorter) bought ends =
+      let start = day + wait in
+      let end = start + 1 + served in
+      let had = base amount start in
+      let gain = per_unit end - per_unit (start + 1) in
+      let paid = had * weight days * gain / parts in
+      let later = per_unit last - per_unit (end + 1) in
+      let whole = per_unit last - per_unit (day + 1) in
+      let price : 0 < rate start = has_price start in
+      let still : amount * one < (b + 1) * rate start =
+          grind_qf (bought, mul-le-mul_left (b + 1) (dearer day wait)) in
+      let no_more : had < b + 1 = (div-lt_iff_lt-mul {x = amount * one} {y = b + 1} price).1 still in
+      let own : amount * one < (had + 1) * rate start = grind_qf (lt-mul-div-succ (amount * one) price) in
+      let up : per_unit start ≤ per_unit (start + 1) = earns start 1 in
+      let on : per_unit (start + 1) ≤ per_unit end = earns (start + 1) served in
+      let rose : parts * rate start + 5460 * one * gain ≤ parts * rate end =
+          let far : parts * rate start + 5460 * one * per_unit end ≤ parts * rate end + 5460 * one * per_unit start =
+              grind (keeps_up start (1 + served)) in
+          let split : 5460 * one * per_unit end ≡ 5460 * one * gain + 5460 * one * per_unit (start + 1) =
+              let whole : per_unit end ≡ gain + per_unit (start + 1) = omega on in
+              ap (λ u. 5460 * one * u) whole ∙ mul-add (5460 * one) gain (per_unit (start + 1)) in
+          omega (far, split, mul-le-mul_left (5460 * one) up) in
+      let light : weight days ≤ 5460 = omega in
+      let now : (amount + paid) * one < (had + 1) * rate end =
+          no_more_base had (weight days) amount (rate start) (rate end) gain light own rose in
+      let next : (amount + paid - lost) * one < (b + 1) * rate end =
+          let fewer : (amount + paid - lost) * one ≤ (amount + paid) * one = mul-le-mul_right one omega in
+          let most : had + 1 ≤ b + 1 = omega no_more in
+          let more : (had + 1) * rate end ≤ (b + 1) * rate end = mul-le-mul_right (rate end) most in
+          omega (fewer, now, more) in
+      let then : held rest end (amount + paid - lost) ≤ amount + paid - lost + b * weight n * later / parts =
+          at_most n b last rest end (amount + paid - lost) shorter next ends in
+      let part : paid ≤ b * weight n * gain / parts =
+          let fewer : had ≤ b = omega no_more in
+          let wide : had * weight days ≤ b * weight n =
+              omega (mul-le-mul_right (weight days) fewer, mul-le-mul_left b (longer_counts_more days n short)) in
+          smaller (had * weight days * gain) (b * weight n * gain) (mul-le-mul_right gain wide) in
+      let fits : b * weight n * gain + b * weight n * later ≤ b * weight n * whole =
+          let in_time : gain + later ≤ whole = within day wait served last (omega (ends_later rest end, ends)) in
+          grind_qf (mul-le-mul_left (b * weight n) in_time) in
+      omega ( then, part, two_roundings (b * weight n * gain) (b * weight n * later)
+            , smaller (b * weight n * gain + b * weight n * later) (b * weight n * whole) fits)
+
+  bought_now : (amount day : ℕ) → amount * one < (base amount day + 1) * rate day
+  bought_now amount day = grind_qf (lt-mul-div-succ (amount * one) (has_price day))
+
+  -- One stake for n days pays at least as much as any row of stakes for up to n days in that time.
+  pub longer_pays_better : (stakes : Stakes) (n day amount : ℕ) → UpTo n stakes
+      → last_day stakes day ≤ day + 1 + n
+      → held stakes day amount ≤ amount + payout amount day n n
+  longer_pays_better stakes n day amount short ends =
+      at_most n (base amount day) (day + 1 + n) stakes day amount short (bought_now amount day) ends
+
+  -- If they are for up to m days, they get no more than the weight of m days gives, where the one
+  -- stake gets the weight of n. For one day over and over, that is at most a third of what a stake
+  -- for 3641 days or more gets.
+  pub short_ones_get_less : (stakes : Stakes) (m n day amount : ℕ) → UpTo m stakes
+      → last_day stakes day ≤ day + 1 + n
+      → weight n * (held stakes day amount - amount) ≤ weight m * (payout amount day n n + 1)
+  short_ones_get_less stakes m n day amount short ends =
+      let b = base amount day in
+      let time = per_unit (day + 1 + n) - per_unit (day + 1) in
+      let few : held stakes day amount - amount ≤ b * weight m * time / parts =
+          omega (at_most m b (day + 1 + n) stakes day amount short (bought_now amount day) ends) in
+      let low : parts * (b * weight m * time / parts) ≤ b * weight m * time =
+          mul-div-le (b * weight m * time) parts in
+      let high : b * weight n * time < parts * (payout amount day n n + 1) =
+          lt-mul-div-succ (b * weight n * time) divides in
+      let left : weight n * (held stakes day amount - amount) ≤ weight n * (b * weight m * time / parts) =
+          mul-le-mul_left (weight n) few in
+      let a : weight n * (parts * (b * weight m * time / parts)) ≤ weight n * (b * weight m * time) =
+          mul-le-mul_left (weight n) low in
+      let c : weight m * (b * weight n * time) ≤ weight m * (parts * (payout amount day n n + 1)) =
+          mul-le-mul_left (weight m) (omega high) in
+      let scaled : parts * (weight n * (b * weight m * time / parts)) ≤ parts * (weight m * (payout amount day n n + 1)) =
+          grind_qf (a, c) in
+      omega (left, le_of_mul-le-mul_left scaled divides)

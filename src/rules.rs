@@ -65,3 +65,22 @@ pub fn charge(spent: u64, refund: u64, floor: u64, limit: u64) -> u64 {
     let due = if left < floor { floor } else { left };
     if due < limit { due } else { limit }
 }
+
+/// What each day of a time stake counts for, by the days that it was started
+/// for: 1820 for one day and 1 more for every further day, up to three times
+/// as much. So longer pays better, and the amount changes nothing.
+pub fn weight(days: u64) -> u64 {
+    if days <= 1 {
+        1820
+    } else if days <= 3640 {
+        1819 + days
+    } else {
+        5460
+    }
+}
+
+/// The reward of all time stakes for one day: 3.69% of the supply for each 364
+/// days, as in HEX. The product can't overflow, as it is made in two parts.
+pub fn day_reward(supply: u128) -> u128 {
+    supply / 100_448_995 * 10_000 + supply % 100_448_995 * 10_000 / 100_448_995
+}

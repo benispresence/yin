@@ -1,6 +1,6 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, Fields, Page, View};
+use super::{explorer, time, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::Profile;
@@ -29,7 +29,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         "/send" => (String::from("Send"), send_form(v, q.get("from"))),
         "/deploy" => (String::from("Deploy a contract"), deploy_form(v, q.get("from"))),
         "/mining" => (String::from("Mining"), mining(v)),
-        "/staking" => (String::from("Staking"), staking(v)),
+        "/staking" => (String::from("Validating"), staking(v)),
         "/network" => (String::from("Network"), network(v)),
         _ => return None,
     })
@@ -37,8 +37,8 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
 
 // What the node has
 
-struct Held {
-    account: Address,
+pub struct Held {
+    pub account: Address,
     name: String,
     open: bool,
     left: u64,
@@ -46,7 +46,7 @@ struct Held {
     balance: U256,
 }
 
-fn held(v: &View) -> Vec<Held> {
+pub fn held(v: &View) -> Vec<Held> {
     let mut out = Vec::new();
     for a in v.node.accounts.lock().unwrap().iter() {
         out.push(Held {
@@ -66,7 +66,7 @@ fn held(v: &View) -> Vec<Held> {
 }
 
 /// A choice between the owner's accounts.
-fn choose(out: &mut Html, field: &'static str, label: &'static str, list: &[Held], chosen: &str) {
+pub fn choose(out: &mut Html, field: &'static str, label: &'static str, list: &[Held], chosen: &str) {
     out.fill("<label for=\"{}\">{}</label><select id=\"{}\" name=\"{}\">", &[field, label, field, field]);
     for h in list {
         let a = hex::encode0x(&h.account);
@@ -80,11 +80,11 @@ fn choose(out: &mut Html, field: &'static str, label: &'static str, list: &[Held
     out.raw("</select>");
 }
 
-fn form(out: &mut Html, v: &View, to: &str) {
+pub fn form(out: &mut Html, v: &View, to: &str) {
     out.fill("<form method=\"post\" action=\"{}{}\">", &[&v.base, to]);
 }
 
-fn button(v: &View, to: &str, field: &str, value: &str, label: &str, class: &str) -> Html {
+pub fn button(v: &View, to: &str, field: &str, value: &str, label: &str, class: &str) -> Html {
     let mut out = Html::new();
     out.fill("<form class=\"inline\" method=\"post\" action=\"{}{}\">", &[&v.base, to]);
     out.fill("<input type=\"hidden\" name=\"{}\" value=\"{}\">", &[field, value]);
@@ -119,7 +119,20 @@ fn overview(v: &View) -> Html {
         Some(_) if threads == 0 => card("mining", "Mining", String::from("On"), String::from("For external miners")),
         Some(_) => card("mining", "Mining", String::from("On"), format!("{} hashes per second", count(rate))),
     }
-    card("staking", "Staking", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
+    let mut locked = U256::ZERO;
+    let mut stakes = 0;
+    for h in &list {
+        for x in rpc::time_stakes_of(v.node, &h.account) {
+            locked = locked.wadd(x.stake.amount);
+            stakes += 1;
+        }
+    }
+    card("time", "Time staking", format!("{} YIN", about(locked, 18, 2)), match stakes {
+        0 => String::from("Lock YIN, and earn more the longer"),
+        1 => String::from("In 1 stake"),
+        n => format!("In {} stakes", n),
+    });
+    card("staking", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
         if running == 0 { String::from("Stake 32 YIN or more") } else { String::from("Validators on this node") }
     });
     card("network", "Peers", count(peers as u64), {
@@ -351,7 +364,7 @@ fn read_code(text: &str) -> Option<Vec<u8>> {
     hex::decode(code.get("object").unwrap_or(code).str()?)
 }
 
-fn amount(q: &Fields) -> Result<U256, String> {
+pub fn amount(q: &Fields) -> Result<U256, String> {
     let given = q.get("amount");
     let given = if given.is_empty() { "0" } else { given };
     parse_units(given, 18).ok_or(String::from("The amount must be a number such as 1.5, with up to 18 decimal places."))
@@ -367,6 +380,19 @@ fn line(out: &mut Html, label: &'static str, value: &str) {
 
 /// Shows what a transaction does and costs, before anything is signed.
 fn review(v: &View, title: &str, to: &str, call: &crate::tx::Tx, fields: &[(&str, &str)]) -> Result<Done, String> {
+    review_with(v, title, to, call, fields, &Html::new(), &Html::new())
+}
+
+/// The same with more facts about the transaction, and a warning.
+pub fn review_with(
+    v: &View,
+    title: &str,
+    to: &str,
+    call: &crate::tx::Tx,
+    fields: &[(&str, &str)],
+    facts: &Html,
+    warning: &Html,
+) -> Result<Done, String> {
     let q = rpc::quote(v.node, call).map_err(|e| format!("This would fail: {}.", e))?;
     let (balance, target) = {
         let chain = v.node.chain.lock().unwrap();
@@ -383,12 +409,17 @@ fn review(v: &View, title: &str, to: &str, call: &crate::tx::Tx, fields: &[(&str
         out.fill("<code>{}</code></dd></div>", &[&hex::encode0x(t)]);
     }
     line(&mut out, "Amount", &format!("{} YIN", units(call.value, 18)));
+    out.add(facts);
     if !call.data.is_empty() {
         line(&mut out, "Data", &format!("{} bytes", count(call.data.len() as u64)));
     }
-    line(&mut out, "Fee", &format!("about {} YIN, and never more than {}", about(q.likely, 18, 6), about(q.most, 18, 6)));
+    line(&mut out, "Fee", &format!(
+        "about {} YIN, and never more than {}",
+        about(q.likely, 18, 6).trim_start_matches('~'),
+        about(q.most, 18, 6).trim_start_matches('~'),
+    ));
     line(&mut out, "Gas", &count(q.gas));
-    out.raw("</dl>");
+    out.raw("</dl>").add(warning);
     let is_new = target.is_none_or(|a| a.nonce == 0 && a.code.is_empty());
     let own = call.to.is_some_and(|t| v.own.iter().any(|o| o.0 == t));
     if call.to.is_some() && is_new && !own {
@@ -411,11 +442,11 @@ fn review(v: &View, title: &str, to: &str, call: &crate::tx::Tx, fields: &[(&str
     Ok(Done::Page(String::from(title), out))
 }
 
-fn sent(hash: &[u8; 32]) -> String {
+pub fn sent(hash: &[u8; 32]) -> String {
     format!("Sent. The transaction is {}", hex::encode0x(hash))
 }
 
-fn sender(q: &Fields) -> Result<Address, String> {
+pub fn sender(q: &Fields) -> Result<Address, String> {
     hex::address(q.get("from")).ok_or(String::from("Which account should send?"))
 }
 
@@ -530,8 +561,10 @@ fn staking(v: &View) -> Html {
     let keys: Vec<(String, [u8; 32], u64)> =
         v.node.validators.lock().unwrap().iter().map(|r| (r.name.clone(), r.signer.key_hash(), r.signer.remaining())).collect();
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Staking</h1>");
-    out.raw("<p class=\"lead\">A validator locks 32 YIN or more, then makes and votes on blocks with a key of its own.</p>");
+    out.raw("<section class=\"band\"><h1>Validating</h1>");
+    out.raw("<p class=\"lead\">A validator locks 32 YIN or more, then makes and votes on blocks with a key of its own. ");
+    out.fill("To earn without that, there is <a href=\"{}/time\">time staking</a>. ", &[&v.base]);
+    out.fill("See <a href=\"{}/validators\">all validators</a>.</p>", &[&v.base]);
     if !keys.is_empty() {
         out.raw("<div class=\"scroll\" data-live=\"keys\"><table><thead><tr><th>Key</th><th>State</th>");
         out.raw("<th class=\"n\">Stake</th><th class=\"n\">Signatures left</th><th></th></tr></thead><tbody>");
@@ -796,6 +829,8 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/staking/withdraw" => shown("/staking", on_stake(v, q, "withdraw(uint256)")),
         "/staking/remove" => told("/staking", remove_validator(v, q)),
         "/staking/fees" => told("/staking", set_fees(v, q)),
+        "/time/start" => shown("/time", time::start(v, q)),
+        "/time/end" => shown("/time", time::end(v, q)),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

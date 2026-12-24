@@ -13,9 +13,10 @@ use crate::keys::{sign_tx, Signer};
 use crate::rlp;
 use crate::stake::{self, Finality, Validator, EPOCH, STAKING};
 use crate::state::{Account, Address, State, World};
+use crate::timestake::{self, Totals, TIME};
 use crate::tx::{Frame, Tx, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
-use crate::{ethash, hex, schedule, wallet};
+use crate::{ethash, hex, rules, schedule, wallet};
 use std::sync::Arc;
 
 fn big(v: u64) -> U256 {
@@ -108,7 +109,16 @@ impl Net {
 
     fn add(&mut self, block: Block) -> Result<bool, Refused> {
         let trusted = !block.header.is_stake();
-        self.chain.import(block, trusted)
+        let done = self.chain.import(block, trusted);
+        // No block makes or loses a coin that the chain doesn't count.
+        let mut coins = U256::ZERO;
+        self.chain.head_world().accounts.each(|a| coins = coins.wadd(a.balance));
+        assert_eq!(self.time().supply, coins, "at block {}", self.chain.head().block.header.number);
+        done
+    }
+
+    fn time(&self) -> Totals {
+        Totals::read(self.chain.head_world().get(&TIME)).unwrap()
     }
 
     fn vote(&mut self) {
@@ -342,6 +352,9 @@ fn blocks_come_back_from_disk() {
         assert_eq!(again.chain.open(&path).unwrap(), 50);
         assert_eq!(again.chain.head().hash, head);
         assert_eq!(again.chain.finalized, finalized);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), whole as u64);
+        // Another network doesn't touch the file.
+        assert!(Net::new(11).chain.open(&path).is_err());
         assert_eq!(std::fs::metadata(&path).unwrap().len(), whole as u64);
         std::fs::remove_file(&path).unwrap();
     });
@@ -821,6 +834,80 @@ fn a_validator_joins_and_leaves() {
         assert_eq!(state.balance(&STAKING), U256::ZERO);
         assert!(!execute(&mut state, &env, &withdraw(4), Checks::Full).unwrap().success);
         assert!(stake::read_validators(state.commit().get(&STAKING)).is_empty());
+    });
+}
+
+/// The first block of a day ends the one before, whoever makes it, and no
+/// transaction can.
+#[test]
+fn blocks_end_the_days_of_time_stakes() {
+    deep(|| {
+        let mut net = Net::new(4);
+        assert_eq!(net.chain.config.day, 60);
+        let id = net.chain.config.chain_id;
+        let (mut mine, me) = (key(ME), owner(ME));
+        let had = balance(net.chain.head_world(), &me);
+        let mut nonce = 0;
+        let mut send = |net: &mut Net, to: Address, value: U256, input: Vec<u8>| {
+            net.chain.submit(call(&mut mine, id, nonce, to, value, input)).unwrap();
+            nonce += 1;
+        };
+
+        // Blocks come every 12 s, so block 5 is the first of day 1.
+        send(&mut net, TIME, COIN.wmul(big(5000)), timestake::call("stakeStart(uint256)", 3));
+        send(&mut net, TIME, COIN.wmul(big(5000)), timestake::call("stakeStart(uint256)", 200));
+        // Nobody can give the contract coins that belong to no stake.
+        send(&mut net, TIME, COIN, Vec::new());
+        net.run(1);
+        let done: Vec<bool> = net.chain.head().receipts.iter().map(|r| r.success).collect();
+        assert_eq!(done, [true, true, false]);
+        net.run(3);
+        let t = net.time();
+        assert_eq!((t.today, t.active, t.locked), (0, U256::ZERO, COIN.wmul(big(10_000))));
+        assert_eq!(balance(net.chain.head_world(), &TIME), t.locked);
+        net.run(1);
+        let t = net.time();
+        assert_eq!((t.today, t.pending), (1, U256::ZERO));
+        assert!(!t.active.is_zero());
+        // Day 1 pays when day 2 begins, and not before.
+        net.run(4);
+        assert_eq!(balance(net.chain.head_world(), &TIME), t.locked);
+        let supply = net.time().supply;
+        net.run(1);
+        assert_eq!(net.time().today, 2);
+        let paid = balance(net.chain.head_world(), &TIME).wsub(t.locked);
+        let most = U256::from_u128(rules::day_reward(supply.to_u128().unwrap()));
+        assert!(!paid.is_zero() && paid < most);
+
+        // A gap of several days in one block. The stake of 3 days is over at
+        // the beginning of day 4.
+        let block = net.make(1, 12 * 5 * 2);
+        assert_eq!(net.add(block), Ok(true));
+        assert_eq!(net.time().today, 4);
+        send(&mut net, TIME, U256::ZERO, timestake::call("stakeEnd(uint256)", 1));
+        // The one of 200 days ends early, and costs a penalty.
+        send(&mut net, TIME, U256::ZERO, timestake::call("stakeEnd(uint256)", 2));
+        let before = net.time();
+        net.run(1);
+        assert!(net.chain.head().receipts.iter().all(|r| r.success));
+        let t = net.time();
+        assert!(t.active.is_zero() && t.locked.is_zero() && !t.pool.is_zero());
+        assert!(t.supply <= before.supply.wadd(net.chain.config.reward));
+        net.run(5);
+        // Half of the penalty is burned by now, and half waits for stakers.
+        let t = net.time();
+        assert_eq!(t.today, 5);
+        assert!(balance(net.chain.head_world(), &TIME).wsub(t.pool) < big(1000));
+
+        // Coins that go down with a contract are counted too.
+        let frames = wallet::call(&key(ME).public(), None, COIN, vec![0x30, 0xff], 300_000);
+        let mut tx = wallet::build(id, me, 5, big(1), big(100_000_000_000), frames);
+        net.chain.submit(sign_tx(&mut tx, &mut [&mut key(ME)]).unwrap()).unwrap();
+        let before = net.time().supply;
+        net.run(1);
+        assert!(net.chain.head().receipts[0].success);
+        assert!(net.time().supply < before.wadd(net.chain.config.reward).wsub(COIN));
+        assert!(balance(net.chain.head_world(), &me) < had);
     });
 }
 

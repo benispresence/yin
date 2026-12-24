@@ -35,6 +35,19 @@ c=$(field contractAddress <"$dir/r")
 [ "$(cast call "$c" 0x)" = "0x000000000000000000000000${a#0x}" ] || fail "msg.sender is wrong"
 echo "contract: at the address that Foundry predicts, gas $(($(field gasUsed <"$dir/r")))"
 
+# Time staking is a contract like any other for Ethereum's tools.
+time=0x0000000000000000000000000000000000000947
+cast send --unlocked --from "$a" $time 'stakeStart(uint256)' 30 --value 100ether --json >"$dir/r" || fail "stakeStart"
+[ "$(field status <"$dir/r")" = 0x1 ] || fail "stakeStart failed"
+echo "time stake: gas $(($(field gasUsed <"$dir/r")))"
+id=$(cast call $time 'lastId()(uint256)')
+[ "$(cast call $time 'stakeIds(address,uint256,uint256)(uint256[])' "$a" 0 10)" = "[$id]" ] || fail "the stake is not in the list"
+cast call $time 'stakeValue(uint256)(uint256,uint256,uint256)' "$id" >/dev/null || fail "stakeValue"
+cast call --from $b $time 'stakeEnd(uint256)' "$id" >/dev/null 2>&1 && fail "somebody else can end a stake"
+cast send --unlocked --from "$a" $time 'stakeEnd(uint256)' "$id" --json >"$dir/r" || fail "stakeEnd"
+[ "$(field status <"$dir/r")" = 0x1 ] || fail "stakeEnd failed"
+[ "$(cast balance $time)" = 0 ] || echo "note: the day changed in between, so a penalty waits in the contract"
+
 # A key file of its own: receive, send, deploy, and move to a new key.
 "$yin" key new "$dir/one.key" >"$dir/r"
 me=$(awk '/^address/ { print $2 }' "$dir/r")

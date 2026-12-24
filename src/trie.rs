@@ -244,7 +244,25 @@ fn remove<V: Leaf>(node: &Arc<Node<V>>, path: &[u8]) -> Option<Arc<Node<V>>> {
     }
 }
 
+/// Shows every value to `f`.
+#[cfg(test)]
+fn visit<V: Leaf>(node: &Node<V>, f: &mut dyn FnMut(&V)) {
+    match &node.kind {
+        Kind::Leaf { value, .. } => f(value),
+        Kind::Extension { child, .. } => visit(child, f),
+        Kind::Branch { children, value } => {
+            value.iter().for_each(&mut *f);
+            children.iter().flatten().for_each(|c| visit(c, f));
+        }
+    }
+}
+
 impl<V: Leaf> Trie<V> {
+    #[cfg(test)]
+    pub fn each(&self, mut f: impl FnMut(&V)) {
+        self.root.iter().for_each(|n| visit(n, &mut f));
+    }
+
     pub fn new() -> Trie<V> {
         Trie { root: None }
     }

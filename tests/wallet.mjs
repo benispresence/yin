@@ -63,6 +63,21 @@ check(store.accounts[0].used === "0x1", "the signature is counted");
 const raw = JSON.parse(out.rpc.body)[0].params[0];
 check(raw.startsWith("0x06") && raw.length > 5000, "a signed transaction");
 check(reply(out.rpc, store.sent[0].hash).view.html.includes("Waiting"), "it is on its way");
+// Time stakes: the list, starting one and ending one
+const stake = { id: "0x7", owner: me, amount: hex(5e18), days: "0x16c", shares: hex(6e18), firstDay: "0x1", endDay: "0x16d", endTime: hex(1831507200), state: "active", payout: hex(1e16), penalty: hex(6e18), value: "0x0" };
+out = press("go", "stakes");
+check(reply(out.rpc, "0x3b2", "0x8", hex(2e18), history, [stake]).view.html.includes("Until 2028-01-15"), "the stake is in the list");
+press("go", "stake");
+check(press("stake", "", { amount: "1", days: "5556" }).view.html.includes("1 to 5555"), "no stake is longer than 5555 days");
+out = press("stake", "", { amount: "1", days: "5555" });
+check(JSON.parse(out.rpc.body).at(-1).method === "yin_quoteTimeStake", "the node says what a stake gets");
+const terms = { shares: hex(3e18), bonusBps: "0x4e20", firstDay: "0x1", endDay: "0x15b4", endTime: hex(2278713600), dayPayout: hex(1e15), penaltyDays: "0xada" };
+out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", terms);
+check(["200% extra", "2042-03-18", "0.001 YIN a day", 'data-do="sign"'].every((t) => out.view.html.includes(t)), "what a new stake means");
+press("go", "stakes");
+out = press("unstake", "7");
+out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", [stake]);
+check(out.view.html.includes("5 YIN less than you staked") && out.view.html.includes('data-do="sign"'), "ending early warns");
 press("go", "home");
 press("account");
 check(tell({ type: "later", name: "account" }).save.accounts.length === 2, "a second account");
@@ -93,6 +108,10 @@ press("sign");
 out = tell({ type: "locked", store });
 check(out.save.accounts[0].used === "0x2", "the second signature is counted");
 check(reply(out.rpc, "0x" + "22".repeat(32)).answer.result.startsWith("0x"), "the website gets the hash");
+// A website that wants a time stake: the owner sees what it means.
+out = tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to: "0x" + "947".padStart(40, "0"), value: hex(1e18), data: "0x675592ba" + "15b3".padStart(64, "0") }] } });
+out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", null, null, terms);
+check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's time stake is explained");
 // What nobody should send must not stop the wallet.
 for (const junk of [{}, { type: "http", id: 99, body: "[" }, { type: "do", name: "sign" }, { type: "provider" }, { type: "later", name: "first" }]) tell(junk);
 

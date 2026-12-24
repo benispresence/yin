@@ -4,6 +4,9 @@ Yin is an Ethereum fork with a hybrid consensus. It starts with 100% proof of wo
 year, to an even split: half of the blocks from miners and half from stakers. Every account and every validator uses a
 post-quantum key. There is no other kind.
 
+Coins can also be [staked for time](docs/TIME_STAKING.md), from 1 to 5555 days, with no computer to run. Longer pays
+better.
+
 One program, `yin`, is the whole node: execution, consensus, miner, validator, JSON-RPC, a block explorer, and pages to
 control it all in a browser. A [wallet](docs/WALLET.md) comes with it, as a browser extension and as an Android app.
 
@@ -46,8 +49,8 @@ The node prints two addresses when it starts:
 
 - **The block explorer,** at `http://127.0.0.1:8545/`: blocks, transactions, accounts, token transfers, validators, what
   waits, and how far the network has moved from work to stake. It looks nothing up elsewhere.
-- **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, staking, peers,
-  and stopping the node. Before it signs, the node shows what a transaction does and costs.
+- **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, validating, time
+  staking, peers, and stopping the node. Before it signs, the node shows what a transaction does and costs.
 
 > **Keep the address of the controls to yourself.** Whoever has it, and can reach your computer, can spend from the
 > node's accounts. It only exists while the RPC is on your own computer (`127.0.0.1`), which is the default.
@@ -105,7 +108,7 @@ Contracts get the addresses that Ethereum's tools predict. Multicall3 and the CR
 addresses from genesis. **`ecrecover` finds no signer on Yin**, so `permit` and other ECDSA signatures in contracts
 always fail.
 
-## Mine and stake
+## Mine and validate
 
 ```sh
 yin run --mine 0xYOU --threads 8 --dag       # mine with the CPU; 0xYOU must be from `yin key`
@@ -120,6 +123,24 @@ A validator starts 128 blocks after its deposit. `requestExit` and `withdraw` in
 [YinStaking.sol](contracts/YinStaking.sol) return the stake after about a week. Signing two blocks for one turn, or two
 conflicting votes, burns all of it, so never run one key on two machines.
 [docs/CONSENSUS.md](docs/CONSENSUS.md) explains the rules.
+
+## Stake for time
+
+Lock coins for 1 to 5555 days and earn new YIN every day. A longer stake counts more for each of its days, up to three
+times as much, and the amount makes no difference to that. It works in the node's pages, in the wallet, and with `cast`:
+
+```sh
+TIME=0x0000000000000000000000000000000000000947
+cast send --unlocked --from 0xYOU $TIME 'stakeStart(uint256)' 5555 --value 100ether
+cast rpc yin_timeStakes 0xYOU
+cast send --unlocked --from 0xYOU $TIME 'stakeEnd(uint256)' ID
+```
+
+> **Ending a stake early costs a penalty that can take part of your coins.** So does forgetting it: from 14 days after its
+> end, it loses a 700th of its value each day.
+
+One long stake never gets less than the same coins staked short again and again. That is proved, under the assumptions in
+[docs/TIME_STAKING.md](docs/TIME_STAKING.md), which also has all the rules.
 
 ## For AI agents
 
@@ -151,6 +172,7 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 | Genesis | 2027-01-01 00:00 UTC. No block can be mined before it |
 | Block time | 12 seconds |
 | Reward | 2 YIN for each block, mined or staked, without an end; base fees are burned |
+| Time staking | Up to 3.69% of all coins for each 364 days, new, and less when few stake |
 | Premine | None |
 | First difficulty | 2^24 hashes, about 1.4 MH/s at 12 seconds |
 
@@ -158,16 +180,16 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 
 ```sh
 scripts/build-rattle.sh         # the Rattle build
-cargo test --release            # primitives, consensus, slashing, accounts, staking, what pages show
+cargo test --release            # primitives, consensus, slashing, accounts, both kinds of staking, pages
 scripts/prove.sh                # the proofs of the node, with a Rattle toolchain
 scripts/prove.sh wallet         # the proof of the wallet
 tests/network.sh                # three nodes that have to agree, in about a minute
-tests/tools.sh                  # Foundry, key files, and what must be refused
+tests/tools.sh                  # Foundry, time stakes, key files, and what must be refused
 tests/pages.sh                  # the explorer, and controls that only the owner can use
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
 tests/extension.mjs             # the browser extension, in a real Chrome
 tests/android.mjs               # the Android app, on an emulator or a phone
-contracts/check.sh              # genesis has the code of YinStaking.sol
+contracts/check.sh              # genesis has the code of both contracts
 # Ethereum's tests need its ECDSA transactions, which only this build has:
 cargo run --release --features ethereum -- statetest PATH   # execution-spec-tests, fixtures_develop, state_tests
 ```

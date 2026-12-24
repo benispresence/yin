@@ -102,8 +102,9 @@ try {
   open();
   await attach();
   await shows("Make a new wallet", 60);
+  // A slow device shows nothing yet, and a picture of nothing is small.
+  const before = await until(async () => ((n) => n > 60000 && n)(picture().length), "a drawn screen", 60);
   await keep("welcome");
-  const before = picture().length;
   await press("go", "create");
   await fill("create", { password, again: password });
   await shows("Write down these 24 words");
@@ -163,6 +164,19 @@ try {
   await until(async () => !(await text()).includes("Waiting"), "the activity");
   await keep("home");
 
+  await press("go", "stakes");
+  await press("go", "stake");
+  await until(() => run(() => Boolean(document.querySelector("#days"))), "the form of a time stake");
+  await fill("stake", { amount: "2", days: "3641" });
+  await shows("with 200% extra for the time");
+  await keep("stake");
+  await press("sign");
+  await until(async () => (await rpc("yin_timeStakes", me))[0]?.days === "0xe39", "the time stake");
+  await press("go", "stakes");
+  await until(async () => /2 YIN for 3.641 days/.test(await text()), "the stake in the list");
+  await keep("stakes");
+  check(true, "the phone starts a time stake");
+
   // Android may stop an app at any time.
   shell("am", "force-stop", "yin.wallet");
   open();
@@ -171,7 +185,7 @@ try {
   await keep("unlock");
   check(true, "a wallet that Android stopped is locked");
   await fill("unlock", { password });
-  await shows("−1.5 YIN", 40);
+  await shows("Started a time stake", 40);
   check(true, "the password opens it, and nothing is lost");
   const fits = await run(() => document.documentElement.scrollWidth <= innerWidth);
   check(fits, "nothing scrolls sideways");

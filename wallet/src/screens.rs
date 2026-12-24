@@ -1,10 +1,10 @@
 //! What the wallet shows. Every button names what it does in `data-do`, and
 //! every form too; the page only passes that on.
 
-use crate::account::Address;
-use crate::app::{App, Draft, Quote, Screen, APPROVE, APPROVE_ALL, TRANSFER};
+use crate::account::{Address, TIME};
+use crate::app::{App, Draft, Quote, Screen, TimeNote, APPROVE, APPROVE_ALL, TRANSFER};
 use crate::hex;
-use crate::html::{about, ago, count, position, short, units, Html};
+use crate::html::{about, ago, count, date, position, short, units, Html};
 use crate::phrase;
 use crate::store::{Account, LIMIT};
 use crate::u256::U256;
@@ -29,6 +29,8 @@ pub fn draw(app: &App) -> Html {
         }
         Screen::Home => home(app, &mut out),
         Screen::Tokens => tokens(app, &mut out),
+        Screen::Stakes => stakes(app, &mut out),
+        Screen::Stake => stake(app, &mut out),
         Screen::Send => send(app, &mut out),
         Screen::Review => review(app, &mut out),
         Screen::Receive => receive(app, &mut out),
@@ -179,6 +181,7 @@ fn who(out: &mut Html, app: &App, a: &Address) {
     out.raw("<span class=\"who\">").add(&position(a, "seat"));
     match app.store.accounts.iter().find(|x| x.address == *a) {
         Some(x) => out.fill("<span>{}</span></span>", &[&x.name]),
+        None if *a == TIME => out.raw("<span>Time staking</span></span>"),
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
 }
@@ -198,7 +201,8 @@ fn top(app: &App, out: &mut Html, a: &Account) {
     let here = |s: Screen| if app.screen == s { "true" } else { "false" };
     out.raw("<nav class=\"tabs\">");
     out.fill("<button data-do=\"go\" data-value=\"home\" aria-pressed=\"{}\">Activity</button>", &[here(Screen::Home)]);
-    out.fill("<button data-do=\"go\" data-value=\"tokens\" aria-pressed=\"{}\">Tokens</button></nav>", &[here(Screen::Tokens)]);
+    out.fill("<button data-do=\"go\" data-value=\"tokens\" aria-pressed=\"{}\">Tokens</button>", &[here(Screen::Tokens)]);
+    out.fill("<button data-do=\"go\" data-value=\"stakes\" aria-pressed=\"{}\">Stakes</button></nav>", &[here(Screen::Stakes)]);
     if LIMIT.saturating_sub(a.used) < 1000 {
         out.fill("<p class=\"warn bad\">This key can only sign {} more times. Move to another account soon.</p>", &[
             &count(LIMIT.saturating_sub(a.used)),
@@ -262,6 +266,68 @@ fn tokens(app: &App, out: &mut Html) {
     out.raw("</ul><button class=\"plain\" data-do=\"go\" data-value=\"token\">Add a token</button>");
 }
 
+fn length(days: u64) -> String {
+    if days == 1 { String::from("1 day") } else { format!("{} days", count(days)) }
+}
+
+/// A date, with the time only if it isn't midnight.
+fn day(time: u64) -> String {
+    date(time).replace(" 00:00:00 UTC", "")
+}
+
+fn stakes(app: &App, out: &mut Html) {
+    let a = match app.store.account() {
+        Some(a) => a,
+        None => return,
+    };
+    top(app, out, a);
+    out.raw("<ul class=\"items\">");
+    for s in &app.seen.stakes {
+        out.raw(if s.state == "pending" { "<li><i class=\"stone wait\"></i>" } else { "<li><i class=\"stone set\"></i>" });
+        out.fill("<span class=\"grow\"><b>{} YIN for {}</b><small>", &[&about(s.amount, 18, 4), &length(s.days)]);
+        let label = match s.state.as_str() {
+            "pending" => {
+                out.raw("Counts from tomorrow");
+                "Take back"
+            }
+            "active" => {
+                out.fill("+{} YIN so far. Until {}", &[&about(s.payout, 18, 6), &day(s.end)]);
+                "End early"
+            }
+            "late" => {
+                out.raw("<span class=\"bad\">Over, and losing coins every day</span>");
+                "Collect"
+            }
+            _ => {
+                out.fill("Finished with +{} YIN", &[&about(s.payout, 18, 6)]);
+                "Collect"
+            }
+        };
+        out.raw("</small></span>");
+        out.fill("<button class=\"quiet\" data-do=\"unstake\" data-value=\"{}\">{}</button></li>", &[&format!("{}", s.id), label]);
+    }
+    out.raw("</ul>");
+    if app.seen.stakes.is_empty() {
+        out.raw("<p class=\"dim\">Lock YIN for 1 to 5555 days and earn new YIN. The longer, the more each day counts.</p>");
+    }
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"stake\">Start a time stake</button>");
+}
+
+fn stake(app: &App, out: &mut Html) {
+    title(out, "stakes", "Start a time stake");
+    let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
+    out.raw("<form data-do=\"stake\"><label for=\"amount\">Amount in YIN</label><input id=\"amount\" name=\"amount\" ");
+    out.fill("inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"0\" value=\"{}\" required>", &[held("amount")]);
+    if let Some(b) = app.seen.balance {
+        out.fill("<p class=\"dim\">You have {} YIN. Keep a little for fees.</p>", &[&units(b, 18)]);
+    }
+    out.raw("<label for=\"days\">Days, from 1 to 5555</label><input id=\"days\" name=\"days\" inputmode=\"numeric\" ");
+    out.fill("autocomplete=\"off\" value=\"{}\" required>", &[if held("days").is_empty() { "364" } else { held("days") }]);
+    out.raw("<p class=\"dim\">A longer stake counts more for every one of its days: 1.2 times for 364 days, and 3 times from ");
+    out.raw("3641 days on. Staking short again and again never gets ahead of one long stake.</p>");
+    out.raw("<button>Review</button></form>");
+}
+
 fn send(app: &App, out: &mut Html) {
     title(out, "home", "Send");
     let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
@@ -295,6 +361,37 @@ fn fact(out: &mut Html, label: &'static str, value: &str) {
 
 fn word(data: &[u8], i: usize) -> Option<U256> {
     data.get(4 + 32 * i..36 + 32 * i).map(U256::from_be)
+}
+
+/// What a time stake means for the owner, as facts and a warning.
+fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
+    let mut warning = Html::new();
+    match note {
+        TimeNote::Start { days, end, shares, bonus, daily, lost } => {
+            fact(out, "Locked for", &format!("{}, until {}", length(*days), day(*end)));
+            let extra = units(U256::from_u64(*bonus), 2);
+            fact(out, "Shares", &format!("{}, with {}% extra for the time", about(*shares, 18, 4), extra));
+            let daily = about(*daily, 18, 6);
+            fact(out, "Payout", &format!("about {} YIN a day, less when others stake too", daily.trim_start_matches('~')));
+            warning.fill("<p class=\"warn\">Ending it early costs what {} days earn, which can take part of your coins. ", &[
+                &count(*lost),
+            ]);
+            warning.raw("Once it is over, collect it within 14 days, or it begins to lose coins.</p>");
+        }
+        TimeNote::End(s) => {
+            fact(out, "Staked", &format!("{} YIN for {}", units(s.amount, 18), length(s.days)));
+            fact(out, "Earned", &format!("{} YIN", about(s.payout, 18, 6)));
+            fact(out, "Penalty", &format!("{} YIN", about(s.penalty, 18, 6)));
+            if s.state == "active" {
+                warning.fill("<p class=\"warn bad\">This stake is over on {}. Until then, ending it costs a penalty", &[&day(s.end)]);
+                if s.value < s.amount {
+                    warning.fill(": you get {} YIN less than you staked", &[&about(s.amount.wsub(s.value), 18, 6)]);
+                }
+                warning.raw(".</p>");
+            }
+        }
+    }
+    warning
 }
 
 /// Says in words what a website's transaction does, if the wallet can tell.
@@ -338,14 +435,20 @@ fn review(app: &App, out: &mut Html) {
     if let Some(a) = &app.ask {
         out.fill("<p class=\"origin\">{}</p><h1>asks you to sign a transaction</h1>", &[&a.origin]);
     } else {
-        title(out, "send", "Check and sign");
+        let time = app.draft.as_ref().is_some_and(|d| d.to == Some(TIME));
+        title(out, if time { "stakes" } else { "send" }, "Check and sign");
     }
     let d = match &app.draft {
         Some(d) => d,
         None => return,
     };
     let to = d.token.as_ref().map(|t| t.2).or(d.to);
+    let time = d.quote.as_ref().and_then(|q| q.time.as_ref());
     let sum = match (&d.token, &d.quote) {
+        _ if d.value.is_zero() && time.is_some() => match time {
+            Some(TimeNote::End(s)) => format!("+{} YIN", about(s.value, 18, 6)),
+            _ => String::from("0 YIN"),
+        },
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
         (None, None) if d.all => String::from("Everything"),
         _ => format!("{} YIN", units(d.value, 18)),
@@ -374,7 +477,8 @@ fn review(app: &App, out: &mut Html) {
             out.raw("</dl>");
         }
         Some(q) => {
-            if asked && !d.data.is_empty() && d.to.is_some() {
+            let warning = time.map(|t| explain_time(t, out));
+            if asked && !d.data.is_empty() && d.to.is_some() && warning.is_none() {
                 explain(d, q, out, app);
             }
             fact(out, "Fee", &format!("{} YIN, never more than {}", about(q.most.shr(1), 18, 6), about(q.most, 18, 6)));
@@ -383,6 +487,9 @@ fn review(app: &App, out: &mut Html) {
                 out.fill("<code>{}</code></details>", &[&hex::encode0x(&d.data[..d.data.len().min(2048)])]);
             } else {
                 out.raw("</dl>");
+            }
+            if let Some(w) = &warning {
+                out.add(w);
             }
             let own = to.is_some_and(|t| app.store.accounts.iter().any(|a| a.address == t));
             if !q.contract && !d.data.is_empty() && d.token.is_none() && to.is_some() {

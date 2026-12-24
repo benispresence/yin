@@ -53,6 +53,12 @@ which accounts are yours. It can't spend, and it can't change what you signed.
   is on two devices, it takes the higher of its own count and the number of the account's transactions.
 - **A key file** from `yin key new` can join the wallet. The words don't bring it back, so keep the file.
 
+## Time stakes
+
+The tab "Stakes" shows what each stake has earned, and starts and ends them. Before you sign, the wallet asks the node what
+the stake would get, and says until when the coins are locked and what ending early costs. A website that asks for a time
+stake gets the same explanation. [TIME_STAKING.md](TIME_STAKING.md) has the rules.
+
 ## Websites
 
 The extension is an EIP-1193 provider, announced as EIP-6963 has it, and also at `window.yin`. It is at
@@ -83,7 +89,7 @@ situation. `wallet/web` draws and carries, and decides nothing. It is the same p
 ## What has been tested
 
 - `tests/extension.mjs`, in Chrome for Testing 159: making, restoring and importing a wallet, receiving, sending, tokens,
-  sending everything, websites that use the provider, viem and ethers, what websites must not do, and locking.
-- `tests/android.mjs`, on Google's emulator with Android 16: making a wallet, receiving, sending, the back button, dark
-  mode, no pictures of the phrase, and coming back after Android stopped the app. **It has not run on a real phone.** On
+  time stakes, sending everything, websites that use the provider, viem and ethers, what websites must not do, and locking.
+- `tests/android.mjs`, on Google's emulator with Android 16: making a wallet, receiving, sending, a time stake, the back
+  button, dark mode, no pictures of the phrase, and coming back after Android stopped the app. **It has not run on a real phone.** On
   the emulator, making a key took 3 to 27 seconds, depending on what else the computer did. In Chrome it takes about one.

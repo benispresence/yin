@@ -134,6 +134,34 @@ try {
   await until(async () => !(await text(p)).includes("Waiting"), "the activity");
   await keep(p, "home");
 
+  // A time stake: started, listed and ended again
+  await press(p, "go", "stakes");
+  await shows(p, "Lock YIN for 1 to 5555 days");
+  await press(p, "go", "stake");
+  await fill(p, "stake", { amount: "2", days: "0" });
+  await shows(p, "1 to 5555");
+  await fill(p, "stake", { amount: "2", days: "3641" });
+  await shows(p, "with 200% extra for the time");
+  await keep(p, "stake");
+  await press(p, "sign");
+  await shows(p, "On its way");
+  const stakes = () => rpc("yin_timeStakes", me);
+  await until(async () => (await stakes())[0]?.days === "0xe39", "the stake of 3641 days");
+  await press(p, "go", "stakes");
+  await until(async () => /2 YIN for 3.641 days/.test(await text(p)), "the stake in the list");
+  await keep(p, "stakes");
+  check(true, "the wallet starts a time stake");
+  await press(p, "unstake");
+  await shows(p, "Penalty");
+  await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
+  await keep(p, "unstake");
+  await press(p, "sign");
+  await until(async () => (await stakes()).length === 0, "the end of the stake");
+  check(true, "the wallet ends it again");
+  await press(p, "go", "home");
+  await shows(p, "Ended a time stake");
+  await until(async () => !(await text(p)).includes("Waiting"), "the activity");
+
   // A second account, and the first one's name
   await press(p, "go", "accounts");
   await press(p, "account");
@@ -194,6 +222,12 @@ try {
   await keep(w, "approve");
   await w.close();
   check((await answer).code === 4001, "an unlimited approval warns, and closing the window refuses it");
+  const lock = "0x675592ba" + (5555).toString(16).padStart(64, "0");
+  [w, answer] = await popup(() => ask("eth_sendTransaction", [{ from: me, to: "0x" + "947".padStart(40, "0"), value: "0xde0b6b3a7640000", data: lock }]));
+  await shows(w, "Locked for");
+  await keep(w, "ask-stake");
+  await press(w, "refuse").catch(() => {});
+  check((await answer).code === 4001, "a website's time stake is explained, and can be refused");
   check((await ask("eth_sendTransaction", [{ from: other, to: me, value: "0x1" }])).code === 4100, "a website can't use another account");
   check((await ask("eth_sendTransaction", [{ from: me, to: other, chainId: "0x1" }])).code === 4901, "a transaction for another chain is refused");
   check((await ask("wallet_switchEthereumChain", [{ chainId: "0x1" }])).code === 4902, "a website can't change the network");
@@ -221,7 +255,7 @@ try {
   const saved = await p.evaluate(async () => JSON.stringify(await chrome.storage.local.get()));
   check(!saved.includes(words.slice(0, 3).join(" ")) && !/seed|entropy/.test(saved), "nothing secret is stored openly");
   const count = JSON.parse(saved).store.accounts[0].used;
-  check(Number(count) === 2, "both signatures are counted");
+  check(Number(count) === 4, "all four signatures are counted");
 
   // The phrase and the key file
   await press(p, "go", "settings");

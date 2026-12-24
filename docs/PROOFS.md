@@ -27,6 +27,7 @@ The functions in [`verified/`](../verified) carry contracts, and the definitions
 | `rules::count_signature` | A key's count goes up by one, and stops at the limit |
 | `rules::pick` | The validator whose stake covers the draw |
 | `rules::charge` | The gas that a transaction pays for, never more than its limit |
+| `rules::weight`, `day_reward` | What a day of a time stake counts, and the reward of a day, with no overflow |
 | `wide::add`, `sub`, `mul`, `less` | Exact 256-bit arithmetic, of which every balance is made: a carry or a borrow is never lost |
 
 The node uses these functions. `rustc` can't read contracts, so `src/` has copies without them, and
@@ -42,6 +43,9 @@ The node uses these functions. `rustc` can't read contracts, so `src/` has copie
 | [`can_go_on`](../verified/proofs/Finality.antt) | Such validators never lock themselves out: whatever they signed, they may still vote for two new checkpoints that finalize |
 | [`fair`, `someone`](../verified/proofs/Lottery.antt) | A validator gets the turn for exactly as many draws as it has stake, and somebody always gets it |
 | [`conserved`](../verified/proofs/Money.antt) | Settling a transaction's fee makes no coins and loses none: what the payer gave is exactly the burned part, the tip and what goes back |
+| [`longer_pays_better`](../verified/proofs/Time.antt) | Whoever stakes coins for time once, for n days, ends with at least as much as somebody who stakes the same coins from the same day in any row of stakes of up to n days |
+| [`short_ones_get_less`](../verified/proofs/Time.antt) | Stakes of up to m days gain at most the weight of m over the weight of n. For one day at a time, that is a third of what 3641 days or more give |
+| [`size_changes_nothing`](../verified/proofs/Time.antt) | Two time stakes get what one of both amounts gets, up to rounding |
 
 On the main network, block 3,242 is the first proof-of-stake block, and the first 2,628,000 blocks have 657,000 of them.
 
@@ -53,6 +57,9 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the rest of the node uses the rules as the theorems assume.** The model in `Finality.antt` has one fixed set of
   validators, votes whose signatures are real, and hashes without collisions. `src/stake.rs` and `src/chain.rs` were
   written to fit it, and tests cover them.
+- **That the time staking contract does what its theorems assume.** They are about a model with the contract's arithmetic.
+  Tests compare the contract, the node and HEX's formulas. [TIME_STAKING.md](TIME_STAKING.md#why-one-long-stake-always-wins)
+  says what the theorems leave open.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
 - **Economics,** and anything about time, memory or the size of the stack.
 - **The proof system itself.** This rests on Rattle's checker, which is not verified, and on the community build of it that
@@ -62,5 +69,8 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 
 Four bugs were planted, one at a time: the finality rule that Yin had before, a theorem weakened to allow it, a signer
 that forgets its last source, and a lost carry in the 256-bit sum. The prover rejected each one.
+
+Four more were planted in the rules for time staking: a weight that is one too small, a daily reward that can overflow, a
+share price that follows the shortest stakes instead of the longest, and one that is rounded down. It rejected these too.
 
 The proofs found one real mistake. It is described in [CONSENSUS.md](CONSENSUS.md#why-not-3sf-mini).

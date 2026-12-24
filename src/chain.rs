@@ -24,6 +24,7 @@ use crate::pool::Pool;
 use crate::schedule;
 use crate::stake::{self, Finality, Validator, EPOCH, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
 use crate::state::{Account, Address, State, World};
+use crate::timestake;
 use crate::trie::{list_root, H256};
 use crate::tx::Tx;
 use crate::u256::U256;
@@ -194,6 +195,8 @@ impl Chain {
     pub fn open(&mut self, path: &str) -> std::io::Result<u64> {
         let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         let mut good = 0u64;
+        // The blocks of another network stay as they are.
+        let foreign = "it has the blocks of another network, or of an older Yin: move it away, or name another folder with --data";
         loop {
             let mut len = [0u8; 4];
             if file.read_exact(&mut len).is_err() {
@@ -211,6 +214,9 @@ impl Chain {
                 Some(b) => b,
                 None => break,
             };
+            if good == 0 && block.header.parent != self.genesis_hash() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, foreign));
+            }
             match self.import(block, true) {
                 Ok(_) | Err(Refused::Known) => good += 4 + len as u64,
                 Err(_) => break,
@@ -413,6 +419,8 @@ impl Chain {
             finality.count(v, &set);
         }
         let mut slashed: Vec<u32> = Vec::new();
+        let used = receipts.last().map_or(0, |r| r.cumulative_gas);
+        let mut burned = header.base_fee.wmul(U256::from_u64(used));
         for e in &payload.evidence {
             let v = stake::convict(e, &parent.validators, self.config.chain_id).ok_or("invalid evidence")?;
             // A block may also hold the exit or the end of this validator.
@@ -421,12 +429,14 @@ impl Chain {
                 return Err("evidence against a validator with no stake");
             }
             stake::slash(&mut state, &v);
+            burned = burned.wadd(v.stake);
             slashed.push(v.index);
         }
         state.credit(&header.coinbase, self.config.reward);
+        timestake::count_supply(&mut state, self.config.reward, burned);
         let world = state.commit();
         header.state_root = world.root();
-        header.gas_used = receipts.last().map_or(0, |r| r.cumulative_gas);
+        header.gas_used = used;
         header.bloom = [0; 256];
         for r in &receipts {
             add_to_bloom(&mut header.bloom, &r.logs);
@@ -460,6 +470,7 @@ impl Chain {
         let h = &block.header;
         let env = self.env(&parent, h.coinbase, h.timestamp, h.gas_limit);
         let mut state = State::new(world);
+        timestake::open_day(&mut state, &self.config, h.timestamp);
         let mut receipts: Vec<Receipt> = Vec::new();
         let mut used = 0;
         for tx in &block.txs {
@@ -707,6 +718,7 @@ impl Chain {
         };
         let env = self.env(&parent, coinbase, timestamp, p.gas_limit);
         let mut state = State::new(self.worlds.get(&parent.hash)?.clone());
+        timestake::open_day(&mut state, &self.config, timestamp);
         let (txs, receipts) = self.pick(&mut state, &env);
 
         let set = stake::active(&parent.validators, env.number);

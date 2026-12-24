@@ -1,6 +1,6 @@
 //! The block explorer.
 
-use super::{Fields, Page, View};
+use super::{time, Fields, Page, View};
 use crate::account::{Address, EXPIRY_VERIFIER};
 use crate::chain::{next_base_fee, Entry};
 use crate::history;
@@ -32,6 +32,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         ("tx", Some(h)) => transaction(v, &hex::hash(h)?),
         ("address", Some(a)) => address(v, &hex::address(a)?, q),
         ("validators", None) => Some(validators(v)),
+        ("time", None) => Some((String::from("Time staking"), time::page(v))),
         ("consensus", None) => Some(consensus(v)),
         ("pending", None) => Some(pending(v)),
         _ => None,
@@ -552,6 +553,12 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
             &count(s.index as u64),
         ]);
         row(&mut out, "Stake", &line);
+    }
+    for x in rpc::time_stakes_of(v.node, a).iter().take(20) {
+        let days = if x.stake.days == 1 { String::from("1 day") } else { format!("{} days", count(x.stake.days)) };
+        let mut line = Html::new();
+        line.fill("{} YIN for {}, with {} YIN earned", &[&units(x.stake.amount, 18), &days, &about(x.payout, 18, 6)]);
+        row(&mut out, "Time stake", &line);
     }
     out.raw("</dl><h2>Transactions</h2>");
     if found.list.is_empty() {

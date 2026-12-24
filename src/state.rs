@@ -123,6 +123,7 @@ enum Undo {
     Created(Address),
     Destructed(Address),
     Refund(i64),
+    Destroyed(U256),
 }
 
 /// A point that changes can be rolled back to.
@@ -141,6 +142,8 @@ pub struct State {
     transient: HashMap<(Address, U256), U256>,
     pub refund: i64,
     pub logs: Vec<Log>,
+    /// Coins that were lost in contracts that destroyed themselves.
+    pub destroyed: U256,
 }
 
 impl State {
@@ -154,6 +157,7 @@ impl State {
             transient: HashMap::new(),
             refund: 0,
             logs: Vec::new(),
+            destroyed: U256::ZERO,
         }
     }
 
@@ -309,6 +313,13 @@ impl State {
         }
     }
 
+    /// Takes all coins of an account out of the world.
+    pub fn destroy_balance(&mut self, a: &Address) {
+        self.undo.push(Undo::Destroyed(self.destroyed));
+        self.destroyed = self.destroyed.wadd(self.balance(a));
+        self.set_balance(a, U256::ZERO);
+    }
+
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint { undo: self.undo.len(), logs: self.logs.len() }
     }
@@ -337,6 +348,7 @@ impl State {
                 Some(Undo::Created(a)) => self.load(&a).created = false,
                 Some(Undo::Destructed(a)) => self.load(&a).destructed = false,
                 Some(Undo::Refund(v)) => self.refund = v,
+                Some(Undo::Destroyed(v)) => self.destroyed = v,
             }
         }
         self.logs.truncate(to.logs);
@@ -350,6 +362,7 @@ impl State {
                 // Only contracts that this transaction created get here
                 // (EIP-6780), so there is no storage from before the block
                 // to clear.
+                self.destroyed = self.destroyed.wadd(live.account.balance);
                 live.account = Account::empty();
                 live.slots.clear();
             }

@@ -40,6 +40,11 @@ difficulty bomb. Only proof-of-work blocks change it.
 The header commits to the votes and the evidence through `requestsHash`. `extraData` starts with 1 for proof of work and
 2 for proof of stake. In a proof-of-stake header, `nonce` is the round and `mixHash` the proposer's index.
 
+## Time staking
+
+Staking for time has no part in making blocks or in finality. It is part of consensus in another way: the first block of
+each day ends the day before, which makes coins. [TIME_STAKING.md](TIME_STAKING.md) has the rules.
+
 ## Why not 3SF-mini
 
 Yin first took its finality from 3SF-mini in Ethereum's leanSpec, as Ethereum's newest design. Trying to prove it safe

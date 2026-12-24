@@ -29,10 +29,14 @@ mod rpc;
 mod rules;
 mod schedule;
 mod settings;
+mod shares;
 mod stake;
 mod state;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;
+mod timestake;
 mod trie;
 mod tx;
 mod u256;
@@ -71,6 +75,7 @@ yin - the client of the Yin blockchain
   options for --dev
     --transition N                  blocks from 100% proof of work to 50/50 (default 100)
     --slot SECONDS                  time between blocks (default 2)
+    --day SECONDS                   length of a day of time staking (default 60)
     --validators N                  validators in genesis (default 4)
     --run-validators LIST           which of them this node runs, as 0,1,2 (default all)
 
@@ -152,13 +157,14 @@ impl Options {
 fn run(mut o: Options) -> Result<(), String> {
     let dev = o.flag("--dev");
     let transition = o.number("--transition", 100)?;
+    let day = o.number("--day", 60)?;
     let slot = o.number("--slot", 2)?;
     let count = o.number("--validators", 4)? as usize;
     let own = o.value("--run-validators")?;
-    if slot == 0 || transition == 0 || count > 64 {
-        return Err(String::from("--slot and --transition must be positive, and --validators at most 64"));
+    if slot == 0 || transition == 0 || day == 0 || count > 64 {
+        return Err(String::from("--slot, --transition and --day must be positive, and --validators at most 64"));
     }
-    let config = if dev { config::Config::dev(transition, slot, count) } else { config::Config::mainnet() };
+    let config = if dev { config::Config { day, ..config::Config::dev(transition, slot, count) } } else { config::Config::mainnet() };
     let mut dir = o.value("--data")?;
     if dir.is_none() && !dev {
         dir = Some(String::from("data"));
