@@ -1,5 +1,5 @@
 # Builds Yin with Rattle (github.com/anthropics/rattle), for x86-64 Linux.
-# See docs/RATTLE.md: this has not been run yet.
+# This has not been run yet. scripts/build-rattle.sh has: see docs/RATTLE.md.
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(

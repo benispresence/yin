@@ -6,9 +6,11 @@ scheme from the start, and any account can switch to one.
 
 One program, `yin`, is the whole node: execution, consensus, miner, validator and JSON-RPC.
 
-> **Status: a working prototype.** It has not been audited, and nobody should put real value on it yet. It has been
-> compiled and tested with `rustc` only, not yet with Rattle: see [docs/RATTLE.md](docs/RATTLE.md). The
+> **Status: a working prototype.** It has not been audited, and nobody should put real value on it yet. The
 > [known limits](#known-limits) are below.
+
+Yin is written in [Rattle](https://github.com/anthropics/rattle)'s Rust dialect. The same sources build with Rattle, on
+x86-64 Linux, and with `rustc`, on any system. Nothing in it is proved yet: see [docs/RATTLE.md](docs/RATTLE.md).
 
 ## Try it
 
@@ -108,6 +110,7 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 ## Tests
 
 ```sh
+scripts/build-rattle.sh         # the Rattle build
 cargo test --release            # primitives, consensus, slashing, frames, staking
 tests/network.sh                # three nodes that have to agree, in about a minute
 contracts/check.sh              # genesis has the code of YinStaking.sol

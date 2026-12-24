@@ -6,23 +6,38 @@ accepts two kinds of source: its own `.rt` files, which can carry contracts, and
 Yin is written in that dialect, with the standard library and nothing else: no external crates, no `unsafe` code, no
 build scripts.
 
-## What has been checked
-
-- The sources compile with `rustc`, and all test results in this repository come from that build. `Cargo.toml` sets what
-  the dialect always does: overflow panics, and a panic aborts.
-- Every library method and macro that the sources use has a namesake in Rattle's library, at commit 3237c149.
-- **Yin has not been compiled with Rattle yet.** Expect some errors when it first is. Nothing in Yin is proved.
-
 ## Building with Rattle
 
-Rattle runs on x86-64 Linux only, and Anthropic publishes no binary. Its bootstrap takes 4 to 6 hours on 12 cores with
-32 GB of memory. With its repository available to Bazel as `@rattle`:
+Rattle runs on x86-64 Linux only. On a Mac, use a container.
 
 ```sh
-bazel build //:yin
+RATTLE=/path/to/rattle-x86_64-linux scripts/build-rattle.sh
 ```
 
-Rattle is a research preview. Its README says that it is not maintained and has had no security audit.
+Anthropic publishes no binary, and its bootstrap takes 4 to 6 hours on 12 cores with 32 GB of memory. The builds here
+used the toolchain of the Rattle Foundation, version 0.1.0-preview.2, from
+[rattle-foundation/rattle](https://github.com/rattle-foundation/rattle) at commit af85f4ed. Volunteers maintain that
+modified copy. It is not affiliated with Anthropic, and nobody has audited it. Before anything of value depends on a
+binary, build the compiler yourself.
+
+`BUILD.bazel` is for those who have Rattle's repository in Bazel as `@rattle`. It has not been run yet.
+
+## What has been checked
+
+In December 2026, the sources compiled with that toolchain without an error or a change. The program that it made, with
+`-O3`, was compared with the one from `rustc`:
+
+| | Result with Rattle |
+|---|---|
+| Genesis of the main network | The same hash |
+| Ethereum's Osaka state tests | The same: 18,167 pass, and all 1,350 failures are in the missing BLS12-381, KZG and blobs |
+| Two nodes with two of four validators each | They agree and finalize |
+| A move to a leanSPHINCS key, and a transfer with it | They work, and use the same gas |
+
+The unit tests, `tests/network.sh` and the tests with Foundry have only run with the `rustc` build.
+
+The Rattle build is `--unproved`: the compiler checks types and borrows, as `rustc` does, and no theorem covers the
+program. `Cargo.toml` sets what the dialect always does: overflow panics, and a panic aborts.
 
 ## Where proofs would help first
 
