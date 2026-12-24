@@ -1,0 +1,24 @@
+# Yin is written in Rattle's Rust dialect (see docs/RATTLE.md). This manifest
+# builds the same sources with rustc, as a second, independent compiler.
+[package]
+name = "yin"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+description = "Yin: an Ethereum-compatible chain with hybrid proof of work / proof of stake and post-quantum signatures"
+
+[[bin]]
+name = "yin"
+path = "src/main.rs"
+
+# Rattle's Rust dialect panics on overflow and aborts on panic, in every build.
+# Matching that here keeps the two compilers' behaviour the same.
+[profile.release]
+opt-level = 3
+overflow-checks = true
+panic = "abort"
+debug = 1
+
+[profile.dev]
+opt-level = 1
+overflow-checks = true

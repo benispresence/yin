@@ -1,0 +1,200 @@
+//! Known answers for the primitives. Most vectors are go-ethereum's own.
+
+use crate::crypto::{bn254, curve, keccak, leansphincs, modexp, ripemd, secp256k1, sha2};
+use crate::u256::U256;
+use crate::{hex, json, rlp};
+
+fn load(name: &str) -> json::Json {
+    let path = format!("{}/tests/vectors/{}", env!("CARGO_MANIFEST_DIR"), name);
+    json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn field(v: &json::Json, key: &str) -> Vec<u8> {
+    v.get(key).unwrap().bytes().unwrap()
+}
+
+#[test]
+fn hashes() {
+    let show = |b: &[u8]| hex::encode(b);
+    assert_eq!(show(&keccak::keccak256(b"")), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    assert_eq!(show(&keccak::keccak256(&[7u8; 136])), show(&keccak::keccak256_parts(&[&[7u8; 100], &[7u8; 36]])));
+    let mut out = [0u8; 32];
+    keccak::shake256(b"", &mut out);
+    assert_eq!(show(&out), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f");
+    assert_eq!(show(&sha2::sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(show(&ripemd::ripemd160(b"abc")), "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc");
+}
+
+#[test]
+fn leansphincs_known_answer() {
+    let v = load("leansphincs_known_answer.json");
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&field(&v, "seed"));
+    let key = leansphincs::PrivateKey::generate(&seed, leansphincs::Profile::Standard, 4);
+    assert_eq!(key.public().to_vec(), field(&v, "pk"));
+    let mut msg = [0u8; 40];
+    msg.copy_from_slice(&field(&v, "msg"));
+    let sig = key.sign(&msg).unwrap();
+    assert_eq!(sig, field(&v, "sig"));
+    assert!(leansphincs::verify(&key.public(), &msg, &sig));
+    // Every byte of a signature matters.
+    let mut i = 0;
+    while i < sig.len() {
+        let mut bad = sig.clone();
+        bad[i] ^= 1;
+        assert!(!leansphincs::verify(&key.public(), &msg, &bad), "byte {}", i);
+        i += 97;
+    }
+}
+
+#[test]
+fn leansphincs_vectors() {
+    let all = load("leansphincs_vectors.json");
+    let all = all.array().unwrap();
+    assert!(!all.is_empty());
+    for v in all {
+        let want = !matches!(v.get("valid"), Some(json::Json::Bool(false)));
+        let got = leansphincs::verify(&field(v, "pub"), &field(v, "msg"), &field(v, "sig"));
+        assert_eq!(got, want, "{}", v.get("name").unwrap().str().unwrap());
+    }
+}
+
+fn precompile(name: &str, run: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+    let all = load(name);
+    for v in all.array().unwrap() {
+        let got = run(&field(v, "Input")).unwrap_or_default();
+        assert_eq!(hex::encode(&got), hex::encode(&field(v, "Expected")), "{}", v.get("Name").unwrap().show());
+    }
+}
+
+#[test]
+fn bn254_vectors() {
+    precompile("precompile_bn256Add.json", bn254::add);
+    precompile("precompile_bn256ScalarMul.json", bn254::mul);
+    precompile("precompile_bn256Pairing.json", |i| {
+        bn254::pairing(i).map(|ok| U256::from_u64(ok as u64).to_be().to_vec())
+    });
+}
+
+#[test]
+fn p256_vectors() {
+    precompile("precompile_p256Verify.json", |i| {
+        if curve::p256_verify(i) { Some(U256::ONE.to_be().to_vec()) } else { None }
+    });
+}
+
+#[test]
+fn ecdsa_round_trip() {
+    let secret = hex::hash("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80").unwrap();
+    let public = secp256k1::public_key(&secret).unwrap();
+    assert_eq!(hex::encode(&secp256k1::address_of(&public)), "f39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+    for i in 0..20u8 {
+        let digest = keccak::keccak256(&[i]);
+        let (odd, r, s) = secp256k1::sign(&secret, &digest).unwrap();
+        assert!(s <= secp256k1::half_order());
+        assert_eq!(secp256k1::recover(&digest, odd, r, s), Some(public));
+    }
+}
+
+#[test]
+fn division() {
+    // Checks a = qb + r on numbers with many extreme limbs.
+    let limbs = [0u64, 1, 2, u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1, 0x123456789abcdef];
+    let mut x = 1usize;
+    let mut next = || {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        limbs[(x >> 8) % 8]
+    };
+    for _ in 0..20000 {
+        let a = U256([next(), next(), next(), next()]);
+        let b = U256([next(), next(), next(), next()]);
+        if b.is_zero() {
+            continue;
+        }
+        let (q, r) = a.div_rem(b);
+        assert!(r < b);
+        assert_eq!(q.checked_mul(b).unwrap().checked_add(r).unwrap(), a);
+        let m = U256([next(), next(), next(), next() | 1]);
+        // (a mod m)(b mod m) = ab, and a + b - b = a
+        assert_eq!(a.rem(m).mul_mod(b.rem(m), m), a.mul_mod(b, m));
+        assert_eq!(a.add_mod(b, m), a.rem(m).add_mod(b.rem(m), m));
+    }
+    assert_eq!(U256::from_dec("340282366920938463463374607431768211456").unwrap().to_dec(), "340282366920938463463374607431768211456");
+}
+
+#[test]
+fn modexp_small() {
+    assert_eq!(modexp::modexp(&[3], &[5], &[7]), vec![5]);
+    assert_eq!(modexp::modexp(&[2], &[1, 0], &[0, 251]), {
+        let mut v = 1u32;
+        for _ in 0..256 {
+            v = v * 2 % 251;
+        }
+        vec![0, v as u8]
+    });
+}
+
+#[test]
+fn rlp_is_canonical() {
+    for bad in ["8100", "b800", "b90000", "c102ff", "f800", "8201"] {
+        assert_eq!(rlp::decode(&hex::decode(bad).unwrap()), None, "{}", bad);
+    }
+    let item = rlp::Item::List(vec![rlp::Item::Bytes(vec![7]), rlp::Item::Bytes(vec![1; 60]), rlp::Item::List(vec![])]);
+    assert_eq!(rlp::decode(&rlp::encode(&item)), Some(item));
+}
+
+/// Runs geth's vectors through the machine itself, and checks their gas.
+fn precompile_gas(address: u16, name: &str) {
+    use crate::evm::{Evm, Exit, Message};
+    let env = crate::evm::Env {
+        chain_id: 1,
+        number: 1,
+        timestamp: 1,
+        coinbase: [0; 20],
+        gas_limit: 1,
+        base_fee: U256::ZERO,
+        randomness: [0; 32],
+        blob_base_fee: U256::ZERO,
+        hashes: std::sync::Arc::new(Vec::new()),
+        ethereum: false,
+    };
+    let mut to = [0u8; 20];
+    to[18..].copy_from_slice(&address.to_be_bytes());
+    for v in load(name).array().unwrap() {
+        let shown = v.get("Name").unwrap().show();
+        let mut state = crate::state::State::new(crate::state::World::new());
+        let tx = crate::tx::Tx::default();
+        let mut evm = Evm::new(&mut state, &env, &tx, U256::ZERO);
+        let done = evm.call(Message {
+            caller: [0; 20],
+            address: to,
+            code_address: to,
+            value: U256::ZERO,
+            transfers: false,
+            input: field(v, "Input"),
+            gas: 1 << 40,
+            is_static: true,
+            depth: 0,
+        });
+        match v.get("Expected") {
+            Some(want) => {
+                assert_eq!(done.exit, Exit::Success(want.bytes().unwrap()), "{}", shown);
+                let gas = v.get("Gas").and_then(|g| g.u64()).unwrap();
+                assert_eq!((1 << 40) - done.gas_left, gas, "{}", shown);
+            }
+            None => assert!(matches!(done.exit, Exit::Halt(_)), "{}", shown),
+        }
+    }
+}
+
+#[test]
+fn precompiles_cost_what_they_do_in_geth() {
+    precompile_gas(1, "precompile_ecRecover.json");
+    precompile_gas(5, "precompile_modexp_eip7883.json");
+    precompile_gas(6, "precompile_bn256Add.json");
+    precompile_gas(7, "precompile_bn256ScalarMul.json");
+    precompile_gas(8, "precompile_bn256Pairing.json");
+    precompile_gas(9, "precompile_blake2F.json");
+    precompile_gas(9, "precompile_fail-blake2f.json");
+    precompile_gas(0x100, "precompile_p256Verify.json");
+}

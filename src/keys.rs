@@ -1,0 +1,185 @@
+//! Post-quantum key files. A leanSPHINCS key is only safe for a limited number
+//! of signatures, so the file counts them, and it is written before a signature
+//! leaves this module. It also keeps a validator from breaking a slashing rule
+//! after a restart. Never use one key from two copies of its file.
+
+use crate::block::Vote;
+use crate::crypto::keccak::keccak256;
+use crate::crypto::leansphincs::{PrivateKey, Profile};
+use crate::json;
+use crate::trie::H256;
+use crate::{hex, stake};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+
+pub struct Signer {
+    path: Option<String>,
+    seed: [u8; 32],
+    key: PrivateKey,
+    used: u64,
+    /// The source and target of the latest vote.
+    voted: (u64, u64),
+    /// The height and round of the latest proposal.
+    proposed: (u64, u64),
+}
+
+pub fn random() -> std::io::Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut out)?;
+    Ok(out)
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// The large profile takes minutes of work to derive, so FILE.tree keeps the
+/// result. It holds nothing secret, and can be deleted.
+fn save_tree(path: &str, key: &PrivateKey) {
+    if key.profile() == Profile::Automated && std::fs::write(format!("{}.tree", path), key.leaves()).is_err() {
+        println!("can't write {}.tree, so the key has to be derived again next time", path);
+    }
+}
+
+fn load(path: &str, seed: &[u8; 32], profile: Profile, public: &[u8]) -> Result<PrivateKey, String> {
+    if profile == Profile::Automated {
+        let leaves = std::fs::read(format!("{}.tree", path)).unwrap_or_default();
+        if let Some(key) = PrivateKey::restore(seed, profile, &leaves) {
+            if key.public()[..] == *public {
+                return Ok(key);
+            }
+        }
+        println!("deriving the key of {}, which takes some minutes", path);
+    }
+    let key = PrivateKey::generate(seed, profile, threads());
+    if key.public()[..] != *public {
+        return Err(format!("the seed and the public key in {} do not match", path));
+    }
+    save_tree(path, &key);
+    Ok(key)
+}
+
+impl Signer {
+    /// A key that is only kept in memory.
+    pub fn from_seed(seed: [u8; 32], profile: Profile) -> Signer {
+        let key = PrivateKey::generate(&seed, profile, threads());
+        Signer { path: None, seed, key, used: 0, voted: (0, 0), proposed: (0, 0) }
+    }
+
+    /// Writes a new key file. It never replaces a file.
+    pub fn create(path: &str, seed: [u8; 32], profile: Profile) -> Result<Signer, String> {
+        if std::path::Path::new(path).exists() {
+            return Err(format!("{} already exists", path));
+        }
+        let mut signer = Signer::from_seed(seed, profile);
+        signer.path = Some(String::from(path));
+        signer.save()?;
+        save_tree(path, &signer.key);
+        Ok(signer)
+    }
+
+    pub fn open(path: &str) -> Result<Signer, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {}", path, e))?;
+        let bad = || format!("{} is not a Yin key file", path);
+        let file = json::parse(&text).ok_or_else(bad)?;
+        let field = |name: &str| file.get(name).and_then(|v| v.u64()).ok_or_else(bad);
+        let seed = file.get("seed").and_then(|v| v.str()).and_then(hex::hash).ok_or_else(bad)?;
+        let public = file.get("public").and_then(|v| v.bytes()).ok_or_else(bad)?;
+        let profile = match file.get("profile").and_then(|v| v.str()) {
+            Some("standard") => Profile::Standard,
+            Some("automated") => Profile::Automated,
+            _ => return Err(bad()),
+        };
+        Ok(Signer {
+            path: Some(String::from(path)),
+            used: field("used")?,
+            voted: (field("votedSource")?, field("votedTarget")?),
+            proposed: (field("proposedHeight")?, field("proposedRound")?),
+            seed,
+            key: load(path, &seed, profile, &public)?,
+        })
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = match &self.path {
+            Some(p) => p,
+            None => return Ok(()),
+        };
+        let profile = if self.key.profile() == Profile::Automated { "automated" } else { "standard" };
+        let file = json::object(vec![
+            ("kind", json::text("yin leansphincs key")),
+            ("profile", json::text(profile)),
+            ("public", json::data(&self.key.public())),
+            ("seed", json::data(&self.seed)),
+            ("used", json::quantity(self.used)),
+            ("votedSource", json::quantity(self.voted.0)),
+            ("votedTarget", json::quantity(self.voted.1)),
+            ("proposedHeight", json::quantity(self.proposed.0)),
+            ("proposedRound", json::quantity(self.proposed.1)),
+        ]);
+        let fresh = format!("{}.new", path);
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&fresh)?;
+            f.write_all(file.show().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&fresh, path)
+        };
+        write().map_err(|e| format!("can't write {}: {}", path, e))
+    }
+
+    pub fn public(&self) -> [u8; 40] {
+        self.key.public()
+    }
+
+    pub fn key_hash(&self) -> H256 {
+        keccak256(&self.key.public())
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.key.profile().limit().saturating_sub(self.used)
+    }
+
+    /// Signs with the public key in front, as votes and seals carry it.
+    fn sign_with_key(&mut self, message: &[u8; 40]) -> Result<Vec<u8>, String> {
+        let mut out = self.key.public().to_vec();
+        out.extend_from_slice(&self.sign(message)?);
+        Ok(out)
+    }
+
+    pub fn sign(&mut self, message: &[u8; 40]) -> Result<Vec<u8>, String> {
+        if self.remaining() == 0 {
+            return Err(String::from("this key has made all the signatures that are safe"));
+        }
+        self.used += 1;
+        self.save()?;
+        self.key.sign(message).ok_or_else(|| String::from("signing failed"))
+    }
+
+    /// Signs a proposal, unless this key has signed one for this turn or a
+    /// later one.
+    pub fn sign_proposal(&mut self, height: u64, round: u64, message: &[u8; 40]) -> Option<Result<Vec<u8>, String>> {
+        if (height, round) <= self.proposed {
+            return None;
+        }
+        self.proposed = (height, round);
+        Some(self.sign_with_key(message))
+    }
+
+    /// Signs a vote, unless it could conflict with an earlier one.
+    pub fn sign_vote(&mut self, mut vote: Vote, chain_id: u64) -> Option<Result<Vote, String>> {
+        if vote.target.number <= self.voted.1 || vote.source.number < self.voted.0 {
+            return None;
+        }
+        self.voted = (vote.source.number, vote.target.number);
+        Some(self.sign_with_key(&vote.message(chain_id)).map(|s| {
+            vote.signature = s;
+            vote
+        }))
+    }
+
+    /// This key's place among the validators that may act at `height`.
+    pub fn index(&self, all: &[stake::Validator], height: u64) -> Option<u32> {
+        let own = self.key_hash();
+        stake::active(all, height).iter().find(|v| v.key_hash == own).map(|v| v.index)
+    }
+}

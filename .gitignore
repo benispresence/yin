@@ -1,0 +1,10 @@
+/target
+/build
+/bazel-*
+/data
+/out
+/cache
+*.key
+*.key.new
+*.key.tree
+.DS_Store
