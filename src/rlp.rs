@@ -54,6 +54,7 @@ pub fn encode(item: &Item) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 pub fn put_item(out: &mut Vec<u8>, item: &Item) {
     match item {
         Item::Bytes(b) => put_bytes(out, b),

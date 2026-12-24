@@ -13,9 +13,9 @@
 
 /// Sums of shares are counted in units of 1 / 4T, which keeps them whole.
 fn units(height: u64, transition: u64) -> u128 {
-    let (n, t) = (height as u128, transition as u128);
+    let n = height as u128;
+    let t = transition as u128;
     if n <= t {
-        // 2 * (1 + 2 + .. + n)
         n * (n + 1)
     } else {
         t * (t + 1) + 2 * t * (n - t)

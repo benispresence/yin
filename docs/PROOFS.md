@@ -1,0 +1,62 @@
+# What is proved
+
+Rattle's checker has accepted three kinds of statement about Yin. `scripts/prove.sh` checks them all again.
+
+## 1. The whole node has no undefined behaviour
+
+For every input and every order of its threads, the program never reads or writes memory that it shouldn't, never uses
+freed or unset memory, and has no data races. This covers all of `src/`, without its tests.
+
+It does not say that the node never stops: a bug could still make it panic, which ends the process, or loop.
+
+## 2. The rules compute what they should
+
+The functions in [`verified/`](../verified) carry contracts, and the definitions that these name are in
+[`specs/Lib.antt`](../verified/specs/Lib.antt). For every input, these functions also end and never panic.
+
+| Function | Contract |
+|---|---|
+| `schedule::stake_blocks`, `is_stake` | The exact count of proof-of-stake blocks, and which ones they are |
+| `rules::two_thirds` | At least two thirds, with no rounding and no overflow |
+| `rules::finalizes`, `votes_clash`, `may_vote` | The rules for finality, for slashing, and for what a validator's key signs |
+| `rules::may_propose` | A key only signs a later turn than its last |
+| `rules::count_signature` | A key's count goes up by one, and stops at the limit |
+| `rules::pick` | The validator whose stake covers the draw |
+| `rules::charge` | The gas that a transaction pays for, never more than its limit |
+| `wide::add`, `sub`, `mul`, `less` | Exact 256-bit arithmetic, of which every balance is made: a carry or a borrow is never lost |
+
+The node uses these functions. `rustc` can't read contracts, so `src/` has copies without them, and
+`scripts/sync-verified.sh --check` compares the two.
+
+## 3. What follows from the rules
+
+| Theorem | In words |
+|---|---|
+| [`closed_form`, `one_or_none`, `taking_turns`](../verified/proofs/Schedule.antt) | After every block, the count of proof-of-stake blocks is the sum of all shares so far, rounded down. From the end of the transition on, the two kinds take turns for ever |
+| [`accountable_safety`](../verified/proofs/Finality.antt) | Two conflicting checkpoints can't both be final, unless validators with at least a third of the stake can be slashed |
+| [`never_slashed`](../verified/proofs/Finality.antt) | A validator whose key only signs what `may_vote` allows is never slashed for its votes |
+| [`can_go_on`](../verified/proofs/Finality.antt) | Such validators never lock themselves out: whatever they signed, they may still vote for two new checkpoints that finalize |
+| [`fair`, `someone`](../verified/proofs/Lottery.antt) | A validator gets the turn for exactly as many draws as it has stake, and somebody always gets it |
+| [`conserved`](../verified/proofs/Money.antt) | Settling a transaction's fee makes no coins and loses none: what the payer gave is exactly the burned part, the tip and what goes back |
+
+On the main network, block 3,242 is the first proof-of-stake block, and the first 2,628,000 blocks have 657,000 of them.
+
+## What is not proved
+
+- **That the cryptography is hard to break.** leanSPHINCS and Keccak are taken from Ethereum and match its test vectors.
+  Their security is an assumption, as it is everywhere.
+- **That the virtual machine is Ethereum's.** Ethereum's 18,167 tests for the features that Yin has say so. No proof does.
+- **That the rest of the node uses the rules as the theorems assume.** The model in `Finality.antt` has one fixed set of
+  validators, votes whose signatures are real, and hashes without collisions. `src/stake.rs` and `src/chain.rs` were
+  written to fit it, and tests cover them.
+- **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
+- **Economics,** and anything about time, memory or the size of the stack.
+- **The proof system itself.** This rests on Rattle's checker, which is not verified, and on the community build of it that
+  [RATTLE.md](RATTLE.md) describes, which nobody has audited.
+
+## Did the prover really look?
+
+Four bugs were planted, one at a time: the finality rule that Yin had before, a theorem weakened to allow it, a signer
+that forgets its last source, and a lost carry in the 256-bit sum. The prover rejected each one.
+
+The proofs found one real mistake. It is described in [CONSENSUS.md](CONSENSUS.md#why-not-3sf-mini).

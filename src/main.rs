@@ -8,6 +8,7 @@ mod chain;
 mod chain_tests;
 mod client;
 mod config;
+#[cfg(feature = "ethereum")]
 mod conformance;
 mod crypto;
 mod ethash;
@@ -21,6 +22,7 @@ mod pool;
 mod predeploys;
 mod rlp;
 mod rpc;
+mod rules;
 mod schedule;
 mod stake;
 mod state;
@@ -29,6 +31,8 @@ mod tests;
 mod trie;
 mod tx;
 mod u256;
+mod wallet;
+mod wide;
 
 use crate::crypto::leansphincs::Profile;
 use crate::keys::Signer;
@@ -42,11 +46,14 @@ yin - the client of the Yin blockchain
   yin run [options]                 run a node
     --dev                           a local chain with funded accounts and validators
     --data DIR                      where to keep blocks (default ./data, or memory with --dev)
-    --mine ADDRESS                  prepare proof-of-work blocks that pay this address
+    --mine ADDRESS                  prepare proof-of-work blocks that pay this address, which must
+                                    be a Yin key's: a MetaMask address can never spend
     --threads N                     mine with N threads (default 1 with --mine)
     --dag                           use the full Ethash dataset (over 1 GB) for faster mining
     --validator KEYFILE             propose and vote with this key (can be repeated)
     --fees ADDRESS                  where a validator's rewards go (default: the --mine address)
+    --account KEYFILE               let programs on this computer spend from this key's account
+                                    with eth_sendTransaction (can be repeated)
     --rpc HOST:PORT                 JSON-RPC (default 127.0.0.1:8545)
     --p2p HOST:PORT                 peers (default 0.0.0.0:30946, or 127.0.0.1:30946 with --dev)
     --peer IP:PORT                  connect to this node (can be repeated)
@@ -61,15 +68,15 @@ yin - the client of the Yin blockchain
   yin key new FILE [--validator]    make a post-quantum key: for an account (up to 130,687
                                     signatures), or for a validator (up to 33,981,680, and
                                     takes some minutes to make)
-  yin key show FILE                 show its public key, its hash for staking and what it has left
-
-  yin pq migrate --key FILE [--rpc URL]
-                                    hand an account to a post-quantum key; the account's ECDSA
-                                    key comes from the environment variable YIN_ECDSA_KEY
-  yin pq send --key FILE --from ADDRESS --to ADDRESS [--value WEI] [--data HEX] [--gas N] [--rpc URL]
+  yin key show FILE                 show its address, its hash for staking and what it has left
+  yin send --key FILE --to ADDRESS [--value WEI] [--data HEX] [--gas N] [--rpc URL]
+                                    send coins or call a contract
+  yin send --key FILE --create HEX [--value WEI] [--gas N] [--rpc URL]
+                                    deploy a contract from its init code
+  yin rotate --key OLD --new NEW [--rpc URL]
+                                    hand the old key's account to a new key
 
   yin schedule HEIGHT [TRANSITION]  how a block is made
-  yin statetest [--fork NAME] PATH..  run Ethereum's state tests
   yin version
 ";
 
@@ -155,10 +162,19 @@ fn run(mut o: Options) -> Result<(), String> {
     let p2p_at = o.value("--p2p")?.unwrap_or(String::from(if dev { "127.0.0.1:30946" } else { "0.0.0.0:30946" }));
     let peers = o.values("--peer")?;
     let files = o.values("--validator")?;
+    let accounts = o.values("--account")?;
     let archive = o.flag("--archive") || dev;
     let quiet = o.flag("--quiet");
     o.end()?;
 
+    let here = rpc_at.rsplit_once(':').is_some_and(|(h, _)| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
+    if !accounts.is_empty() && !here {
+        return Err(String::from("--account would let others on the network spend: keep --rpc on 127.0.0.1"));
+    }
+    let mut unlocked = Vec::new();
+    for f in &accounts {
+        unlocked.push(Signer::open(f)?);
+    }
     let mut signers = Vec::new();
     for f in &files {
         signers.push(Signer::open(f)?);
@@ -206,7 +222,15 @@ fn run(mut o: Options) -> Result<(), String> {
     }
     let mut id = [0u8; 8];
     id.copy_from_slice(&keys::random().map_err(|e| format!("no randomness: {}", e))?[..8]);
-    let node = Arc::new(node::Node::new(chain, coinbase, u64::from_be_bytes(id), port, quiet));
+    if dev {
+        for i in 0..config.alloc.len() {
+            unlocked.push(Signer::from_seed(config::dev_account_seed(i), Profile::Standard));
+        }
+    }
+    for a in &unlocked {
+        println!("unlocked account {}", hex::encode0x(&a.account()));
+    }
+    let node = Arc::new(node::Node::new(chain, coinbase, u64::from_be_bytes(id), port, quiet, unlocked));
     for p in peers {
         let at: std::net::SocketAddr = p.parse().map_err(|_| format!("--peer needs IP:PORT, not {}", p))?;
         node.addresses.lock().unwrap().insert(at.to_string());
@@ -245,6 +269,7 @@ fn run(mut o: Options) -> Result<(), String> {
 }
 
 fn show_key(signer: &Signer) {
+    println!("address     {}", hex::encode0x(&signer.account()));
     println!("public key  {}", hex::encode0x(&signer.public()));
     println!("key hash    {}", hex::encode0x(&signer.key_hash()));
     println!("signatures  {} left", signer.remaining());
@@ -269,47 +294,63 @@ fn key(mut o: Options) -> Result<(), String> {
     }
 }
 
-fn pq(mut o: Options) -> Result<(), String> {
-    if o.args.is_empty() {
-        return Err(String::from(USAGE));
-    }
-    let command = o.args.remove(0);
-    let url = o.value("--rpc")?.unwrap_or(String::from("http://127.0.0.1:8545"));
-    let client = client::Client::new(&url)?;
-    let path = o.value("--key")?.ok_or("--key FILE is missing")?;
-    let hash = match command.as_str() {
-        "migrate" => {
-            o.end()?;
-            let secret = std::env::var("YIN_ECDSA_KEY").map_err(|_| "set YIN_ECDSA_KEY to the account's private key")?;
-            let secret = hex::hash(secret.trim()).ok_or("YIN_ECDSA_KEY must be 32 bytes in hexadecimal")?;
-            client::migrate(&client, &secret, &mut Signer::open(&path)?)?
-        }
-        "send" => {
-            let from = o.address("--from")?.ok_or("--from ADDRESS is missing")?;
-            let to = o.address("--to")?.ok_or("--to ADDRESS is missing")?;
-            let value = match o.value("--value")? {
-                Some(v) => U256::parse(&v).ok_or("--value needs a number of wei")?,
-                None => U256::ZERO,
-            };
-            let data = match o.value("--data")? {
-                Some(d) => hex::decode(&d).ok_or("--data needs hexadecimal")?,
-                None => Vec::new(),
-            };
-            let gas = match o.number("--gas", 0)? {
-                0 => None,
-                g => Some(g),
-            };
-            o.end()?;
-            client::send_from(&client, &mut Signer::open(&path)?, from, to, value, data, gas)?
-        }
-        _ => return Err(String::from(USAGE)),
-    };
+fn finish(client: &client::Client, hash: &json::Json) -> Result<(), String> {
     println!("transaction {}", hash.str().unwrap_or(""));
-    let receipt = client::wait(&client, &hash, 120)?;
-    let ok = receipt.get("status").and_then(|s| s.u64()) == Some(1);
+    let receipt = client::wait(client, hash, 120)?;
     println!("block       {}", receipt.get("blockNumber").and_then(|n| n.u64()).unwrap_or(0));
     println!("gas used    {}", receipt.get("gasUsed").and_then(|n| n.u64()).unwrap_or(0));
+    if let Some(a) = receipt.get("contractAddress").and_then(|a| a.str()) {
+        println!("contract    {}", a);
+    }
+    let ok = receipt.get("status").and_then(|s| s.u64()) == Some(1);
     if ok { Ok(()) } else { Err(String::from("the transaction failed")) }
+}
+
+fn connect(o: &mut Options) -> Result<client::Client, String> {
+    client::Client::new(&o.value("--rpc")?.unwrap_or(String::from("http://127.0.0.1:8545")))
+}
+
+fn send(mut o: Options) -> Result<(), String> {
+    let client = connect(&mut o)?;
+    let path = o.value("--key")?.ok_or("--key FILE is missing")?;
+    let from = o.address("--from")?;
+    let to = o.address("--to")?;
+    let value = match o.value("--value")? {
+        Some(v) => U256::parse(&v).ok_or("--value needs a number of wei")?,
+        None => U256::ZERO,
+    };
+    let input = |v: Option<String>| match v {
+        Some(d) => hex::decode(&d).ok_or("contract data must be hexadecimal"),
+        None => Ok(Vec::new()),
+    };
+    let (data, init) = (input(o.value("--data")?)?, input(o.value("--create")?)?);
+    let gas = match o.number("--gas", 0)? {
+        0 => None,
+        g => Some(g),
+    };
+    o.end()?;
+    if to.is_some() != init.is_empty() || (to.is_none() && !data.is_empty()) {
+        return Err(String::from("give either --to ADDRESS, with or without --data, or --create HEX"));
+    }
+    let mut key = Signer::open(&path)?;
+    let from = from.unwrap_or(key.account());
+    let input = if to.is_some() { data } else { init };
+    let hash = client::send_from(&client, &mut key, from, to, value, input, gas)?;
+    finish(&client, &hash)
+}
+
+fn rotate(mut o: Options) -> Result<(), String> {
+    let client = connect(&mut o)?;
+    let old = o.value("--key")?.ok_or("--key FILE is missing")?;
+    let new = o.value("--new")?.ok_or("--new FILE is missing")?;
+    o.end()?;
+    let (mut old, mut new) = (Signer::open(&old)?, Signer::open(&new)?);
+    let account = old.account();
+    let hash = client::rotate(&client, &mut old, &mut new)?;
+    finish(&client, &hash)?;
+    new.take_over(account)?;
+    println!("{} now belongs to the new key", hex::encode0x(&account));
+    Ok(())
 }
 
 fn show_schedule(args: &[String]) -> Result<(), String> {
@@ -339,8 +380,10 @@ fn main() {
             }
         }
         "key" => key(Options { args }),
-        "pq" => pq(Options { args }),
+        "send" => send(Options { args }),
+        "rotate" => rotate(Options { args }),
         "schedule" => show_schedule(&args),
+        #[cfg(feature = "ethereum")]
         "statetest" => std::process::exit(conformance::run(&args)),
         "version" => {
             println!("{}", rpc::VERSION);

@@ -2,7 +2,6 @@
 //! so its tools can read and hash them. The payload of the hybrid consensus
 //! travels beside the transactions, and the header's requestsHash commits to it.
 
-use crate::conformance::encode_log;
 use crate::crypto::keccak::{keccak256, shake256};
 use crate::evm::FrameReceipt;
 use crate::rlp::{self, Item};
@@ -394,4 +393,16 @@ impl Receipt {
         out.extend_from_slice(&rlp::list(&p));
         out
     }
+}
+
+pub fn encode_log(l: &Log) -> Vec<u8> {
+    let mut p = Vec::new();
+    rlp::put_bytes(&mut p, &l.address);
+    let mut topics = Vec::new();
+    for t in &l.topics {
+        rlp::put_bytes(&mut topics, t);
+    }
+    p.extend_from_slice(&rlp::list(&topics));
+    rlp::put_bytes(&mut p, &l.data);
+    rlp::list(&p)
 }

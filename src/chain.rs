@@ -25,7 +25,7 @@ use crate::schedule;
 use crate::stake::{self, Finality, Validator, EPOCH, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
 use crate::state::{Account, Address, State, World};
 use crate::trie::{list_root, H256};
-use crate::tx::{Tx, FRAME_TYPE};
+use crate::tx::Tx;
 use crate::u256::U256;
 use std::collections::HashMap;
 use std::fs::File;
@@ -561,11 +561,7 @@ impl Chain {
         let time = entry.block.header.timestamp;
         self.pool.retain(|tx| {
             let account = world.get(&tx.sender).cloned().unwrap_or_else(Account::empty);
-            if tx.kind == FRAME_TYPE {
-                crate::evm::frames::check_sender(tx, &account, time).is_ok()
-            } else {
-                tx.nonce >= account.nonce && !crate::evm::ecdsa_disabled(&account.code)
-            }
+            crate::evm::frames::check_sender(tx, &account, time).is_ok()
         });
         self.votes.retain(|v| entry.finality.accepts(v));
         let floor = self.finalized.number;
@@ -591,35 +587,8 @@ impl Chain {
         }
         check_tx(&tx, &self.config, head.block.header.gas_limit)?;
         let account = self.head_world().get(&tx.sender).cloned().unwrap_or_else(Account::empty);
-        let (nonce, balance, code) = (account.nonce, account.balance, account.code.clone());
-        if tx.nonce < nonce {
-            return Err("nonce too low");
-        }
-        if tx.kind == FRAME_TYPE {
-            crate::evm::frames::check_public(&tx)?;
-            crate::evm::frames::check_sender(&tx, &account, head.block.header.timestamp)?;
-        } else {
-            let (intrinsic, floor) = crate::evm::transaction::intrinsic_gas(&tx);
-            if tx.gas < intrinsic.max(floor) {
-                return Err("intrinsic gas too low");
-            }
-            if tx.tip > tx.fee {
-                return Err("max priority fee per gas higher than max fee per gas");
-            }
-            if tx.nonce > nonce + 64 {
-                return Err("nonce too high");
-            }
-            if crate::evm::ecdsa_disabled(&code) {
-                return Err("sender's ECDSA key is off: it is controlled by a post-quantum key");
-            }
-            if !code.is_empty() && crate::evm::delegate(&code).is_none() {
-                return Err("sender not an eoa");
-            }
-            let cost = tx.fee.checked_mul(U256::from_u64(tx.gas)).and_then(|c| c.checked_add(tx.value));
-            if cost.is_none_or(|c| c > balance) {
-                return Err("insufficient funds for gas * price + value");
-            }
-        }
+        crate::evm::frames::check_public(&tx)?;
+        crate::evm::frames::check_sender(&tx, &account, head.block.header.timestamp)?;
         let tx = Arc::new(tx);
         self.pool.add(tx.clone())?;
         Ok(tx)
@@ -711,20 +680,17 @@ impl Chain {
     }
 
     /// The vote that a validator should sign now: from the justified
-    /// checkpoint to the latest one that can be justified.
+    /// checkpoint to the latest one.
     pub fn ballot(&self, validator: u32) -> Option<Vote> {
         let head = self.head();
         let f = &head.finality;
         // A few blocks on top make it unlikely that a fork replaces the target.
-        let mut number = head.block.header.number.saturating_sub(VOTE_DEPTH) / EPOCH * EPOCH;
-        while number > f.justified.number {
-            if stake::is_justifiable((number - f.finalized.number) / EPOCH) {
-                let target = Checkpoint { number, hash: self.ancestor(&head.hash, number)? };
-                return Some(Vote { validator, source: f.justified, target, signature: Vec::new() });
-            }
-            number -= EPOCH;
+        let number = head.block.header.number.saturating_sub(VOTE_DEPTH) / EPOCH * EPOCH;
+        if number <= f.justified.number {
+            return None;
         }
-        None
+        let target = Checkpoint { number, hash: self.ancestor(&head.hash, number)? };
+        Some(Vote { validator, source: f.justified, target, signature: Vec::new() })
     }
 
     /// Makes a block after the head, without its seal, from the pool.
@@ -879,7 +845,7 @@ impl Chain {
 /// The rules for a transaction that need no state.
 fn check_tx(tx: &Tx, config: &Config, gas_left: u64) -> Result<(), &'static str> {
     match tx.chain_id {
-        None => return Err("only replay-protected (EIP-155) transactions allowed"),
+        None => return Err("the transaction names no chain"),
         Some(id) if id != config.chain_id => return Err("invalid chain id for signer"),
         Some(_) => {}
     }

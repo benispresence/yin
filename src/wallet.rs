@@ -1,0 +1,69 @@
+//! Makes the transactions of accounts that a leanSPHINCS key controls.
+
+use crate::crypto::leansphincs::SIGNATURE_SIZE;
+use crate::evm::frames::DEPLOY;
+use crate::evm::{LEANSPHINCS_VERIFIER, MAX_TX_GAS};
+use crate::keys::Signer;
+use crate::state::Address;
+use crate::tx::{Frame, Tx, APPROVE_EXECUTION, APPROVE_PAYMENT, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
+use crate::u256::U256;
+
+/// What a frame can cost beyond a call's estimate: a new account and the access
+/// to the target. The estimate's 21000 are to spare.
+pub const EXTRA_GAS: u64 = 30000;
+
+fn frame(mode: u8, flags: u8, target: Option<Address>, gas: u64, value: U256, data: Vec<u8>) -> Frame {
+    Frame { mode, flags, target, gas, state_gas: 0, value, data }
+}
+
+/// A proof frame for a signature of this transaction: the zero message stands
+/// for the signature hash, and the zero proof makes room for the signature.
+fn proof(key: &Signer) -> Frame {
+    let mut d = vec![40, 40];
+    d.extend_from_slice(&key.public());
+    d.resize(82 + SIGNATURE_SIZE, 0);
+    frame(MODE_PROOF, 0, Some(LEANSPHINCS_VERIFIER), 23600, U256::ZERO, d)
+}
+
+/// The sender approves the execution and pays.
+fn approval() -> Frame {
+    frame(MODE_VERIFY, APPROVE_PAYMENT | APPROVE_EXECUTION, None, 6000, U256::ZERO, Vec::new())
+}
+
+/// The frames of a call or, without a recipient, of a contract's deployment.
+pub fn call(key: &Signer, to: Option<Address>, value: U256, input: Vec<u8>, gas: u64) -> Vec<Frame> {
+    let mut data = input;
+    if to.is_none() {
+        data.insert(0, DEPLOY);
+    }
+    vec![proof(key), approval(), frame(MODE_SENDER, 0, to, gas, value, data)]
+}
+
+/// The frames that hand the old key's account to a new key.
+pub fn rotation(old: &Signer, new: &Signer) -> Vec<Frame> {
+    let mut data = vec![1u8];
+    data.extend_from_slice(&LEANSPHINCS_VERIFIER);
+    data.extend_from_slice(&new.public());
+    vec![proof(old), proof(new), approval(), frame(MODE_SENDER, 0, None, 60000, U256::ZERO, data)]
+}
+
+/// Puts frames in a transaction that pays up to `price` per gas.
+pub fn build(chain_id: u64, sender: Address, nonce: u64, tip: U256, price: U256, frames: Vec<Frame>) -> Tx {
+    let mut tx = Tx { kind: FRAME_TYPE, chain_id: Some(chain_id), nonce, sender, frames, tip, ..Tx::default() };
+    // Some tools ask for a whole block's gas. The last frame has the call.
+    let over = tx.frame_gas().2.saturating_sub(MAX_TX_GAS);
+    if let Some(f) = tx.frames.last_mut() {
+        f.gas = f.gas.saturating_sub(over);
+    }
+    tx.fee = price.wmul(U256::from_u64(tx.frame_gas().2));
+    tx
+}
+
+/// Signs with the keys of the proof frames, in their order.
+pub fn sign(tx: &mut Tx, keys: Vec<&mut Signer>) -> Result<Tx, String> {
+    let hash = tx.frame_sig_hash();
+    for (f, key) in tx.frames.iter_mut().zip(keys) {
+        f.data[82..].copy_from_slice(&key.sign(&hash)?);
+    }
+    Ok(Tx::decode(&tx.encode_frame_tx())?)
+}

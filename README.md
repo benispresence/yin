@@ -1,8 +1,8 @@
 # Yin
 
 Yin is an Ethereum fork with a hybrid consensus. It starts with 100% proof of work and moves, block by block over one
-year, to an even split: half of the blocks from miners and half from stakers. Validators sign with a post-quantum
-scheme from the start, and any account can switch to one.
+year, to an even split: half of the blocks from miners and half from stakers. Every account and every validator uses a
+post-quantum key. There is no other kind.
 
 One program, `yin`, is the whole node: execution, consensus, miner, validator and JSON-RPC.
 
@@ -10,7 +10,8 @@ One program, `yin`, is the whole node: execution, consensus, miner, validator an
 > [known limits](#known-limits) are below.
 
 Yin is written in [Rattle](https://github.com/anthropics/rattle)'s Rust dialect. The same sources build with Rattle, on
-x86-64 Linux, and with `rustc`, on any system. Nothing in it is proved yet: see [docs/RATTLE.md](docs/RATTLE.md).
+x86-64 Linux, and with `rustc`, on any system. The rules that its safety rests on are proved, not only tested:
+[docs/PROOFS.md](docs/PROOFS.md) says what that covers and what it doesn't.
 
 ## Try it
 
@@ -19,8 +20,8 @@ cargo build --release
 ./target/release/yin run --dev
 ```
 
-This starts a local chain with a block every 2 seconds, four validators, a transition of 100 blocks, and the funded
-accounts that Hardhat and Foundry use. Their keys are public.
+This starts a local chain with a block every 2 seconds, four validators, a transition of 100 blocks, and five funded
+accounts that the node signs for. Their keys are public.
 
 ```sh
 export ETH_RPC_URL=http://127.0.0.1:8545
@@ -29,46 +30,53 @@ cast rpc yin_consensus          # the mix of work and stake, and what is final
 yin schedule 1314000            # how a block will be made
 ```
 
-## Wallets and tools
+## Accounts
 
-Yin speaks Ethereum's JSON-RPC, transaction formats and address format, so Ethereum's tools work with it. In MetaMask,
-add a network by hand:
-
-| | Main network | `--dev` |
-|---|---|---|
-| RPC URL | `http://127.0.0.1:8545` | `http://127.0.0.1:8545` |
-| Chain ID | `946` | `94646` |
-| Symbol | `YIN` | `YIN` |
-
-Ledger and Trezor sign for any EVM chain ID through a wallet such as MetaMask, with their Ethereum apps. They may show
-an unknown network. Deploying and calling Solidity contracts has been tested with Foundry. MetaMask itself, Ledger and
-Trezor have not been tested yet.
-
-Contracts run at Ethereum's Osaka rules. Multicall3 and the CREATE2 factory are at their usual addresses from genesis.
-
-## Post-quantum accounts
-
-Yin has EIP-8141 frame transactions and the leanSPHINCS signature scheme, both taken from Ethereum's own work. An
-account keeps its address and balance when it moves to such a key:
+An address is the hash of a leanSPHINCS key, so there is nothing for a quantum computer to break. A key file holds the
+key, and `yin` signs with it:
 
 ```sh
-yin key new me.key
-YIN_ECDSA_KEY=0x... yin pq migrate --key me.key
-yin pq send --key me.key --from 0x... --to 0x... --value 1000000000000000000
+yin key new me.key                                      # prints the address
+yin send --key me.key --to 0x... --value 1000000000000000000
+yin send --key me.key --create 0x6080...                # deploys a contract
+yin key new next.key
+yin rotate --key me.key --new next.key                  # the account moves to a new key
 ```
 
-**This can't be undone with the old key.** Once an account has moved, its ECDSA key stops working. MetaMask, Ledger and
-Trezor can only sign with ECDSA, so they can't use that account any more. Until it moves, an account is exactly as safe
-from quantum computers as it is on Ethereum: it isn't. [docs/POST_QUANTUM.md](docs/POST_QUANTUM.md) has the details.
+> **MetaMask, Ledger and Trezor can't sign for Yin.** They only know ECDSA, which a quantum computer breaks. **Never send
+> YIN to an address that such a wallet made: nobody can spend from it.** Yin's addresses look the same (`0x` and 40
+> digits), so no program can warn you. Only use addresses that `yin key` printed.
+
+[docs/POST_QUANTUM.md](docs/POST_QUANTUM.md) has the details.
+
+## Solidity and tools
+
+Yin runs Solidity contracts at Ethereum's Osaka rules and speaks Ethereum's JSON-RPC. Tools that sign with ECDSA
+themselves can't send, but they can let the node sign, as with an unlocked account of go-ethereum:
+
+```sh
+yin run --account me.key                                # or --dev, which has accounts
+export ETH_RPC_URL=http://127.0.0.1:8545
+cast send --unlocked --from 0xYOU 0xTO --value 1ether
+forge create src/Token.sol:Token --unlocked --from 0xYOU --broadcast
+forge script script/Deploy.s.sol --rpc-url $ETH_RPC_URL --unlocked --sender 0xYOU --broadcast
+```
+
+All of these have been tested. Programs on your computer can then spend from that account, so only name keys that you
+would give them. The node refuses this to web pages, to AI agents, and when its RPC is open to the network.
+
+Contracts get the addresses that Ethereum's tools predict. Multicall3 and the CREATE2 factory are at their usual
+addresses from genesis. **`ecrecover` finds no signer on Yin**, so `permit` and other ECDSA signatures in contracts
+always fail.
 
 ## Mine and stake
 
 ```sh
-yin run --mine 0xYOU --threads 8 --dag       # mine with the CPU
+yin run --mine 0xYOU --threads 8 --dag       # mine with the CPU; 0xYOU must be from `yin key`
 yin run --mine 0xYOU --threads 0             # serve eth_getWork to an Ethash miner
 
 yin key new validator.key --validator        # takes some minutes
-cast send 0x0000000000000000000000000000000000000946 'stake(bytes32)' KEY_HASH --value 32ether ...
+cast send --unlocked --from 0xYOU 0x0000000000000000000000000000000000000946 'stake(bytes32)' KEY_HASH --value 32ether
 yin run --validator validator.key --fees 0xYOU
 ```
 
@@ -81,7 +89,8 @@ conflicting votes, burns all of it, so never run one key on two machines.
 
 - `POST /mcp` serves the node's methods as tools over the Model Context Protocol, to programs on the same computer.
 - `rpc.discover`, or `GET /openrpc.json`, describes every method in a form that machines can read.
-- The node never holds an account's key, so an agent that can reach it can't spend anything by itself.
+- An agent can read everything and send what is already signed, but these tools never sign: not even with `--account`.
+  A program that can use the plain JSON-RPC of a node with `--account` can spend.
 
 ## Known limits
 
@@ -92,7 +101,9 @@ conflicting votes, burns all of it, so never run one key on two machines.
 - **At most 128 validators are active,** those with the most stake, since post-quantum votes can't be aggregated yet.
 - **Peers have to be named** with `--peer`. There are no bootstrap nodes.
 - **No WebSocket,** so `eth_subscribe` is missing. Polling and filters work. So are the `debug_` and `trace_` methods.
-- **The consensus is new.** It joins two well-known designs, but nobody has analysed the combination.
+- **The consensus is new.** It joins two well-known designs. The proofs cover its schedule and its finality, but not how
+  mining and staking act on each other, and not the economics.
+- **Transactions are large:** about 7 KB and 345,000 gas for a transfer, so a block holds about 85.
 
 ## Settings to decide before a launch
 
@@ -111,10 +122,13 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 
 ```sh
 scripts/build-rattle.sh         # the Rattle build
-cargo test --release            # primitives, consensus, slashing, frames, staking
+cargo test --release            # primitives, consensus, slashing, accounts, staking
+scripts/prove.sh                # the proofs, with a Rattle toolchain
 tests/network.sh                # three nodes that have to agree, in about a minute
+tests/tools.sh                  # Foundry, key files, and what must be refused
 contracts/check.sh              # genesis has the code of YinStaking.sol
-yin statetest PATH              # ethereum/execution-spec-tests, fixtures_develop, state_tests
+# Ethereum's tests need its ECDSA transactions, which only this build has:
+cargo run --release --features ethereum -- statetest PATH   # execution-spec-tests, fixtures_develop, state_tests
 ```
 
 ## License

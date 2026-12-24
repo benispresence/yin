@@ -1,6 +1,6 @@
 //! How a transaction changes the state: checks, fees, execution and refunds.
 
-use super::{delegate, ecdsa_disabled, precompiles, Env, Evm, Exit, FrameReceipt, Message, MAX_CODE, MAX_TX_GAS};
+use super::{delegate, precompiles, Env, Evm, Exit, FrameReceipt, Message, MAX_CODE, MAX_TX_GAS};
 use crate::state::{Address, Log, State};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
@@ -41,7 +41,10 @@ pub fn intrinsic_gas(tx: &Tx) -> (u64, u64) {
     for (_, keys) in &tx.access {
         gas += 2400 + 1900 * keys.len() as u64;
     }
-    gas += 25000 * tx.auths.len() as u64;
+    #[cfg(feature = "ethereum")]
+    {
+        gas += 25000 * tx.auths.len() as u64;
+    }
     (gas, 21000 + 10 * tokens)
 }
 
@@ -52,6 +55,9 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx, checks: Checks) -> Result<
         return super::frames::execute(state, env, tx);
     }
     let full = checks == Checks::Full;
+    if full && !env.ethereum {
+        return Err("only frame transactions can be in a block");
+    }
     let sender = tx.sender;
     if full {
         if tx.tip > tx.fee {
@@ -68,9 +74,6 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx, checks: Checks) -> Result<
             return Err("nonce has max value");
         }
         let code = state.code(&sender);
-        if ecdsa_disabled(&code) {
-            return Err("sender's ECDSA key is off: it is controlled by a post-quantum key");
-        }
         if !code.is_empty() && delegate(&code).is_none() {
             return Err("sender not an eoa");
         }
@@ -127,6 +130,7 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx, checks: Checks) -> Result<
             state.touch_slot(a, &U256::from_be(k));
         }
     }
+    #[cfg(feature = "ethereum")]
     for auth in &tx.auths {
         authorize(state, env, auth);
     }
@@ -179,6 +183,7 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx, checks: Checks) -> Result<
 }
 
 /// Applies an EIP-7702 authorization. An invalid one is skipped.
+#[cfg(feature = "ethereum")]
 fn authorize(state: &mut State, env: &Env, auth: &crate::tx::Authorization) {
     if !(auth.chain_id.is_zero() || auth.chain_id == U256::from_u64(env.chain_id)) || auth.nonce == u64::MAX {
         return;
@@ -189,7 +194,7 @@ fn authorize(state: &mut State, env: &Env, auth: &crate::tx::Authorization) {
     };
     state.touch(&who);
     let code = state.code(&who);
-    if ecdsa_disabled(&code) || (!code.is_empty() && delegate(&code).is_none()) {
+    if super::is_keyed(&code) || (!code.is_empty() && delegate(&code).is_none()) {
         return;
     }
     if state.nonce(&who) != auth.nonce {

@@ -24,6 +24,7 @@ pub struct Job {
 pub struct Node {
     pub chain: Mutex<Chain>,
     pub peers: Mutex<Vec<Arc<Peer>>>,
+    pub peer_id: AtomicU64,
     /// Addresses of other nodes, to dial.
     pub addresses: Mutex<HashSet<String>>,
     pub coinbase: Option<Address>,
@@ -36,6 +37,8 @@ pub struct Node {
     full: Mutex<Option<Arc<Full>>>,
     pub filters: Mutex<BTreeMap<u64, Filter>>,
     pub quiet: bool,
+    /// Keys whose accounts eth_sendTransaction may spend from.
+    pub accounts: Mutex<Vec<Signer>>,
 }
 
 /// Starts a thread whose stack is large enough to execute transactions.
@@ -48,10 +51,18 @@ fn pause(ms: u64) {
 }
 
 impl Node {
-    pub fn new(chain: Chain, coinbase: Option<Address>, id: u64, p2p_port: u16, quiet: bool) -> Node {
+    pub fn new(
+        chain: Chain,
+        coinbase: Option<Address>,
+        id: u64,
+        p2p_port: u16,
+        quiet: bool,
+        accounts: Vec<Signer>,
+    ) -> Node {
         Node {
             chain: Mutex::new(chain),
             peers: Mutex::new(Vec::new()),
+            peer_id: AtomicU64::new(1),
             addresses: Mutex::new(HashSet::new()),
             coinbase,
             id,
@@ -63,6 +74,7 @@ impl Node {
             full: Mutex::new(None),
             filters: Mutex::new(BTreeMap::new()),
             quiet,
+            accounts: Mutex::new(accounts),
         }
     }
 

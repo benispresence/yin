@@ -22,28 +22,35 @@ binary, build the compiler yourself.
 
 `BUILD.bazel` is for those who have Rattle's repository in Bazel as `@rattle`. It has not been run yet.
 
+## Proving with Rattle
+
+```sh
+RATTLE=/path/to/rattle-x86_64-linux scripts/prove.sh
+```
+
+This proves the whole node and leaves the proved program in `build/prove/target/prove/bin/yin`. It needs Python 3.11 and
+about 4 GB of memory, and takes about 10 minutes. It needs no network. [PROOFS.md](PROOFS.md) says what is proved.
+
+The node's sources are `.rs` files, for which Rattle proves safety by itself. The functions in `verified/` are `.rt`
+files, which can also carry contracts. For the proof, they take the place of their copies in `src/`.
+
 ## What has been checked
 
-In December 2026, the sources compiled with that toolchain without an error or a change. The program that it made, with
-`-O3`, was compared with the one from `rustc`:
+In December 2026, with the toolchain above:
 
-| | Result with Rattle |
+| | Result |
 |---|---|
-| Genesis of the main network | The same hash |
-| Ethereum's Osaka state tests | The same: 18,167 pass, and all 1,350 failures are in the missing BLS12-381, KZG and blobs |
-| Two nodes with two of four validators each | They agree and finalize |
-| A move to a leanSPHINCS key, and a transfer with it | They work, and use the same gas |
+| `scripts/prove.sh` | The whole node, all contracts and all theorems are proved |
+| Genesis of the main network | The proved program has the same hash as the one from `rustc` |
+| `tests/network.sh` | Three nodes of the proved program agree and finalize |
+| Accounts | The proved program sends, deploys a contract and moves to a new key. The old key then fails |
 
-The unit tests, `tests/network.sh` and the tests with Foundry have only run with the `rustc` build.
+Ethereum's state tests, the unit tests and `tests/tools.sh`, which uses Foundry, run with the `rustc` build. The state
+tests gave the same results with a Rattle build of an earlier version. `scripts/build-rattle.sh` makes a faster program,
+but proves nothing. `Cargo.toml` sets what the dialect always does: overflow panics, and a panic aborts.
 
-The Rattle build is `--unproved`: the compiler checks types and borrows, as `rustc` does, and no theorem covers the
-program. `Cargo.toml` sets what the dialect always does: overflow panics, and a panic aborts.
+## What could be proved next
 
-## Where proofs would help first
-
-A module gets contracts by being renamed from `.rs` to `.rt`, with `#![dialect(Rust)]` at its top. Good first ones, as
-each is small and pure:
-
-1. `schedule.rs`: the count of proof-of-stake blocks is the sum of the shares, rounded down.
-2. `rlp.rs`: decoding inverts encoding, and only one encoding of each item is accepted.
-3. `stake.rs`: an honest validator's votes never conflict.
+1. `rlp.rs`: decoding inverts encoding, and only one encoding of each item is accepted.
+2. `chain.rs`: the difficulty and the base fee stay within their bounds.
+3. `stake.rs`: finality while validators join and leave.

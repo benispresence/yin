@@ -1,0 +1,69 @@
+-- The schedule keeps its promise: after every block, the count of proof-of-stake blocks is the
+-- sum of the shares min(i, t) / 2t so far, rounded down.
+from Prim.Native.Nat use ℕ, min, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, suc, zero
+from native.Nat use add-div_right, le-div_iff_mul-le, lt-mul-div-succ, mul-div-le, div-mul-le_self
+from std.Logic use ◌⊎◌
+from Rattle.yin.specs use stake_blocks, units
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+-- The sum of the shares min(i, t) / 2t of blocks 1 to n, in units of 1 / 4t.
+abbrev pub shares : (t n : ℕ) → ℕ
+shares t zero = 0
+shares t (suc n) = shares t n + 2 * min (suc n) t
+
+pub closed_form : (t n : ℕ) → units t n ≡ shares t n
+closed_form t zero = grind
+closed_form t (suc n) = grind (closed_form t n)
+
+pub fits : (t n : ℕ) → units t n ≤ n * (n + 1)
+fits t n = grind
+
+by_shares : (t n : ℕ) → 0 < t → stake_blocks t n ≡ shares t n / (4 * t)
+by_shares t n some =
+    let here : stake_blocks t n ≡ units t n / (4 * t) = grind in
+    here ∙ ap (λ u. u / (4 * t)) (closed_form t n)
+
+-- The count is the sum of the shares, rounded down.
+pub rounded_down : (t n : ℕ) → 0 < t
+    → (4 * t * stake_blocks t n ≤ shares t n) × (shares t n < 4 * t * (stake_blocks t n + 1))
+rounded_down t n some =
+    let is = by_shares t n some in
+    grind_qf (is, mul-div-le (shares t n) (4 * t), lt-mul-div-succ (shares t n) {b = 4 * t} omega)
+
+grows : (a b unit : ℕ) → 0 < unit → a ≤ b → a / unit ≤ b / unit
+grows a b unit some more = (le-div_iff_mul-le some).1 (omega (div-mul-le_self a unit, more))
+
+near : (all more unit : ℕ) → 0 < unit → more ≤ unit
+    → ((all + more) / unit ≡ all / unit) ⊎ ((all + more) / unit ≡ all / unit + 1)
+near all more unit some small =
+    let low : all / unit ≤ (all + more) / unit = grows all (all + more) unit some omega in
+    let high : (all + more) / unit ≤ (all + unit) / unit = grows (all + more) (all + unit) unit some omega in
+    omega (low, high, add-div_right all some)
+
+-- A block adds one proof-of-stake block or none.
+pub one_or_none : (t n : ℕ) → 0 < t
+    → (stake_blocks t (n + 1) ≡ stake_blocks t n) ⊎ (stake_blocks t (n + 1) ≡ stake_blocks t n + 1)
+one_or_none t n some =
+    let next = near (shares t n) (2 * min (suc n) t) (4 * t) omega omega in
+    grind_qf (by_shares t n some, by_shares t (n + 1) some, next)
+
+pub one_more : (t n : ℕ)
+    → (stake_blocks t (n + 1) ≡ stake_blocks t n) ⊎ (stake_blocks t (n + 1) ≡ stake_blocks t n + 1)
+one_more zero n = near n 1 2 omega omega
+one_more (suc t) n = one_or_none (suc t) n omega
+
+-- From block t on, the two kinds take turns, for good.
+pub taking_turns : (t n : ℕ) → 0 < t → t ≤ n → stake_blocks t (n + 2) ≡ stake_blocks t n + 1
+taking_turns t n some past =
+    let two : n + 2 ≡ suc (suc n) = omega in
+    let grown : shares t (n + 2) ≡ shares t n + 4 * t =
+        ap (shares t) two ∙ omega in
+    by_shares t (n + 2) some ∙ ap (λ s. s / (4 * t)) grown ∙ add-div_right (shares t n) omega
+    ∙ ap (λ s. s + 1) (sym (by_shares t n some))
+
+-- What this means for the main network: a year of blocks at 12 seconds each.
+pub first_is_3242 : (stake_blocks 2628000 3241 ≡ 0) × (stake_blocks 2628000 3242 ≡ 1)
+first_is_3242 = (refl, refl)
+
+pub in_the_first_year : stake_blocks 2628000 2628000 ≡ 657000
+in_the_first_year = refl

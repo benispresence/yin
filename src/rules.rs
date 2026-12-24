@@ -1,0 +1,67 @@
+//! The rules that keep the chain's promises, as functions of plain numbers.
+//! `verified/` holds these functions with their contracts, and the proofs.
+
+/// The blocks between two checkpoints.
+pub const EPOCH: u64 = 32;
+
+/// Whether `votes` is at least two thirds of `all`, without rounding.
+pub fn two_thirds(votes: u128, all: u128) -> bool {
+    votes >= all - all / 3
+}
+
+/// Whether a vote from `source` to `target` makes its source final: only if
+/// the target is the very next checkpoint.
+pub fn finalizes(source: u64, target: u64) -> bool {
+    target > source && target - source == EPOCH
+}
+
+/// Whether one validator may be slashed for two votes: they have different
+/// targets at one height, or one surrounds the other.
+pub fn votes_clash(source: u64, target: u64, other_source: u64, other_target: u64, same_target: bool) -> bool {
+    (target == other_target && !same_target)
+        || (source < other_source && other_target < target)
+        || (other_source < source && target < other_target)
+}
+
+/// Whether a key that last voted from `last_source` to `last_target` may sign
+/// a vote from `source` to `target`.
+pub fn may_vote(last_source: u64, last_target: u64, source: u64, target: u64) -> bool {
+    target > last_target && source >= last_source
+}
+
+/// Whether a key that last proposed at `last_height` in `last_round` may sign
+/// a proposal for this turn.
+pub fn may_propose(last_height: u64, last_round: u64, height: u64, round: u64) -> bool {
+    height > last_height || (height == last_height && round > last_round)
+}
+
+/// The count of a key's signatures after one more, unless it has reached the
+/// limit.
+pub fn count_signature(used: u64, limit: u64) -> Option<u64> {
+    if used < limit { Some(used + 1) } else { None }
+}
+
+/// Whose turn it is: the place of the validator whose stake covers `draw`,
+/// when all stakes stand in a row. Without one, this is the row's length.
+pub fn pick(stakes: &[u128], draw: u128) -> usize {
+    let mut rest = draw;
+    let mut place = 0;
+    for &stake in stakes {
+        if rest < stake {
+            return place;
+        }
+        rest -= stake;
+        place += 1;
+    }
+    place
+}
+
+/// The gas that a transaction pays for: refunds take off up to a fifth of what
+/// it spent, its size sets a floor, and it never pays for more than its limit.
+pub fn charge(spent: u64, refund: u64, floor: u64, limit: u64) -> u64 {
+    let most = spent / 5;
+    let less = if refund < most { refund } else { most };
+    let left = spent - less;
+    let due = if left < floor { floor } else { left };
+    if due < limit { due } else { limit }
+}

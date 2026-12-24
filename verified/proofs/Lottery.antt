@@ -1,0 +1,22 @@
+-- The lottery is fair: a validator gets the turn for exactly as many draws as it has stake.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.yin.specs use pick
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (stake ∷ rest) = stake + sum rest
+
+pub fair : (before after : List ℕ) (stake draw : ℕ)
+    → (pick (before ++ stake ∷ after) draw ≡ length before)
+      ↔ ((sum before ≤ draw) × (draw < sum before + stake))
+fair [] after stake draw = grind
+fair (first ∷ before) after stake draw = grind (fair before after stake (draw - first))
+
+-- So whoever draws below the total of all stakes picks someone.
+pub someone : (stakes : List ℕ) (draw : ℕ) → draw < sum stakes → pick stakes draw < length stakes
+someone [] draw some = grind
+someone (first ∷ rest) draw some = grind (someone rest (draw - first))

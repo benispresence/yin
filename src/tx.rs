@@ -1,18 +1,22 @@
-//! Transactions: every type that Ethereum's wallets make, except for blobs,
-//! and the post-quantum frame transactions of EIP-8141.
+//! Transactions. Yin has one type: the frame transactions of EIP-8141, signed
+//! with leanSPHINCS. Ethereum's older types carry an ECDSA signature, so no
+//! block can hold them. Their fields are here for eth_call, which runs calls
+//! without a signature, and for Ethereum's state tests.
 
-use crate::crypto::keccak::{keccak256, shake256};
-use crate::crypto::secp256k1;
+use crate::crypto::keccak::shake256;
 use crate::rlp::{self, Item};
 use crate::state::Address;
 use crate::trie::H256;
 use crate::u256::U256;
 
 pub const FRAME_TYPE: u8 = 6;
+const ECDSA_REFUSED: &str =
+    "Yin only has post-quantum accounts: transactions must be of type 6 and signed with leanSPHINCS (see `yin send`)";
 
 pub type AccessList = Vec<(Address, Vec<H256>)>;
 
-/// An EIP-7702 authorization.
+/// An EIP-7702 authorization, which only Ethereum's state tests use.
+#[cfg(feature = "ethereum")]
 #[derive(Clone, Debug)]
 pub struct Authorization {
     pub chain_id: U256,
@@ -82,7 +86,6 @@ pub fn resolve_claim(data: &[u8], sig_hash: &[u8; 40]) -> Option<Vec<u8>> {
 #[derive(Clone, Debug, Default)]
 pub struct Tx {
     pub kind: u8,
-    /// None for a transaction from before EIP-155.
     pub chain_id: Option<u64>,
     pub nonce: u64,
     /// The most to tip per gas. For types 0 and 1 this is the gas price.
@@ -94,13 +97,11 @@ pub struct Tx {
     pub value: U256,
     pub data: Vec<u8>,
     pub access: AccessList,
+    #[cfg(feature = "ethereum")]
     pub auths: Vec<Authorization>,
     pub blob_hashes: Vec<H256>,
     pub blob_fee: U256,
     pub frames: Vec<Frame>,
-    pub v: u64,
-    pub r: U256,
-    pub s: U256,
     pub sender: Address,
     pub hash: H256,
     /// A frame transaction's 40-byte signature hash.
@@ -113,44 +114,11 @@ fn to_address(item: &Item) -> Option<Option<Address>> {
     if item.bytes()?.is_empty() { Some(None) } else { Some(Some(item.array::<20>()?)) }
 }
 
-fn access_list(item: &Item) -> Option<AccessList> {
-    let mut out = Vec::new();
-    for entry in item.list()? {
-        let entry = entry.list()?;
-        if entry.len() != 2 {
-            return None;
-        }
-        let mut keys = Vec::new();
-        for k in entry[1].list()? {
-            keys.push(k.array::<32>()?);
-        }
-        out.push((entry[0].array::<20>()?, keys));
-    }
-    Some(out)
-}
-
-fn authorizations(item: &Item) -> Option<Vec<Authorization>> {
-    let mut out = Vec::new();
-    for entry in item.list()? {
-        let e = entry.list()?;
-        if e.len() != 6 {
-            return None;
-        }
-        out.push(Authorization {
-            chain_id: e[0].u256()?,
-            address: e[1].array::<20>()?,
-            nonce: e[2].u64()?,
-            odd: u8::try_from(e[3].u64()?).ok()?,
-            r: e[4].u256()?,
-            s: e[5].u256()?,
-        });
-    }
-    Some(out)
-}
-
+#[cfg(feature = "ethereum")]
 impl Authorization {
     /// The account that signed this, if the signature is valid.
     pub fn authority(&self) -> Option<Address> {
+        use crate::crypto::secp256k1;
         if self.odd > 1 || self.s > secp256k1::half_order() {
             return None;
         }
@@ -160,122 +128,26 @@ impl Authorization {
         rlp::put_u64(&mut p, self.nonce);
         let mut msg = vec![5u8];
         msg.extend_from_slice(&rlp::list(&p));
-        secp256k1::recover_address(&keccak256(&msg), self.odd == 1, self.r, self.s)
+        secp256k1::recover_address(&crate::crypto::keccak::keccak256(&msg), self.odd == 1, self.r, self.s)
     }
-}
-
-/// The hash of a typed envelope's first `count` fields.
-fn signing_hash(kind: u8, items: &[Item], count: usize) -> H256 {
-    let mut p = Vec::new();
-    for i in &items[..count] {
-        rlp::put_item(&mut p, i);
-    }
-    let mut msg = Vec::new();
-    if kind != 0 {
-        msg.push(kind);
-    }
-    msg.extend_from_slice(&rlp::list(&p));
-    keccak256(&msg)
 }
 
 impl Tx {
-    /// Decodes a signed transaction and recovers its sender. The error says
-    /// what is wrong, in the words that wallets know from Ethereum's clients.
+    /// Decodes a transaction and checks its form. Its signature is checked when
+    /// its frames run.
     pub fn decode(raw: &[u8]) -> Result<Tx, &'static str> {
-        let first = *raw.first().ok_or("empty transaction")?;
         let bad = "rlp: malformed transaction";
-        let mut tx = Tx { raw: raw.to_vec(), hash: keccak256(raw), ..Tx::default() };
-        let body = if first >= 0xc0 {
-            raw
-        } else {
-            tx.kind = first;
-            &raw[1..]
-        };
-        let decoded = rlp::decode(body).ok_or(bad)?;
-        let items = decoded.list().ok_or(bad)?;
-        let digest = match tx.kind {
-            0 => tx.read_legacy(items).ok_or(bad)?,
-            1 | 2 | 4 => tx.read_typed(items).ok_or(bad)?,
-            3 => return Err("blob transactions are not supported on Yin"),
-            FRAME_TYPE => {
-                tx.read_frames(items)?;
-                return Ok(tx);
-            }
-            _ => return Err("transaction type not supported"),
-        };
-        if tx.s > secp256k1::half_order() {
-            return Err("invalid sender: signature has a high s value");
+        let kind = *raw.first().ok_or("empty transaction")?;
+        if kind != FRAME_TYPE {
+            return Err(match kind {
+                0..=4 | 0xc0..=0xff => ECDSA_REFUSED,
+                _ => "transaction type not supported",
+            });
         }
-        tx.sender = secp256k1::recover_address(&digest, tx.v == 1, tx.r, tx.s).ok_or("invalid sender")?;
+        let mut tx = Tx { raw: raw.to_vec(), kind, ..Tx::default() };
+        let decoded = rlp::decode(&raw[1..]).ok_or(bad)?;
+        tx.read_frames(decoded.list().ok_or(bad)?)?;
         Ok(tx)
-    }
-
-    fn read_legacy(&mut self, i: &[Item]) -> Option<H256> {
-        if i.len() != 9 {
-            return None;
-        }
-        self.nonce = i[0].u64()?;
-        self.fee = i[1].u256()?;
-        self.tip = self.fee;
-        self.gas = i[2].u64()?;
-        self.to = to_address(&i[3])?;
-        self.value = i[4].u256()?;
-        self.data = i[5].bytes()?.to_vec();
-        let v = i[6].u64()?;
-        self.r = i[7].u256()?;
-        self.s = i[8].u256()?;
-        if v == 27 || v == 28 {
-            self.v = v - 27;
-            return Some(signing_hash(0, i, 6));
-        }
-        if v < 35 {
-            return None;
-        }
-        self.v = (v - 35) % 2;
-        let chain = (v - 35) / 2;
-        self.chain_id = Some(chain);
-        let mut p = Vec::new();
-        for item in &i[..6] {
-            rlp::put_item(&mut p, item);
-        }
-        rlp::put_u64(&mut p, chain);
-        p.extend_from_slice(&[0x80, 0x80]);
-        Some(keccak256(&rlp::list(&p)))
-    }
-
-    fn read_typed(&mut self, i: &[Item]) -> Option<H256> {
-        let count = match self.kind {
-            1 => 8,
-            2 => 9,
-            _ => 10,
-        };
-        if i.len() != count + 3 {
-            return None;
-        }
-        self.chain_id = Some(i[0].u64()?);
-        self.nonce = i[1].u64()?;
-        self.tip = i[2].u256()?;
-        // Type 1 has one price, and the others have a tip and a cap.
-        let at = if self.kind == 1 { 2 } else { 3 };
-        self.fee = i[at].u256()?;
-        self.gas = i[at + 1].u64()?;
-        self.to = to_address(&i[at + 2])?;
-        self.value = i[at + 3].u256()?;
-        self.data = i[at + 4].bytes()?.to_vec();
-        self.access = access_list(&i[at + 5])?;
-        if self.kind == 4 {
-            self.auths = authorizations(&i[at + 6])?;
-            if self.to.is_none() || self.auths.is_empty() {
-                return None;
-            }
-        }
-        self.v = i[count].u64()?;
-        if self.v > 1 {
-            return None;
-        }
-        self.r = i[count + 1].u256()?;
-        self.s = i[count + 2].u256()?;
-        Some(signing_hash(self.kind, i, count))
     }
 
     fn read_frames(&mut self, i: &[Item]) -> Result<(), &'static str> {
@@ -384,7 +256,7 @@ impl Tx {
             if !f.value.is_zero() && f.target.is_some_and(|t| t != self.sender) {
                 intrinsic += 6000;
             }
-            let native = f.target == Some(crate::evm::SECP256K1_VERIFIER) || f.target == Some(crate::evm::LEANSPHINCS_VERIFIER);
+            let native = f.target == Some(crate::evm::LEANSPHINCS_VERIFIER);
             let cheap = if f.mode == MODE_PROOF && native { proof } else { 0 };
             floor += 64 * (encode_frame(f, false).len() as u64 - cheap) + 48 * cheap;
             limits = limits.saturating_add(f.gas);
@@ -424,6 +296,20 @@ impl Tx {
     /// Encodes a frame transaction in full.
     pub fn encode_frame_tx(&self) -> Vec<u8> {
         self.encode_frames(false)
+    }
+
+    /// The recipient, the value and the input, for tools that know only
+    /// transactions with one call. No recipient means a deployment, or that
+    /// there is not just one call.
+    pub fn main_call(&self) -> (Option<Address>, U256, &[u8]) {
+        let mut calls = self.frames.iter().filter(|f| f.mode == MODE_SENDER);
+        match (calls.next(), calls.next()) {
+            (Some(f), None) => match (f.target, f.data.first()) {
+                (None, Some(&crate::evm::frames::DEPLOY)) => (None, f.value, &f.data[1..]),
+                (target, _) => (Some(target.unwrap_or(self.sender)), f.value, &f.data),
+            },
+            _ => (None, U256::ZERO, &[]),
+        }
     }
 
     /// The last time, in seconds, at which a frame transaction is valid.

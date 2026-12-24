@@ -1,0 +1,19 @@
+-- Settling a transaction makes no coins and loses none.
+from Prim.Native.Nat use ℕ, max, min, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.yin.specs use charge
+from native.Nat use mul-le-mul_left
+from std.Path use ◌≡◌
+
+-- The payer first gives `base * limit + extra`, where `extra` is the most that the tip can be.
+-- At the end the base fee is burned, the block's maker gets the tip, and the rest goes back. The
+-- first part says that the burned amount is covered, so no subtraction in the code wraps.
+pub conserved : (base limit extra tip spent refund floor : ℕ)
+    → let used = charge spent refund floor limit in
+      let given = base * limit + extra in
+      let burned = base * used in
+      let earned = min (tip * used) (given - burned) in
+      (burned ≤ given) × (given - burned - earned + earned + burned ≡ given)
+conserved base limit extra tip spent refund floor =
+    let used : charge spent refund floor limit ≤ limit = omega in
+    let covered : base * charge spent refund floor limit ≤ base * limit = mul-le-mul_left base used in
+    (omega covered, omega covered)

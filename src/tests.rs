@@ -1,6 +1,6 @@
 //! Known answers for the primitives. Most vectors are go-ethereum's own.
 
-use crate::crypto::{bn254, curve, keccak, leansphincs, modexp, ripemd, secp256k1, sha2};
+use crate::crypto::{bn254, curve, keccak, leansphincs, modexp, ripemd, sha2};
 use crate::u256::U256;
 use crate::{hex, json, rlp};
 
@@ -83,8 +83,10 @@ fn p256_vectors() {
     });
 }
 
+#[cfg(feature = "ethereum")]
 #[test]
 fn ecdsa_round_trip() {
+    use crate::crypto::secp256k1;
     let secret = hex::hash("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80").unwrap();
     let public = secp256k1::public_key(&secret).unwrap();
     assert_eq!(hex::encode(&secp256k1::address_of(&public)), "f39fd6e51aad88f6f4ce6ab8827279cfffb92266");
@@ -94,6 +96,13 @@ fn ecdsa_round_trip() {
         assert!(s <= secp256k1::half_order());
         assert_eq!(secp256k1::recover(&digest, odd, r, s), Some(public));
     }
+    // The signature that `there_is_no_way_in_for_ecdsa` gives to ECRECOVER.
+    let word = |s: &str| U256::from_be(&hex::decode(s).unwrap());
+    let digest = hex::hash("456e9aea5e197a1f1af7a3e85a3212fa4049a3ba34c2289b4c860fc0b0c64ef3").unwrap();
+    let r = word("9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac8038825608");
+    let s = word("4f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada");
+    let signer = secp256k1::recover_address(&digest, true, r, s).unwrap();
+    assert_eq!(hex::encode(&signer), "7156526fbd7a3c72969b54f64e42c10fbb768c8a");
 }
 
 #[test]
@@ -156,7 +165,8 @@ fn precompile_gas(address: u16, name: &str) {
         randomness: [0; 32],
         blob_base_fee: U256::ZERO,
         hashes: std::sync::Arc::new(Vec::new()),
-        ethereum: false,
+        // ECRECOVER only finds signers in the build for Ethereum's tests.
+        ethereum: cfg!(feature = "ethereum"),
     };
     let mut to = [0u8; 20];
     to[18..].copy_from_slice(&address.to_be_bytes());
@@ -178,7 +188,8 @@ fn precompile_gas(address: u16, name: &str) {
         });
         match v.get("Expected") {
             Some(want) => {
-                assert_eq!(done.exit, Exit::Success(want.bytes().unwrap()), "{}", shown);
+                let want = if address == 1 && !env.ethereum { Vec::new() } else { want.bytes().unwrap() };
+                assert_eq!(done.exit, Exit::Success(want), "{}", shown);
                 let gas = v.get("Gas").and_then(|g| g.u64()).unwrap();
                 assert_eq!((1 << 40) - done.gas_left, gas, "{}", shown);
             }
@@ -197,4 +208,26 @@ fn precompiles_cost_what_they_do_in_geth() {
     precompile_gas(9, "precompile_blake2F.json");
     precompile_gas(9, "precompile_fail-blake2f.json");
     precompile_gas(0x100, "precompile_p256Verify.json");
+}
+
+#[test]
+fn written_out_field_constants() {
+    let (is, want) = bn254::field_constants();
+    assert_eq!((is.m, is.inv, is.r2, is.one), (want.m, want.inv, want.r2, want.one));
+}
+
+#[test]
+fn two_programs_can_not_share_a_key_file() {
+    let path = format!("{}/yin-key-test-{}.key", std::env::temp_dir().display(), std::process::id());
+    let mut first = crate::keys::Signer::create(&path, [4; 32], leansphincs::Profile::Standard).unwrap();
+    first.sign(&[1; 40]).unwrap();
+    let mut second = crate::keys::Signer::open(&path).unwrap();
+    assert_eq!(second.remaining(), first.remaining());
+    second.sign(&[2; 40]).unwrap();
+    assert!(first.sign(&[3; 40]).is_err());
+    second.sign(&[3; 40]).unwrap();
+    // The count in the file is the number of signatures that left the module.
+    let third = crate::keys::Signer::open(&path).unwrap();
+    assert_eq!(third.remaining(), leansphincs::Profile::Standard.limit() - 3);
+    std::fs::remove_file(&path).unwrap();
 }

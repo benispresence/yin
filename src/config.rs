@@ -36,15 +36,14 @@ pub struct Config {
 /// One year of blocks at 12 seconds each.
 pub const YEAR: u64 = 365 * 24 * 3600 / 12;
 
-/// The first accounts of the mnemonic "test test test test test test test test
-/// test test test junk", which every Ethereum development tool knows. Their
-/// keys are public.
+/// The accounts of the keys that `dev_account_seed` gives. Anyone can spend
+/// from them.
 const DEV_ACCOUNTS: [&str; 5] = [
-    "f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
-    "70997970c51812dc3a010c7d01b50e0d17dc79c8",
-    "3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
-    "90f79bf6eb2c4f870365e785982e1f101e93b906",
-    "15d34aaf54267db7d7c367839aaf71a00a2c6a65",
+    "a0beb63f796155cc46e9dea9df4b2fab625c52fa",
+    "1acd9961bdcdea00e59a81eb7116a11403b32d4a",
+    "7c141225f70bb32be7139d28c4776e12ea58c564",
+    "1dd54ea85bee5f935e5f6b56bd7c32f69a3fb7ce",
+    "242ad284deae0ffd9d5e8c311bdb1444931930a7",
 ];
 
 impl Config {
@@ -131,4 +130,9 @@ impl Config {
 /// The seed of a development validator's key.
 pub fn dev_seed(index: usize) -> [u8; 32] {
     keccak256(format!("yin development validator {}", index).as_bytes())
+}
+
+/// The seed of a development account's key.
+pub fn dev_account_seed(index: usize) -> [u8; 32] {
+    keccak256(format!("yin development account {}", index).as_bytes())
 }

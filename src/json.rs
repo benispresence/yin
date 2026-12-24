@@ -214,6 +214,7 @@ impl Json {
         }
     }
 
+    #[cfg(feature = "ethereum")]
     pub fn at(&self, index: usize) -> Option<&Json> {
         self.array()?.get(index)
     }

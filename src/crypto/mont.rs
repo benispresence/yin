@@ -5,9 +5,9 @@ use crate::u256::{adc, mac, sbb, U256};
 pub struct Field {
     pub m: [u64; 4],
     /// -m^-1 mod 2^64
-    inv: u64,
+    pub inv: u64,
     /// 2^512 mod m
-    r2: [u64; 4],
+    pub r2: [u64; 4],
     /// 2^256 mod m, which is one in Montgomery form
     pub one: Fe,
 }
@@ -185,6 +185,7 @@ impl Field {
         self.pow(a, self.modulus().wsub(U256::from_u64(2)))
     }
 
+    #[cfg(feature = "ethereum")]
     /// A square root, if the modulus is 3 mod 4 and `a` has one.
     pub fn sqrt(&self, a: Fe) -> Option<Fe> {
         let e = self.modulus().shr(2).wadd(U256::ONE);

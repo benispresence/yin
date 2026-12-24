@@ -1,0 +1,54 @@
+-- What the functions of verified/src compute. The contracts there name these definitions, and
+-- the theorems in verified/proofs are about them too.
+from Prim.Native.Nat use ℕ, max, min, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- The schedule, for a transition of t blocks
+
+-- Twice the sum of min(i, t) over the blocks 1 to n.
+abbrev pub units : (t n : ℕ) → ℕ
+units t n = cond (leb n t) (n * (n + 1)) (t * (t + 1) + 2 * t * (n - t))
+
+-- The proof-of-stake blocks among 1 to n.
+abbrev pub stake_blocks : (t n : ℕ) → ℕ
+stake_blocks t n = cond (eqb t 0) (n / 2) (units t n / (4 * t))
+
+-- ---- Votes, by the heights of their sources and targets
+
+-- Two thirds of the stake.
+abbrev pub Quorum : (votes all : ℕ) → Type 0
+Quorum votes all = 2 * all ≤ 3 * votes
+
+-- Two votes for which one validator can be slashed: they have different targets at one height,
+-- or one surrounds the other.
+abbrev pub Clash : (s t s' t' : ℕ) → Bool → Type 0
+Clash s t s' t' same = ((t ≡ t') × (same ≡ false)) ⊎ ((s < s') × (t' < t)) ⊎ ((s' < s) × (t < t'))
+
+-- What a key that last voted from s to t may still sign.
+abbrev pub MayVote : (s t s' t' : ℕ) → Type 0
+MayVote s t s' t' = (t < t') × (s ≤ s')
+
+-- ---- The lottery
+
+-- The place of the stake that covers the draw, when all stakes stand in a row.
+abbrev pub pick : List ℕ → ℕ → ℕ
+pick [] _ = 0
+pick (stake ∷ rest) draw = cond (ltb draw stake) 0 (1 + pick rest (draw - stake))
+
+-- ---- 256-bit numbers
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+abbrev pub value : (l0 l1 l2 l3 : ℕ) → ℕ
+value l0 l1 l2 l3 = l0 + 2 ^ 64 * l1 + 2 ^ 128 * l2 + 2 ^ 192 * l3
+
+-- ---- Fees
+
+-- The gas that a transaction pays for.
+abbrev pub charge : (spent refund floor limit : ℕ) → ℕ
+charge spent refund floor limit = min (max (spent - min refund (spent / 5)) floor) limit

@@ -1,6 +1,7 @@
 //! Runs Ethereum's official state tests (ethereum/execution-spec-tests) and
 //! compares the state root and the logs that each one expects at Osaka.
 
+use crate::block::encode_log;
 use crate::crypto::keccak::keccak256;
 use crate::evm::transaction::{execute, Checks};
 use crate::evm::{Env, THREAD_STACK};
@@ -126,19 +127,6 @@ fn logs_hash(logs: &[Log]) -> H256 {
     }
     keccak256(&rlp::list(&all))
 }
-
-pub fn encode_log(l: &Log) -> Vec<u8> {
-    let mut p = Vec::new();
-    rlp::put_bytes(&mut p, &l.address);
-    let mut topics = Vec::new();
-    for t in &l.topics {
-        rlp::put_bytes(&mut topics, t);
-    }
-    p.extend_from_slice(&rlp::list(&topics));
-    rlp::put_bytes(&mut p, &l.data);
-    rlp::list(&p)
-}
-
 /// Runs one post-state of a test. An error says how it differs.
 fn check(test: &Json, post: &Json) -> Option<Result<(), String>> {
     let e = test.get("env")?;

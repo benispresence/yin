@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs a local chain for about a minute and uses it as people do: with Foundry
+# through the node's accounts, with key files, and in the ways that must fail.
+# Needs Foundry (cast), curl and python3.
+set -euo pipefail
+yin=${YIN:-$(dirname "$0")/../target/release/yin}
+dir=$(mktemp -d)
+"$yin" run --dev --slot 1 --rpc 127.0.0.1:18611 --p2p 127.0.0.1:31611 >"$dir/log" 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null || true; rm -rf "$dir"' EXIT
+url=http://127.0.0.1:18611
+export ETH_RPC_URL=$url
+fail() { echo "FAIL: $1"; tail -n 5 "$dir/log"; exit 1; }
+field() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1'))"; }
+post() { curl -s -m 20 "$@" -H 'Content-Type: application/json'; }
+for _ in $(seq 60); do cast block-number >/dev/null 2>&1 && break; sleep 0.5; done
+
+a=$(cast rpc eth_accounts | python3 -c 'import json,sys; print(json.load(sys.stdin)[0])')
+b=0x00000000000000000000000000000000000000b1
+echo "account $a"
+
+# A transfer and a contract, through the node's own account. The contract
+# stores its creator, and gives it back when called.
+cast send --unlocked --from "$a" "$b" --value 1ether --json >"$dir/r" || fail "transfer"
+[ "$(cast balance $b)" = 1000000000000000000 ] || fail "the transfer did not arrive"
+echo "transfer: status $(field status <"$dir/r"), gas $(($(field gasUsed <"$dir/r")))"
+# Some tools ask for as much gas as a block has.
+post $url -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_sendTransaction\",\"params\":[{\"from\":\"$a\",\"to\":\"$a\",\"gas\":\"0x1c9c380\"}]}" | grep -q result || fail "a high gas limit"
+sleep 2
+nonce=$(cast nonce "$a")
+want=$(cast compute-address "$a" --nonce "$nonce" | grep -oE '0x[0-9a-fA-F]{40}' | tail -n 1)
+cast send --unlocked --from "$a" --json --create 0x335f55685f545f5260205ff3005f5260096017f3 >"$dir/r" || fail "deployment"
+c=$(field contractAddress <"$dir/r")
+[ "$(echo "$c" | tr A-F a-f)" = "$(echo "$want" | tr A-F a-f)" ] || fail "the contract is at $c, not at $want"
+[ "$(cast call "$c" 0x)" = "0x000000000000000000000000${a#0x}" ] || fail "msg.sender is wrong"
+echo "contract: at the address that Foundry predicts, gas $(($(field gasUsed <"$dir/r")))"
+
+# A key file of its own: receive, send, deploy, and move to a new key.
+"$yin" key new "$dir/one.key" >"$dir/r"
+me=$(awk '/^address/ { print $2 }' "$dir/r")
+cast send --unlocked --from "$a" "$me" --value 5ether >/dev/null
+"$yin" send --rpc $url --key "$dir/one.key" --to $b --value 7 >/dev/null || fail "yin send"
+[ "$(cast balance $b)" = 1000000000000000007 ] || fail "yin send did not arrive"
+"$yin" send --rpc $url --key "$dir/one.key" --create 0x335f55685f545f5260205ff3005f5260096017f3 >"$dir/r" || fail "yin send --create"
+grep -q "^contract    0x" "$dir/r" || fail "no contract"
+"$yin" key new "$dir/two.key" >/dev/null
+"$yin" rotate --rpc $url --key "$dir/one.key" --new "$dir/two.key" >/dev/null || fail "yin rotate"
+"$yin" send --rpc $url --key "$dir/one.key" --to $b --value 7 >/dev/null 2>&1 && fail "the old key still works"
+"$yin" send --rpc $url --key "$dir/two.key" --to $b --value 7 >/dev/null || fail "the new key does not work"
+[ "$(cast balance $b)" = 1000000000000000014 ] || fail "the new key's coins did not arrive"
+echo "key files: sending, deploying and moving to a new key work"
+
+# What must fail: MetaMask's kind of signature, a web page that spends, and an
+# agent that does.
+key=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+cast send --private-key $key $b --value 1 --gas-limit 21000 >"$dir/r" 2>&1 && fail "an ECDSA transaction went through"
+raw=$(cast mktx --private-key $key $b --value 1 --gas-limit 21000 --nonce 0)
+post $url -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_sendRawTransaction\",\"params\":[\"$raw\"]}" | grep -q post-quantum || fail "no clear refusal"
+spend="{\"from\":\"$a\",\"to\":\"$b\",\"value\":\"0x1\"}"
+post $url -H 'Origin: https://example.com' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_sendTransaction\",\"params\":[$spend]}" | grep -q "web pages can't spend" || fail "a web page can spend"
+post $url -H 'Origin: https://example.com' -d '{"jsonrpc":"2.0","id":1,"method":"eth_accounts","params":[]}' | grep -q '"result":\[\]' || fail "a web page sees the accounts"
+post $url/mcp -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"eth_sendTransaction\",\"arguments\":{\"transaction\":$spend}}}" | grep -q "unknown tool" || fail "an agent can spend"
+sleep 2
+[ "$(cast balance $b)" = 1000000000000000014 ] || fail "something that should not have spent did"
+"$yin" run --account "$dir/two.key" --rpc 0.0.0.0:18612 --data "$dir/d" >"$dir/r" 2>&1 && fail "a key is open to the network"
+grep -q 'panicked' "$dir/log" && fail "the node panicked"
+echo "ok: ECDSA, web pages and agents can't spend"

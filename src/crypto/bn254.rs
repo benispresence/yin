@@ -7,7 +7,19 @@ use crate::u256::U256;
 
 const P: [u64; 4] = [0x3c208c16d87cfd47, 0x97816a916871ca8d, 0xb85045b68181585d, 0x30644e72e131a029];
 const R: [u64; 4] = [0x43e1f593f0000001, 0x2833e84879b97091, 0xb85045b68181585d, 0x30644e72e131a029];
-const F: Field = Field::new(P);
+/// `Field::new(P)`, written out. A test compares the two.
+const F: Field = Field {
+    m: P,
+    inv: 0x87d20782e4866389,
+    r2: [0xf32cfc5b538afa89, 0xb5e71911d44501fb, 0x47ab1eff0a417ff6, 0x06d89f71cab8351f],
+    one: Fe([0xd35d438dc58f0d9d, 0x0a78eb28f5c70b3d, 0x666ea36f7879462c, 0x0e0a77c19a07df2f]),
+};
+/// The field as it is written out here, and as `Field::new` computes it.
+#[cfg(test)]
+pub fn field_constants() -> (Field, Field) {
+    (F, Field::new(P))
+}
+
 /// The curve's parameter x.
 const X: u64 = 4965661367192848881;
 

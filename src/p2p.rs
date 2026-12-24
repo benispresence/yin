@@ -15,7 +15,7 @@ use crate::u256::U256;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -48,8 +48,6 @@ pub struct Peer {
     ready: Condvar,
     stream: TcpStream,
 }
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Peer {
     pub fn send(&self, message: Vec<u8>) {
@@ -232,7 +230,7 @@ fn serve(node: Arc<Node>, mut stream: TcpStream, dialed: Option<String>) {
         Err(_) => return,
     };
     let peer = Arc::new(Peer {
-        id: NEXT_ID.fetch_add(1, Ordering::SeqCst),
+        id: node.peer_id.fetch_add(1, Ordering::SeqCst),
         address: address.clone(),
         node_id: hello.node_id,
         outbox: Mutex::new(Outbox { messages: VecDeque::new(), bytes: 0, closed: false }),

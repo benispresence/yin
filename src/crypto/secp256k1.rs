@@ -4,6 +4,7 @@
 use super::curve::{Affine, Curve};
 use super::keccak::keccak256;
 use super::mont::{Fe, Field};
+#[cfg(test)]
 use super::sha2::hmac_sha256;
 use crate::u256::U256;
 
@@ -12,14 +13,12 @@ pub const N: U256 = U256([0xbfd25e8cd0364141, 0xbaaedce6af48a03b, 0xffffffffffff
 const GX: U256 = U256([0x59f2815b16f81798, 0x029bfcdb2dce28d9, 0x55a06295ce870b07, 0x79be667ef9dcbbac]);
 const GY: U256 = U256([0x9c47d08ffb10d4b8, 0xfd17b448a6855419, 0x5da4fbfc0e1108a8, 0x483ada7726a3c465]);
 
-const FIELD: Field = Field::new(P);
-const ORDER: Field = Field::new(N.0);
 
 fn curve() -> Curve {
-    let field = FIELD;
+    let field = Field::new(P);
     let g = Affine { x: field.enter(GX), y: field.enter(GY) };
     let b = field.small(7);
-    Curve { field, order: ORDER, a: Fe::ZERO, b, g }
+    Curve { field, order: Field::new(N.0), a: Fe::ZERO, b, g }
 }
 
 pub fn half_order() -> U256 {
@@ -65,6 +64,7 @@ pub fn recover_address(digest: &[u8; 32], odd: bool, r: U256, s: U256) -> Option
     recover(digest, odd, r, s).map(|q| address_of(&q))
 }
 
+#[cfg(test)]
 pub fn public_key(secret: &[u8; 32]) -> Option<[u8; 64]> {
     let d = U256::from_be(secret);
     if d.is_zero() || d >= N {
@@ -77,6 +77,7 @@ pub fn public_key(secret: &[u8; 32]) -> Option<[u8; 64]> {
 
 /// Signs with the deterministic nonce of RFC 6979 and a low s, as wallets do.
 /// Returns the recovery id, r and s.
+#[cfg(test)]
 pub fn sign(secret: &[u8; 32], digest: &[u8; 32]) -> Option<(bool, U256, U256)> {
     let d = U256::from_be(secret);
     if d.is_zero() || d >= N {

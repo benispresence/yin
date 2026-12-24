@@ -1,14 +1,18 @@
 //! Post-quantum key files. A leanSPHINCS key is only safe for a limited number
 //! of signatures, so the file counts them, and it is written before a signature
 //! leaves this module. It also keeps a validator from breaking a slashing rule
-//! after a restart. Never use one key from two copies of its file.
+//! after a restart. Never use one key from two copies of its file. Two programs
+//! may not share one file either: the second one to sign finds that the count
+//! has moved, and stops.
 
 use crate::block::Vote;
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::json;
 use crate::trie::H256;
-use crate::{hex, stake};
+use crate::evm::address_of;
+use crate::state::Address;
+use crate::{hex, rules, stake};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -16,7 +20,11 @@ pub struct Signer {
     path: Option<String>,
     seed: [u8; 32],
     key: PrivateKey,
+    /// The account that the key controls.
+    account: Address,
     used: u64,
+    /// The count that the file has.
+    saved: u64,
     /// The source and target of the latest vote.
     voted: (u64, u64),
     /// The height and round of the latest proposal.
@@ -63,7 +71,8 @@ impl Signer {
     /// A key that is only kept in memory.
     pub fn from_seed(seed: [u8; 32], profile: Profile) -> Signer {
         let key = PrivateKey::generate(&seed, profile, threads());
-        Signer { path: None, seed, key, used: 0, voted: (0, 0), proposed: (0, 0) }
+        let account = address_of(&key.public());
+        Signer { path: None, seed, key, account, used: 0, saved: 0, voted: (0, 0), proposed: (0, 0) }
     }
 
     /// Writes a new key file. It never replaces a file.
@@ -90,26 +99,39 @@ impl Signer {
             Some("automated") => Profile::Automated,
             _ => return Err(bad()),
         };
+        let account = match file.get("account") {
+            Some(a) => a.str().and_then(hex::address).ok_or_else(bad)?,
+            None => address_of(&public),
+        };
         Ok(Signer {
             path: Some(String::from(path)),
             used: field("used")?,
+            saved: field("used")?,
             voted: (field("votedSource")?, field("votedTarget")?),
             proposed: (field("proposedHeight")?, field("proposedRound")?),
             seed,
+            account,
             key: load(path, &seed, profile, &public)?,
         })
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         let path = match &self.path {
             Some(p) => p,
             None => return Ok(()),
         };
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let count = json::parse(&text).and_then(|f| f.get("used").and_then(|v| v.u64()));
+            if count != Some(self.saved) {
+                return Err(format!("another program uses {}, or changed it: stop one of them and start again", path));
+            }
+        }
         let profile = if self.key.profile() == Profile::Automated { "automated" } else { "standard" };
         let file = json::object(vec![
             ("kind", json::text("yin leansphincs key")),
             ("profile", json::text(profile)),
             ("public", json::data(&self.key.public())),
+            ("account", json::data(&self.account)),
             ("seed", json::data(&self.seed)),
             ("used", json::quantity(self.used)),
             ("votedSource", json::quantity(self.voted.0)),
@@ -124,11 +146,23 @@ impl Signer {
             f.sync_all()?;
             std::fs::rename(&fresh, path)
         };
-        write().map_err(|e| format!("can't write {}: {}", path, e))
+        write().map_err(|e| format!("can't write {}: {}", path, e))?;
+        self.saved = self.used;
+        Ok(())
     }
 
     pub fn public(&self) -> [u8; 40] {
         self.key.public()
+    }
+
+    pub fn account(&self) -> Address {
+        self.account
+    }
+
+    /// Notes that the key now controls this account.
+    pub fn take_over(&mut self, account: Address) -> Result<(), String> {
+        self.account = account;
+        self.save()
     }
 
     pub fn key_hash(&self) -> H256 {
@@ -147,10 +181,8 @@ impl Signer {
     }
 
     pub fn sign(&mut self, message: &[u8; 40]) -> Result<Vec<u8>, String> {
-        if self.remaining() == 0 {
-            return Err(String::from("this key has made all the signatures that are safe"));
-        }
-        self.used += 1;
+        self.used = rules::count_signature(self.used, self.key.profile().limit())
+            .ok_or("this key has made all the signatures that are safe")?;
         self.save()?;
         self.key.sign(message).ok_or_else(|| String::from("signing failed"))
     }
@@ -158,7 +190,7 @@ impl Signer {
     /// Signs a proposal, unless this key has signed one for this turn or a
     /// later one.
     pub fn sign_proposal(&mut self, height: u64, round: u64, message: &[u8; 40]) -> Option<Result<Vec<u8>, String>> {
-        if (height, round) <= self.proposed {
+        if !rules::may_propose(self.proposed.0, self.proposed.1, height, round) {
             return None;
         }
         self.proposed = (height, round);
@@ -167,7 +199,7 @@ impl Signer {
 
     /// Signs a vote, unless it could conflict with an earlier one.
     pub fn sign_vote(&mut self, mut vote: Vote, chain_id: u64) -> Option<Result<Vote, String>> {
-        if vote.target.number <= self.voted.1 || vote.source.number < self.voted.0 {
+        if !rules::may_vote(self.voted.0, self.voted.1, vote.source.number, vote.target.number) {
             return None;
         }
         self.voted = (vote.source.number, vote.target.number);

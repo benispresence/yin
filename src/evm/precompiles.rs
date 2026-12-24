@@ -1,7 +1,7 @@
 //! The precompiled contracts at 0x01 to 0x09 and 0x100.
 
-use super::{ecdsa_disabled, Evm, Exit, Message, Outcome};
-use crate::crypto::{blake2, bn254, curve, modexp, ripemd, secp256k1, sha2};
+use super::{Evm, Exit, Message, Outcome};
+use crate::crypto::{blake2, bn254, curve, modexp, ripemd, sha2};
 use crate::state::Address;
 use crate::u256::U256;
 
@@ -120,24 +120,31 @@ pub fn run(evm: &mut Evm, m: &Message) -> Outcome {
     }
 }
 
-/// Recovers a signer. An account that has turned its ECDSA key off recovers to
-/// nothing (EIP-8151), so contracts that check signatures respect that too.
+/// On Yin no account has an ECDSA key, so ECRECOVER finds no signer, for any
+/// input. Contracts see the same answer as for an invalid signature.
+#[cfg(not(feature = "ethereum"))]
+fn ecrecover(_evm: &mut Evm, _input: &[u8]) -> Vec<u8> {
+    Vec::new()
+}
+
+/// For Ethereum's state tests, this recovers a signer as Ethereum does.
+#[cfg(feature = "ethereum")]
 fn ecrecover(evm: &mut Evm, input: &[u8]) -> Vec<u8> {
     let data = part(input, 0, 128);
     let v = U256::from_be(&data[32..64]).sat_u64();
-    if v != 27 && v != 28 {
+    if !evm.env.ethereum || (v != 27 && v != 28) {
         return Vec::new();
     }
     let mut digest = [0u8; 32];
     digest.copy_from_slice(&data[..32]);
     let (r, s) = (U256::from_be(&data[64..96]), U256::from_be(&data[96..]));
-    match secp256k1::recover_address(&digest, v == 28, r, s) {
-        Some(a) if !ecdsa_disabled(&evm.state.code(&a)) => {
+    match crate::crypto::secp256k1::recover_address(&digest, v == 28, r, s) {
+        Some(a) => {
             let mut out = vec![0u8; 12];
             out.extend_from_slice(&a);
             out
         }
-        _ => Vec::new(),
+        None => Vec::new(),
     }
 }
 

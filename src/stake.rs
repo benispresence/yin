@@ -1,16 +1,22 @@
 //! Proof of stake: who proposes, and when a checkpoint is final.
 //!
-//! Finality follows 3SF-mini, from Ethereum's lean consensus specification
-//! (leanEthereum/leanSpec at 657c740f, MIT): a vote links a justified source to
-//! a target, two thirds of the stake justify the target, and the source becomes
-//! final if no justifiable checkpoint lies between the two. Yin's votes are for
-//! a checkpoint every 32 blocks, count by stake instead of by head, and are
-//! signed with leanSPHINCS, which needs no aggregation proof. That bounds the
-//! active set to 128 validators.
+//! Finality is Casper FFG's: a vote links a justified checkpoint to a later one,
+//! two thirds of the stake justify the later one, and a checkpoint is final once
+//! the very next one is justified directly from it. Two checkpoints that
+//! conflict can then only both be final if validators with a third of the stake
+//! can be slashed (`accountable_safety` in verified/proofs). 3SF-mini, from
+//! Ethereum's lean consensus specification, would let more links finalize, but
+//! what it may justify depends on what is already final. Two forks can disagree
+//! on that, and then both finalize without anyone breaking a rule.
+//!
+//! There is a checkpoint every 32 blocks. Votes count by stake and are signed
+//! with leanSPHINCS, which needs no aggregation proof. That bounds the active
+//! set to 128 validators.
 
 use crate::block::{Block, Checkpoint, Evidence, Header, Vote};
 use crate::crypto::keccak::{keccak256, keccak256_parts};
 use crate::crypto::leansphincs;
+use crate::rules;
 use crate::state::{Account, Address, State};
 use crate::trie::H256;
 use crate::u256::U256;
@@ -19,7 +25,7 @@ use std::collections::BTreeSet;
 /// 0x..0946, where genesis puts the staking contract.
 pub const STAKING: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x46];
 
-pub const EPOCH: u64 = 32;
+pub use crate::rules::EPOCH;
 pub const MAX_ACTIVE: usize = 128;
 /// How far back the seed of the proposer lottery is.
 pub const LOOKBACK: u64 = 64;
@@ -80,6 +86,11 @@ pub fn active(all: &[Validator], height: u64) -> Vec<Validator> {
     out
 }
 
+/// A stake in wei. All coins that can ever exist are far fewer than 2^128 wei.
+fn amount(v: U256) -> u128 {
+    v.to_u128().unwrap_or(u128::MAX)
+}
+
 pub fn total(set: &[Validator]) -> U256 {
     let mut sum = U256::ZERO;
     for v in set {
@@ -95,14 +106,9 @@ pub fn proposer<'a>(set: &'a [Validator], seed: &H256, height: u64, round: u64) 
         return None;
     }
     let draw = keccak256_parts(&[b"yin proposer v1", seed, &height.to_be_bytes(), &round.to_be_bytes()]);
-    let mut at = U256::from_be(&draw).rem(all);
-    for v in set {
-        if at < v.stake {
-            return Some(v);
-        }
-        at = at.wsub(v.stake);
-    }
-    None
+    let draw = U256::from_be(&draw).rem(all);
+    let stakes: Vec<u128> = set.iter().map(|v| amount(v.stake)).collect();
+    set.get(rules::pick(&stakes, amount(draw)))
 }
 
 /// Checks a public key and a signature against a validator's key.
@@ -110,16 +116,6 @@ pub fn verify_signature(key_hash: &H256, message: &[u8; 40], signature: &[u8]) -
     signature.len() == leansphincs::PUBLIC_KEY_SIZE + leansphincs::SIGNATURE_SIZE
         && keccak256(&signature[..40]) == *key_hash
         && leansphincs::verify(&signature[..40], message, &signature[40..])
-}
-
-/// Whether 3SF-mini lets a checkpoint be justified that is `distance` epochs
-/// after the final one: up to 5, a square, or a product of two neighbours.
-pub fn is_justifiable(distance: u64) -> bool {
-    if distance <= 5 {
-        return distance > 0;
-    }
-    let root = distance.isqrt();
-    root * root == distance || root * (root + 1) == distance
 }
 
 /// The votes for one target.
@@ -159,7 +155,6 @@ impl Finality {
             && t % EPOCH == 0
             && t > vote.source.number
             && t > self.finalized.number
-            && is_justifiable((t - self.finalized.number) / EPOCH)
             && !self.has_voted(vote)
     }
 
@@ -186,7 +181,7 @@ impl Finality {
                 weight = weight.wadd(v.stake);
             }
         }
-        if weight.wmul(U256::from_u64(3)) < total(set).wmul(U256::from_u64(2)) {
+        if !rules::two_thirds(amount(weight), amount(total(set))) {
             return;
         }
         self.links.push(vote.target);
@@ -194,16 +189,7 @@ impl Finality {
             self.justified = vote.target;
         }
         self.tallies.retain(|t| t.target != vote.target);
-        // The source is final if nothing between could have been justified.
-        let base = self.finalized.number;
-        let mut between = vote.source.number + EPOCH;
-        while between < vote.target.number {
-            if between > base && is_justifiable((between - base) / EPOCH) {
-                return;
-            }
-            between += EPOCH;
-        }
-        if vote.source.number > base {
+        if rules::finalizes(vote.source.number, vote.target.number) && vote.source.number > self.finalized.number {
             self.finalized = vote.source;
             let floor = vote.source.number;
             self.links.retain(|c| c.number >= floor);
@@ -215,9 +201,9 @@ impl Finality {
 /// Whether two votes of one validator break a rule: they have different
 /// targets at one height, or one surrounds the other.
 pub fn conflict(a: &Vote, b: &Vote) -> bool {
-    let around = |x: &Vote, y: &Vote| x.source.number < y.source.number && y.target.number < x.target.number;
+    let same = a.target.hash == b.target.hash;
     a.validator == b.validator
-        && ((a.target.number == b.target.number && a.target.hash != b.target.hash) || around(a, b) || around(b, a))
+        && rules::votes_clash(a.source.number, a.target.number, b.source.number, b.target.number, same)
 }
 
 /// Whether two headers have the same proposer, height and round.

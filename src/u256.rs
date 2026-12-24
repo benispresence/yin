@@ -1,6 +1,7 @@
 //! 256-bit unsigned integers, as the EVM defines them, and the limb arithmetic
 //! that modular exponentiation shares. Limbs are little-endian u64s.
 
+use crate::wide;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -14,14 +15,14 @@ impl PartialOrd for U256 {
 
 impl Ord for U256 {
     fn cmp(&self, other: &U256) -> Ordering {
-        let mut i = 4;
-        while i > 0 {
-            i -= 1;
-            if self.0[i] != other.0[i] {
-                return if self.0[i] < other.0[i] { Ordering::Less } else { Ordering::Greater };
-            }
+        let (a, b) = (self.0, other.0);
+        if a == b {
+            Ordering::Equal
+        } else if wide::less(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]) {
+            Ordering::Less
+        } else {
+            Ordering::Greater
         }
-        Ordering::Equal
     }
 }
 
@@ -227,25 +228,15 @@ impl U256 {
     }
 
     pub fn overflowing_add(self, o: U256) -> (U256, bool) {
-        let mut out = [0u64; 4];
-        let mut c = 0;
-        for i in 0..4 {
-            let (s, k) = adc(self.0[i], o.0[i], c);
-            out[i] = s;
-            c = k;
-        }
-        (U256(out), c != 0)
+        let (a, b) = (self.0, o.0);
+        let ((r0, r1), (r2, r3), over) = wide::add(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+        (U256([r0, r1, r2, r3]), over)
     }
 
     pub fn overflowing_sub(self, o: U256) -> (U256, bool) {
-        let mut out = [0u64; 4];
-        let mut b = 0;
-        for i in 0..4 {
-            let (d, k) = sbb(self.0[i], o.0[i], b);
-            out[i] = d;
-            b = k;
-        }
-        (U256(out), b != 0)
+        let (a, b) = (self.0, o.0);
+        let ((r0, r1), (r2, r3), under) = wide::sub(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+        (U256([r0, r1, r2, r3]), under)
     }
 
     pub fn wadd(self, o: U256) -> U256 {
@@ -267,17 +258,10 @@ impl U256 {
     }
 
     pub fn full_mul(self, o: U256) -> [u64; 8] {
-        let mut out = [0u64; 8];
-        for i in 0..4 {
-            let mut c = 0;
-            for j in 0..4 {
-                let (l, h) = mac(out[i + j], self.0[i], o.0[j], c);
-                out[i + j] = l;
-                c = h;
-            }
-            out[i + 4] = c;
-        }
-        out
+        let (a, b) = (self.0, o.0);
+        let (low, high) = wide::mul(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+        let (((r0, r1), (r2, r3)), ((r4, r5), (r6, r7))) = (low, high);
+        [r0, r1, r2, r3, r4, r5, r6, r7]
     }
 
     pub fn wmul(self, o: U256) -> U256 {

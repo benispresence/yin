@@ -21,19 +21,11 @@ pub const MAX_CODE: usize = 0x6000;
 /// The stack of threads that run transactions. 1024 nested calls fit in 24 MB.
 pub const THREAD_STACK: usize = 64 << 20;
 
-const fn small_address(hi: u8, lo: u8) -> Address {
-    let mut a = [0u8; 20];
-    a[18] = hi;
-    a[19] = lo;
-    a
-}
-
-pub const ENTRY_POINT: Address = small_address(0, 0xaa);
-pub const SECP256K1_VERIFIER: Address = small_address(0x81, 0xa1);
-pub const LEANSPHINCS_VERIFIER: Address = small_address(0x81, 0xa3);
+pub const ENTRY_POINT: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xaa];
+pub const LEANSPHINCS_VERIFIER: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0xa3];
 /// Stands for EIP-8141's default code. An account whose code is 0xef0101
 /// followed by this address is controlled by the key in its storage.
-pub const DEFAULT_ACCOUNT: Address = small_address(0x81, 0x41);
+pub const DEFAULT_ACCOUNT: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0x41];
 
 /// The contract that checks a frame transaction's deadline.
 pub const EXPIRY_VERIFIER: Address = [
@@ -41,8 +33,18 @@ pub const EXPIRY_VERIFIER: Address = [
     0xff,
 ];
 
+/// EIP-8141 also has a verifier for ECDSA. Yin doesn't: a proof for it fails.
 pub fn is_protocol_verifier(a: &Address) -> bool {
-    *a == SECP256K1_VERIFIER || *a == LEANSPHINCS_VERIFIER
+    *a == LEANSPHINCS_VERIFIER
+}
+
+/// The address of the account that belongs to a leanSPHINCS key: the last 20
+/// bytes of keccak256(verifier || key). No contract gets such an address, as
+/// the hashes for those cover inputs of other lengths, nor does an ECDSA key.
+pub fn address_of(public: &[u8]) -> Address {
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&crate::crypto::keccak::keccak256_parts(&[&LEANSPHINCS_VERIFIER, public])[12..]);
+    out
 }
 
 /// The block that a transaction runs in.
@@ -58,8 +60,7 @@ pub struct Env {
     pub blob_base_fee: U256,
     /// The hashes of up to 256 blocks before this one, latest first.
     pub hashes: Arc<Vec<H256>>,
-    /// Treats 0x0a to 0x11 as warm, as Ethereum does. Only the conformance
-    /// tests set this.
+    /// Follows Ethereum where Yin differs. Only Ethereum's state tests set this.
     pub ethereum: bool,
 }
 
@@ -86,6 +87,8 @@ pub struct FrameContext {
     pub receipts: Vec<FrameReceipt>,
     pub approved: bool,
     pub payer: Option<Address>,
+    /// The contract that a deploy operation made.
+    pub created: Option<Address>,
 }
 
 impl FrameContext {
@@ -146,14 +149,9 @@ pub fn delegate(code: &[u8]) -> Option<Address> {
     }
 }
 
-/// Whether the code turns the account's ECDSA key off (EIP-7851).
-pub fn ecdsa_disabled(code: &[u8]) -> bool {
-    code.len() == 23 && code[..3] == [0xef, 1, 1]
-}
-
 /// Whether an account with this code is controlled by the key in its storage.
 pub fn is_keyed(code: &[u8]) -> bool {
-    ecdsa_disabled(code) && code[3..] == DEFAULT_ACCOUNT
+    code.len() == 23 && code[..3] == [0xef, 1, 1] && code[3..] == DEFAULT_ACCOUNT
 }
 
 impl<'a> Evm<'a> {

@@ -6,5 +6,6 @@ pub mod leansphincs;
 pub mod modexp;
 pub mod mont;
 pub mod ripemd;
+#[cfg(feature = "ethereum")]
 pub mod secp256k1;
 pub mod sha2;

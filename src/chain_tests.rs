@@ -1,19 +1,21 @@
-//! Tests of the consensus and of post-quantum transactions.
+//! Tests of the consensus and of transactions.
 
 use crate::block::{Block, Checkpoint, Evidence, Vote};
 use crate::chain::{Chain, Refused, Turn};
-use crate::config::{dev_seed, Config, COIN, YEAR};
+use crate::config::{dev_account_seed, dev_seed, Config, COIN, YEAR};
+use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{Profile, SIGNATURE_SIZE};
-use crate::crypto::secp256k1;
+use crate::evm::frames::{check_public, check_sender};
+use crate::evm::interpreter::create_address;
 use crate::evm::transaction::{execute, Checks, Executed};
-use crate::evm::{Env, EXPIRY_VERIFIER, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER};
+use crate::evm::{Env, EXPIRY_VERIFIER, LEANSPHINCS_VERIFIER};
 use crate::keys::Signer;
 use crate::rlp;
-use crate::stake::{self, STAKING};
+use crate::stake::{self, Finality, Validator, EPOCH, STAKING};
 use crate::state::{Account, Address, State, World};
 use crate::tx::{Frame, Tx, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
-use crate::{ethash, hex, schedule};
+use crate::{ethash, hex, schedule, wallet};
 use std::sync::Arc;
 
 fn big(v: u64) -> U256 {
@@ -295,8 +297,6 @@ fn which_votes_conflict() {
     assert!(!stake::conflict(&vote(0, 64, 1), &vote(0, 64, 1)));
     assert!(!stake::conflict(&vote(0, 32, 1), &vote(32, 64, 1)));
     assert!(!stake::conflict(&vote(0, 64, 1), &vote(0, 96, 1)));
-    let justifiable: Vec<u64> = (0..40).filter(|n| stake::is_justifiable(*n)).collect();
-    assert_eq!(justifiable, [1, 2, 3, 4, 5, 6, 9, 12, 16, 20, 25, 30, 36]);
 }
 
 #[test]
@@ -347,21 +347,25 @@ fn blocks_come_back_from_disk() {
     });
 }
 
-// Frame transactions
+// Transactions
 
-const SECRET: [u8; 32] = [0x11; 32];
-const PAYER: [u8; 32] = [0x22; 32];
+const ME: usize = 0;
+const PAYER: usize = 1;
 
-fn owner(secret: &[u8; 32]) -> Address {
-    secp256k1::address_of(&secp256k1::public_key(secret).unwrap())
+fn key(i: usize) -> Signer {
+    Signer::from_seed(dev_account_seed(i), Profile::Standard)
+}
+
+fn owner(i: usize) -> Address {
+    Config::dev(10, 12, 0).alloc[i].0
 }
 
 fn world() -> World {
     let mut w = Config::dev(10, 12, 0).genesis_world();
-    for s in [&SECRET, &PAYER] {
+    for i in [ME, PAYER] {
         let mut a = Account::empty();
         a.balance = COIN;
-        w.put(&owner(s), a);
+        w.put(&owner(i), a);
     }
     w
 }
@@ -369,7 +373,7 @@ fn world() -> World {
 fn with_code(w: &mut World, at: u8, code: &str) -> Address {
     let mut a = Account::empty();
     a.code = Arc::new(hex::decode(code).unwrap());
-    a.code_hash = crate::crypto::keccak::keccak256(&a.code);
+    a.code_hash = keccak256(&a.code);
     a.nonce = 1;
     a.balance = COIN;
     w.put(&[at; 20], a);
@@ -395,42 +399,17 @@ fn frame(mode: u8, flags: u8, target: Option<Address>, gas: u64, value: u64, dat
     Frame { mode, flags, target, gas, state_gas: 0, value: big(value), data }
 }
 
-fn ecdsa_proof(secret: &[u8; 32]) -> Frame {
-    let mut d = vec![32, 32];
-    d.extend_from_slice(&[0; 12]);
-    d.extend_from_slice(&owner(secret));
-    d.resize(131, 0);
-    frame(MODE_PROOF, 0, Some(SECP256K1_VERIFIER), 3100, 0, d)
-}
-
-fn lean_proof(key: &Signer) -> Frame {
+fn proof(key: &Signer) -> Frame {
     let mut d = vec![40, 40];
     d.extend_from_slice(&key.public());
     d.resize(82 + SIGNATURE_SIZE, 0);
     frame(MODE_PROOF, 0, Some(LEANSPHINCS_VERIFIER), 23600, 0, d)
 }
 
-/// Builds a transaction and fills in its proofs.
-fn sign(sender: Address, nonce: u64, frames: Vec<Frame>, secrets: &[&[u8; 32]], key: Option<&mut Signer>) -> Tx {
-    let mut tx = Tx { kind: FRAME_TYPE, chain_id: Some(1), nonce, sender, frames, tip: big(2), ..Tx::default() };
-    tx.fee = big(20).wmul(big(tx.frame_gas().2));
-    let hash = tx.frame_sig_hash();
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&hash[..32]);
-    let mut key = key;
-    for f in &mut tx.frames {
-        if f.mode == MODE_PROOF && f.target == Some(SECP256K1_VERIFIER) {
-            let secret = secrets.iter().find(|s| owner(s) == f.data[14..34]).unwrap();
-            let (odd, r, s) = secp256k1::sign(secret, &digest).unwrap();
-            f.data[66] = odd as u8;
-            f.data[67..99].copy_from_slice(&r.to_be());
-            f.data[99..].copy_from_slice(&s.to_be());
-        } else if f.mode == MODE_PROOF {
-            let sig = key.as_mut().unwrap().sign(&hash).unwrap();
-            f.data[82..].copy_from_slice(&sig);
-        }
-    }
-    Tx::decode(&tx.encode_frame_tx()).unwrap()
+/// Builds a transaction and signs it with the keys of its proof frames.
+fn sign(sender: Address, nonce: u64, frames: Vec<Frame>, keys: Vec<&mut Signer>) -> Tx {
+    let mut tx = wallet::build(1, sender, nonce, big(2), big(20), frames);
+    wallet::sign(&mut tx, keys).unwrap()
 }
 
 fn apply(w: &World, tx: &Tx) -> Result<(Executed, World), &'static str> {
@@ -439,15 +418,14 @@ fn apply(w: &World, tx: &Tx) -> Result<(Executed, World), &'static str> {
     Ok((done, state.commit()))
 }
 
-fn approve_all() -> Frame {
-    frame(MODE_VERIFY, 3, None, 6000, 0, Vec::new())
+/// What the pool says about a transaction.
+fn pool(w: &World, tx: &Tx) -> Result<(), &'static str> {
+    check_public(tx)?;
+    check_sender(tx, w.get(&tx.sender).unwrap(), 1000)
 }
 
-fn set_key(key: &Signer) -> Frame {
-    let mut d = vec![1];
-    d.extend_from_slice(&LEANSPHINCS_VERIFIER);
-    d.extend_from_slice(&key.public());
-    frame(MODE_SENDER, 0, None, 60000, 0, d)
+fn approve_all() -> Frame {
+    frame(MODE_VERIFY, 3, None, 6000, 0, Vec::new())
 }
 
 fn balance(w: &World, a: &Address) -> U256 {
@@ -455,70 +433,207 @@ fn balance(w: &World, a: &Address) -> U256 {
 }
 
 #[test]
-fn an_account_moves_to_a_quantum_safe_key() {
-    let mut key = Signer::from_seed([5; 32], Profile::Standard);
-    let me = owner(&SECRET);
+fn an_address_is_the_hash_of_its_key() {
+    let config = Config::dev(10, 12, 0);
+    for (i, (address, _)) in config.alloc.iter().enumerate() {
+        let k = key(i);
+        let mut image = LEANSPHINCS_VERIFIER.to_vec();
+        image.extend_from_slice(&k.public());
+        assert_eq!(hex::encode(&keccak256(&image)[12..]), hex::encode(address));
+        assert_eq!(k.account(), *address);
+    }
+}
+
+#[test]
+fn only_the_key_of_an_address_can_spend_from_it() {
+    let (mut mine, mut other) = (key(ME), key(PAYER));
+    let me = owner(ME);
     let w = world();
-    let to = Some([0xee; 20]);
-    let pay = |v| frame(MODE_SENDER, 0, to, 40000, v, Vec::new());
+    let pay = || frame(MODE_SENDER, 0, Some([0xee; 20]), 40000, 5, Vec::new());
+    let tx = sign(me, 0, vec![proof(&mine), approve_all(), pay()], vec![&mut mine]);
+    pool(&w, &tx).unwrap();
+    let (done, after) = apply(&w, &tx).unwrap();
+    assert!(done.success);
+    assert_eq!(balance(&after, &[0xee; 20]), big(5));
+    // Whoever pays gets back all but the gas that was used, at its price.
+    let spent = COIN.wsub(balance(&after, &me)).wsub(big(5));
+    assert_eq!(spent, done.gas_price.wmul(big(done.gas_used)));
+    assert_eq!(balance(&after, &[0xcc; 20]), done.gas_price.wsub(big(7)).wmul(big(done.gas_used)));
+    // A second time, it does nothing.
+    assert_eq!(apply(&after, &tx).err(), Some("nonce too low"));
+
+    // Another key, or none.
+    let theft = sign(me, 0, vec![proof(&other), approve_all(), pay()], vec![&mut other]);
+    assert_eq!(apply(&w, &theft).err(), Some("a VERIFY frame failed"));
+    assert_eq!(pool(&w, &theft), Err("the sender's key did not sign the transaction"));
+    let bare = sign(me, 0, vec![approve_all(), pay()], vec![]);
+    assert_eq!(apply(&w, &bare).err(), Some("a VERIFY frame failed"));
+    assert!(pool(&w, &bare).is_err());
+    // The right key's signature for something else.
+    let mut moved = tx.clone();
+    moved.frames[2].value = big(6);
+    let moved = Tx::decode(&moved.encode_frame_tx()).unwrap();
+    assert_eq!(apply(&w, &moved).err(), Some("a proof frame's claim does not hold"));
+    // The key and a claim that names the hash, but no signature.
+    let mut forged = tx.clone();
+    forged.frames[0].data[82..].fill(0);
+    let forged = Tx::decode(&forged.encode_frame_tx()).unwrap();
+    assert!(apply(&w, &forged).is_err() && pool(&w, &forged).is_err());
+}
+
+/// Ethereum's transactions, whose ECDSA signatures a quantum computer forges.
+#[test]
+fn there_is_no_way_in_for_ecdsa() {
+    // A signed EIP-1559 transaction, an old one, and the other types.
+    let mut fields = Vec::new();
+    for v in [946u64, 0, 1, 100, 21000] {
+        rlp::put_u64(&mut fields, v);
+    }
+    let old = rlp::list(&fields);
+    for kind in 0..=4u8 {
+        let raw = if kind == 0 { old.clone() } else { [&[kind][..], &old].concat() };
+        assert!(Tx::decode(&raw).err().unwrap().contains("post-quantum"), "type {}", kind);
+    }
+    // Not even code that skips decoding can run one.
+    let plain = Tx { kind: 2, chain_id: Some(1), gas: 21000, fee: big(9), to: Some([1; 20]), sender: owner(ME), ..Tx::default() };
+    assert_eq!(apply(&world(), &plain).err(), Some("only frame transactions can be in a block"));
+    // EIP-8141's verifier for ECDSA proves nothing here.
+    let mut claim = vec![32, 32];
+    claim.resize(131, 0);
+    claim[14..34].copy_from_slice(&owner(ME));
+    let mut verifier = LEANSPHINCS_VERIFIER;
+    verifier[19] = 0xa1;
+    let frames = vec![frame(MODE_PROOF, 0, Some(verifier), 9000, 0, claim), approve_all()];
+    let mut tx = wallet::build(1, owner(ME), 0, big(2), big(20), frames);
+    let tx = Tx::decode(&wallet::sign(&mut tx, vec![]).unwrap().raw).unwrap();
+    assert!(apply(&world(), &tx).is_err() && check_public(&tx).is_err());
+    // ECRECOVER gives what it gives for a bad signature. The input is the
+    // example of the EVM's documentation, which has a signer on Ethereum.
+    let input = "456e9aea5e197a1f1af7a3e85a3212fa4049a3ba34c2289b4c860fc0b0c64ef3\
+                 000000000000000000000000000000000000000000000000000000000000001c\
+                 9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac8038825608\
+                 4f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada";
+    let mut one = [0u8; 20];
+    one[19] = 1;
+    let call = Tx { kind: 2, chain_id: Some(1), gas: 100_000, to: Some(one), data: hex::decode(input).unwrap(), ..Tx::default() };
+    let done = execute(&mut State::new(world()), &env(), &call, Checks::Simulate).unwrap();
+    assert!(done.success && done.output.is_empty());
+}
+
+#[test]
+fn an_account_moves_to_another_key() {
+    let (mut old, mut new) = (key(ME), Signer::from_seed([5; 32], Profile::Standard));
+    let me = owner(ME);
+    let w = world();
+    let pay = |v| frame(MODE_SENDER, 0, Some([0xee; 20]), 40000, v, Vec::new());
 
     // The new key has to sign too, so nobody can lock themselves out.
-    let half = sign(me, 0, vec![ecdsa_proof(&SECRET), approve_all(), set_key(&key)], &[&SECRET], None);
-    let (done, after) = apply(&w, &half).unwrap();
+    let mut frames = wallet::rotation(&old, &new);
+    frames.remove(1);
+    let (done, after) = apply(&w, &sign(me, 0, frames, vec![&mut old])).unwrap();
     assert!(!done.success);
     assert!(after.get(&me).unwrap().code.is_empty());
+    // So does the old one.
+    let mut frames = wallet::rotation(&old, &new);
+    frames.remove(0);
+    assert!(apply(&w, &sign(me, 0, frames, vec![&mut new])).is_err());
 
-    let frames = vec![ecdsa_proof(&SECRET), lean_proof(&key), approve_all(), set_key(&key), pay(5)];
-    let tx = sign(me, 0, frames, &[&SECRET], Some(&mut key));
-    crate::evm::frames::check_public(&tx).unwrap();
-    crate::evm::frames::check_sender(&tx, w.get(&me).unwrap(), 1000).unwrap();
+    let mut frames = wallet::rotation(&old, &new);
+    frames.push(pay(5));
+    let tx = sign(me, 0, frames, vec![&mut old, &mut new]);
+    pool(&w, &tx).unwrap();
     let (done, w) = apply(&w, &tx).unwrap();
     assert!(done.success, "{:?}", done.frames);
     assert_eq!(balance(&w, &[0xee; 20]), big(5));
-    let account = w.get(&me).unwrap();
-    assert!(crate::evm::is_keyed(&account.code));
-    // Whoever pays gets back all but the gas that was used, at its price.
-    let spent = COIN.wsub(account.balance).wsub(big(5));
-    assert_eq!(spent, done.gas_price.wmul(big(done.gas_used)));
-    assert_eq!(balance(&w, &[0xcc; 20]), done.gas_price.wsub(big(7)).wmul(big(done.gas_used)));
+    assert!(crate::evm::is_keyed(&w.get(&me).unwrap().code));
 
     // From now on the old key is worthless and the new one works.
-    let old = sign(me, 1, vec![ecdsa_proof(&SECRET), approve_all(), pay(5)], &[&SECRET], None);
-    assert_eq!(apply(&w, &old).err(), Some("a VERIFY frame failed"));
-    assert!(crate::evm::frames::check_sender(&old, w.get(&me).unwrap(), 1000).is_err());
-    let plain = Tx { kind: 2, chain_id: Some(1), nonce: 1, gas: 21000, fee: big(9), to, sender: me, ..Tx::default() };
-    assert!(apply(&w, &plain).err().unwrap().contains("ECDSA key is off"));
-    let new = sign(me, 1, vec![lean_proof(&key), approve_all(), pay(6)], &[], Some(&mut key));
-    crate::evm::frames::check_public(&new).unwrap();
-    crate::evm::frames::check_sender(&new, w.get(&me).unwrap(), 1000).unwrap();
-    let (done, w) = apply(&w, &new).unwrap();
+    let late = sign(me, 1, vec![proof(&old), approve_all(), pay(5)], vec![&mut old]);
+    assert_eq!(apply(&w, &late).err(), Some("a VERIFY frame failed"));
+    assert!(pool(&w, &late).is_err());
+    let next = sign(me, 1, vec![proof(&new), approve_all(), pay(6)], vec![&mut new]);
+    pool(&w, &next).unwrap();
+    let (done, w) = apply(&w, &next).unwrap();
     assert!(done.success);
     assert_eq!(balance(&w, &[0xee; 20]), big(11));
+    // The account can move on, and deploy contracts.
+    let mut third = Signer::from_seed([6; 32], Profile::Standard);
+    let tx = sign(me, 2, wallet::rotation(&new, &third), vec![&mut new, &mut third]);
+    let (done, w) = apply(&w, &tx).unwrap();
+    assert!(done.success);
+    let frames = wallet::call(&third, None, U256::ZERO, hex::decode("5f5ff3").unwrap(), 60000);
+    assert!(apply(&w, &sign(me, 3, frames, vec![&mut third])).unwrap().0.success);
+}
 
-    // A changed transaction or signature proves nothing.
-    let mut bad = new.clone();
-    bad.nonce = 2;
-    bad.frames[2].value = big(7);
-    let bad = Tx::decode(&bad.encode_frame_tx()).unwrap();
-    assert_eq!(apply(&w, &bad).err(), Some("a proof frame's claim does not hold"));
-    assert_eq!(apply(&w, &new).err(), Some("nonce too low"));
+#[test]
+fn accounts_deploy_contracts() {
+    let mut mine = key(ME);
+    let me = owner(ME);
+    let w = world();
+    // The constructor stores its caller and the value it got, and returns
+    // code that returns 7.
+    let code = "60075f5260205ff3";
+    let init = hex::decode(&format!("335f553460015567{}5f5260086018f3", code)).unwrap();
+    let mut deploy = |value: u64, nonce: u64, gas: u64, init: &[u8], more: Vec<Frame>| {
+        let mut frames = wallet::call(&mine, None, big(value), init.to_vec(), gas);
+        frames.extend(more);
+        sign(me, nonce, frames, vec![&mut mine])
+    };
+    let at = create_address(&me, 0);
+    let tx = deploy(9, 0, 200_000, &init, vec![]);
+    assert_eq!(tx.main_call(), (None, big(9), &init[..]));
+    pool(&w, &tx).unwrap();
+    let (done, after) = apply(&w, &tx).unwrap();
+    assert!(done.success, "{:?}", done.frames);
+    // The address is the one that Ethereum gives, as tools predict it.
+    assert_eq!(done.created, Some(at));
+    let made = after.get(&at).unwrap();
+    assert_eq!((made.nonce, made.balance), (1, big(9)));
+    assert_eq!(made.slot(&U256::ZERO), U256::from_address(&me));
+    assert_eq!(made.slot(&U256::ONE), big(9));
+    assert_eq!(hex::encode(&made.code), code);
+    // The next one gets another address, and the nonce rises by one each time.
+    let (done, after) = apply(&after, &deploy(0, 1, 200_000, &init, vec![])).unwrap();
+    assert_eq!(done.created, Some(create_address(&me, 1)));
+    assert_eq!(after.get(&me).unwrap().nonce, 2);
+
+    // Too little gas, a constructor that reverts, code that is too long, and
+    // a second deployment in one transaction.
+    let fails = |tx: &Tx| {
+        let (done, after) = apply(&w, tx).unwrap();
+        assert!(!done.success);
+        assert_eq!(after.get(&me).unwrap().nonce, 1);
+        (done.created, after.get(&at).is_none())
+    };
+    assert_eq!(fails(&deploy(0, 0, 32_000, &init, vec![])), (None, true));
+    assert_eq!(fails(&deploy(1, 0, 200_000, &[0x5f, 0x5f, 0xfd], vec![])), (None, true));
+    assert_eq!(fails(&deploy(0, 0, 200_000, &[0; 0xc001], vec![])), (None, true));
+    let second = frame(MODE_SENDER, 0, None, 200_000, 0, [&[0xf0][..], &init].concat());
+    assert_eq!(fails(&deploy(0, 0, 200_000, &init, vec![second])), (Some(at), false));
+    // A batch that fails takes the contract back.
+    let mut tx = deploy(0, 0, 200_000, &init, vec![frame(MODE_SENDER, 0, Some([1; 20]), 10, 0, vec![])]);
+    tx.frames[2].flags = 4;
+    let mut keys = key(ME);
+    let tx = sign(me, 0, tx.frames, vec![&mut keys]);
+    assert_eq!(fails(&tx), (None, true));
 }
 
 #[test]
 fn someone_else_can_pay() {
-    let (me, payer) = (owner(&SECRET), owner(&PAYER));
+    let (mut mine, mut theirs) = (key(ME), key(PAYER));
+    let (me, payer) = (owner(ME), owner(PAYER));
     let mut w = world();
     let mut poor = Account::empty();
     poor.balance = big(9);
     w.put(&me, poor);
     let frames = vec![
-        ecdsa_proof(&SECRET),
-        ecdsa_proof(&PAYER),
+        proof(&mine),
+        proof(&theirs),
         frame(MODE_VERIFY, 2, None, 6000, 0, Vec::new()),
         frame(MODE_VERIFY, 1, Some(payer), 6000, 0, Vec::new()),
         frame(MODE_SENDER, 0, Some([0xee; 20]), 40000, 9, Vec::new()),
     ];
-    let tx = sign(me, 0, frames.clone(), &[&SECRET, &PAYER], None);
+    let tx = sign(me, 0, frames.clone(), vec![&mut mine, &mut theirs]);
     let (done, after) = apply(&w, &tx).unwrap();
     assert!(done.success);
     assert_eq!(done.payer, payer);
@@ -526,60 +641,63 @@ fn someone_else_can_pay() {
     assert_eq!(balance(&after, &me), U256::ZERO);
     assert!(balance(&after, &payer) < COIN);
     // Such a transaction is valid, but the pool doesn't take it.
-    assert!(crate::evm::frames::check_public(&tx).is_err());
+    assert!(check_public(&tx).is_err());
 
     let mut unpaid = frames;
     unpaid.remove(3);
-    let tx = sign(me, 0, unpaid, &[&SECRET, &PAYER], None);
+    let tx = sign(me, 0, unpaid, vec![&mut mine, &mut theirs]);
     assert_eq!(apply(&w, &tx).err(), Some("no frame approved payment"));
 }
 
 #[test]
 fn batches_deadlines_and_contracts() {
-    let me = owner(&SECRET);
+    let mut mine = key(ME);
+    let me = owner(ME);
     let mut w = world();
     let reverts = with_code(&mut w, 0xaa, "5f5ffd");
-    let start = || vec![ecdsa_proof(&SECRET), approve_all()];
+    let first = proof(&mine);
+    let start = || vec![first.clone(), approve_all()];
     let pay = |flags, to| frame(MODE_SENDER, flags, Some(to), 40000, 3, Vec::new());
     let statuses = |d: &Executed| d.frames.iter().map(|f| f.status).collect::<Vec<u8>>();
 
     // The second of three batched calls fails, so all three have no effect.
     let mut frames = start();
     frames.extend([pay(4, [0xe1; 20]), pay(4, reverts), pay(0, [0xe2; 20]), pay(0, [0xe3; 20])]);
-    let (done, after) = apply(&w, &sign(me, 0, frames, &[&SECRET], None)).unwrap();
+    let (done, after) = apply(&w, &sign(me, 0, frames, vec![&mut mine])).unwrap();
     assert_eq!(statuses(&done), [1, 1, 1, 0, 2, 1]);
     assert_eq!(balance(&after, &[0xe1; 20]), U256::ZERO);
     assert_eq!(balance(&after, &[0xe3; 20]), big(3));
 
     let expiry = |t: u64| frame(MODE_VERIFY, 0, Some(EXPIRY_VERIFIER), 2700, 0, t.to_be_bytes().to_vec());
-    let at = |t| sign(me, 0, vec![ecdsa_proof(&SECRET), expiry(t), approve_all()], &[&SECRET], None);
+    let mut at = |t| sign(me, 0, vec![first.clone(), expiry(t), approve_all()], vec![&mut mine]);
     assert!(apply(&w, &at(1000)).unwrap().0.success);
     assert_eq!(apply(&w, &at(999)).err(), Some("a VERIFY frame failed"));
-    crate::evm::frames::check_public(&at(1000)).unwrap();
-    assert!(crate::evm::frames::check_sender(&at(999), w.get(&me).unwrap(), 1000).is_err());
+    check_public(&at(1000)).unwrap();
+    assert!(check_sender(&at(999), w.get(&me).unwrap(), 1000).is_err());
 
     // A contract that approves everything: push 3, push 0 twice, APPROVE.
     let open = with_code(&mut w, 0xab, "60035f5faa");
     let frames = vec![approve_all(), frame(MODE_SENDER, 0, Some([0xe4; 20]), 40000, 1, Vec::new())];
-    let (done, after) = apply(&w, &sign(open, 1, frames, &[], None)).unwrap();
+    let (done, after) = apply(&w, &sign(open, 1, frames, vec![])).unwrap();
     assert_eq!(statuses(&done), [1, 1]);
     assert_eq!(balance(&after, &[0xe4; 20]), U256::ONE);
     // One that calls it instead can't: only the target itself may approve.
     let caller = with_code(&mut w, 0xac, &format!("5f5f5f5f73{}5afa60035f5ffd", "ab".repeat(20)));
-    assert!(apply(&w, &sign(caller, 1, vec![approve_all()], &[], None)).is_err());
+    assert!(apply(&w, &sign(caller, 1, vec![approve_all()], vec![])).is_err());
 
     // Nothing may call a verifier, and a SENDER frame needs approval.
-    let frames = vec![ecdsa_proof(&SECRET), frame(MODE_SENDER, 0, Some([1; 20]), 9000, 0, vec![]), approve_all()];
-    assert!(apply(&w, &sign(me, 0, frames, &[&SECRET], None)).is_err());
+    let frames = vec![first.clone(), frame(MODE_SENDER, 0, Some([1; 20]), 9000, 0, vec![]), approve_all()];
+    assert!(apply(&w, &sign(me, 0, frames, vec![&mut mine])).is_err());
     let mut frames = start();
     frames.push(frame(MODE_SENDER, 0, Some(LEANSPHINCS_VERIFIER), 9000, 0, vec![1]));
-    assert_eq!(statuses(&apply(&w, &sign(me, 0, frames, &[&SECRET], None)).unwrap().0), [1, 1, 0]);
+    assert_eq!(statuses(&apply(&w, &sign(me, 0, frames, vec![&mut mine])).unwrap().0), [1, 1, 0]);
 }
 
 #[test]
 fn malformed_frames_do_not_decode() {
-    let me = owner(&SECRET);
-    let ok = vec![ecdsa_proof(&SECRET), approve_all()];
+    let mut mine = key(ME);
+    let me = owner(ME);
+    let ok = vec![proof(&mine), approve_all()];
     let decode = |frames: Vec<Frame>| {
         let mut tx = Tx { kind: FRAME_TYPE, chain_id: Some(1), sender: me, frames, ..Tx::default() };
         tx.fee = big(1 << 40);
@@ -588,13 +706,12 @@ fn malformed_frames_do_not_decode() {
     assert!(decode(ok.clone()).is_ok());
     assert!(decode(vec![]).is_err());
     assert!(decode(vec![approve_all(); 65]).is_err());
-    assert!(decode(vec![approve_all(), ecdsa_proof(&SECRET)]).is_err());
+    assert!(decode(vec![approve_all(), proof(&mine)]).is_err());
     let change = |at: usize, edit: &dyn Fn(&mut Frame)| {
         let mut frames = ok.clone();
         edit(&mut frames[at]);
         decode(frames)
     };
-    assert!(change(0, &|f| f.data[14..34].fill(0)).is_err());
     assert!(change(0, &|f| f.data.truncate(60)).is_err());
     assert!(change(0, &|f| f.data[0] = 31).is_err());
     assert!(change(0, &|f| f.flags = 1).is_err());
@@ -606,7 +723,7 @@ fn malformed_frames_do_not_decode() {
     assert!(change(1, &|f| f.mode = 4).is_err());
     assert!(change(1, &|f| f.target = Some([9; 20])).is_err());
     // Truncated and extended encodings of a good transaction.
-    let good = sign(me, 0, ok.clone(), &[&SECRET], None).raw;
+    let good = sign(me, 0, ok.clone(), vec![&mut mine]).raw;
     for cut in 0..good.len() {
         assert!(Tx::decode(&good[..cut]).is_err());
     }
@@ -628,27 +745,11 @@ fn the_full_dataset_agrees_with_the_cache() {
 
 // Staking
 
-const DEV_KEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-
-/// Signs an EIP-1559 transaction.
-fn sign_1559(secret: &[u8; 32], chain_id: u64, nonce: u64, to: Address, value: U256, input: &[u8]) -> Tx {
-    let mut p = Vec::new();
-    for v in [chain_id, nonce, 1, 100_000_000_000, 300_000] {
-        rlp::put_u64(&mut p, v);
-    }
-    rlp::put_bytes(&mut p, &to);
-    rlp::put_u256(&mut p, &value);
-    rlp::put_bytes(&mut p, input);
-    p.push(0xc0);
-    let mut message = vec![2];
-    message.extend_from_slice(&rlp::list(&p));
-    let (odd, r, s) = secp256k1::sign(secret, &crate::crypto::keccak::keccak256(&message)).unwrap();
-    rlp::put_u64(&mut p, odd as u64);
-    rlp::put_u256(&mut p, &r);
-    rlp::put_u256(&mut p, &s);
-    let mut raw = vec![2];
-    raw.extend_from_slice(&rlp::list(&p));
-    Tx::decode(&raw).unwrap()
+/// A call from an account, as a wallet signs it.
+fn call(key: &mut Signer, chain_id: u64, nonce: u64, to: Address, value: U256, input: Vec<u8>) -> Tx {
+    let frames = wallet::call(key, Some(to), value, input, 300_000);
+    let mut tx = wallet::build(chain_id, key.account(), nonce, big(1), big(100_000_000_000), frames);
+    wallet::sign(&mut tx, vec![key]).unwrap()
 }
 
 /// The call data of a function with up to one argument.
@@ -669,12 +770,12 @@ fn a_validator_joins_and_leaves() {
         net.run(5);
         assert!((1..=5).all(|n| !net.chain.at(n).unwrap().block.header.is_stake()));
 
-        let secret = hex::hash(DEV_KEY).unwrap();
+        let (mut mine, mut other) = (key(ME), key(PAYER));
         let id = net.chain.config.chain_id;
-        let me = owner(&secret);
+        let me = owner(ME);
         let key_hash = U256::from_be(&net.signers[0].key_hash());
         let stake = COIN.wmul(big(40));
-        let join = sign_1559(&secret, id, 0, STAKING, stake, &call_data("stake(bytes32)", Some(key_hash)));
+        let join = call(&mut mine, id, 0, STAKING, stake, call_data("stake(bytes32)", Some(key_hash)));
         assert_eq!(join.sender, me);
         net.chain.submit(join).unwrap();
         net.run(1);
@@ -691,9 +792,8 @@ fn a_validator_joins_and_leaves() {
 
         // Only the owner may ask to leave.
         let leave = call_data("requestExit(uint256)", Some(U256::ZERO));
-        let other = hex::hash("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").unwrap();
-        net.chain.submit(sign_1559(&other, id, 0, STAKING, U256::ZERO, &leave)).unwrap();
-        net.chain.submit(sign_1559(&secret, id, 1, STAKING, U256::ZERO, &leave)).unwrap();
+        net.chain.submit(call(&mut other, id, 0, STAKING, U256::ZERO, leave.clone())).unwrap();
+        net.chain.submit(call(&mut mine, id, 1, STAKING, U256::ZERO, leave)).unwrap();
         net.run(1);
         let e = net.chain.head();
         for (tx, r) in e.block.txs.iter().zip(e.receipts.iter()) {
@@ -705,32 +805,53 @@ fn a_validator_joins_and_leaves() {
         assert!(!after.block.header.is_stake() && !net.chain.at(364).unwrap().block.header.is_stake());
 
         // The stake comes back about a week later, and only once.
-        let withdraw = Tx {
-            kind: 2,
-            chain_id: Some(id),
-            nonce: 2,
-            gas: 300_000,
-            fee: big(100_000_000_000),
-            to: Some(STAKING),
-            data: call_data("withdraw(uint256)", Some(U256::ZERO)),
-            sender: me,
-            ..Tx::default()
-        };
+        let mut withdraw =
+            |n| call(&mut mine, id, n, STAKING, U256::ZERO, call_data("withdraw(uint256)", Some(U256::ZERO)));
         let head = net.chain.head();
         let mut env = net.chain.env(&head, [0; 20], head.block.header.timestamp + 12, 30_000_000);
         let mut state = State::new(net.chain.head_world().clone());
         env.number = 362 + 50400 - 1;
-        assert!(!execute(&mut state, &env, &withdraw, Checks::Full).unwrap().success);
+        assert!(!execute(&mut state, &env, &withdraw(2), Checks::Full).unwrap().success);
         env.number += 1;
         let before = state.balance(&me);
-        let again = Tx { nonce: 3, ..withdraw.clone() };
-        let done = execute(&mut state, &env, &again, Checks::Full).unwrap();
+        let done = execute(&mut state, &env, &withdraw(3), Checks::Full).unwrap();
         assert!(done.success);
         let paid = done.gas_price.wmul(big(done.gas_used));
         assert_eq!(state.balance(&me), before.wadd(stake).wsub(paid));
         assert_eq!(state.balance(&STAKING), U256::ZERO);
-        let again = Tx { nonce: 4, ..withdraw };
-        assert!(!execute(&mut state, &env, &again, Checks::Full).unwrap().success);
+        assert!(!execute(&mut state, &env, &withdraw(4), Checks::Full).unwrap().success);
         assert!(stake::read_validators(state.commit().get(&STAKING)).is_empty());
     });
+}
+
+/// With 3SF-mini's rule, which Yin had at first, these votes made epoch 7
+/// final on one fork and epoch 9 on the other, though nobody can be slashed
+/// for them and an honest validator's key signs them all.
+#[test]
+fn forks_do_not_both_finalize() {
+    let set: Vec<Validator> = (0..3)
+        .map(|i| Validator { index: i, owner: [0; 20], activation: 0, exit: 0, stake: big(32), key_hash: [0; 32] })
+        .collect();
+    // The forks share the checkpoints up to epoch 2.
+    let point = |fork: u8, epoch: u64| Checkpoint {
+        number: epoch * EPOCH,
+        hash: if epoch == 0 { [0; 32] } else { [10 * epoch as u8 + if epoch > 2 { fork } else { 0 }; 32] },
+    };
+    let mut forks = [Finality::genesis([0; 32]), Finality::genesis([0; 32])];
+    let mut votes: Vec<Vote> = Vec::new();
+    // The fork, the source and the target, in the order of signing.
+    for (fork, s, t) in [(1, 0, 1), (2, 0, 1), (1, 1, 2), (1, 1, 7), (2, 1, 9), (1, 7, 10), (2, 9, 12)] {
+        for v in &set {
+            let vote = Vote { validator: v.index, source: point(fork, s), target: point(fork, t), signature: Vec::new() };
+            let f = &mut forks[fork as usize - 1];
+            if f.accepts(&vote) {
+                f.count(&vote, &set);
+            }
+            votes.push(vote);
+        }
+    }
+    assert!(!votes.iter().any(|a| votes.iter().any(|b| stake::conflict(a, b))));
+    // Both justified their own checkpoints, but only what they share is final.
+    assert_eq!([forks[0].justified, forks[1].justified], [point(1, 10), point(2, 12)]);
+    assert_eq!([forks[0].finalized, forks[1].finalized], [point(1, 1), Checkpoint { number: 0, hash: [0; 32] }]);
 }

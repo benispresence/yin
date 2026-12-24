@@ -1,17 +1,21 @@
-//! EIP-8141 frame transactions, which let an account use a post-quantum key.
+//! EIP-8141 frame transactions, the only kind that Yin has. An account belongs
+//! to the leanSPHINCS key that its address is the hash of, until it moves to
+//! another such key.
 //!
 //! This follows the EIP's text of December 2026 and go-ethereum's hegota-devnet
 //! branch, with one difference: Yin prices state growth as Osaka does, so there
 //! is no state gas (EIP-8037) and every state gas limit is zero. Creating the
-//! account of a frame that carries value costs 25000 gas instead.
+//! account of a frame that carries value costs 25000 gas instead. The default
+//! code has one more operation, to deploy a contract (`DEPLOY`).
 
-use super::interpreter::Machine;
+use super::interpreter::{create_address, Machine};
 use super::transaction::Executed;
 use super::{
-    is_keyed, is_protocol_verifier, precompiles, Env, Evm, Exit, FrameContext, FrameReceipt, Message, DEFAULT_ACCOUNT,
-    ENTRY_POINT, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
+    address_of, is_keyed, is_protocol_verifier, precompiles, Env, Evm, Exit, FrameContext, FrameReceipt, Message,
+    DEFAULT_ACCOUNT, ENTRY_POINT, LEANSPHINCS_VERIFIER, MAX_CODE,
 };
-use crate::crypto::{leansphincs, secp256k1};
+use crate::crypto::leansphincs;
+use crate::rules;
 use crate::state::{Account, Address, State};
 use crate::tx::{self, Tx, APPROVE_EXECUTION, APPROVE_MASK, APPROVE_PAYMENT, ATOMIC_BATCH};
 use crate::u256::U256;
@@ -19,31 +23,22 @@ use crate::u256::U256;
 /// Where a keyed account keeps its key.
 pub const KEY_SLOT: U256 = U256([0x4179b8d8c495c500, 0x6541bc1d8bea938b, 0xfdf5bfd60516d2af, 0x4cf110af0614b7ab]);
 const SET_KEY: u8 = 1;
-const SECP256K1_GAS: u64 = 3000;
+/// Yin's own operation: the rest of the data is a contract's init code. The
+/// contract gets the address that a creating transaction of the same nonce
+/// gives on Ethereum, and its constructor sees the account as msg.sender.
+pub const DEPLOY: u8 = 0xf0;
 const LEANSPHINCS_GAS: u64 = 23500;
+/// How many of one account's transactions may wait. The pool takes only
+/// accounts that pay for themselves, so one can't invalidate another's.
+const MAX_AHEAD: u64 = 64;
 /// The most that validating a transaction of the pool may use.
 const MAX_VERIFY_GAS: u64 = 100_000;
 
 /// Checks a claim natively. `input` is k || m || key || msg || proof.
-pub fn verify_claim(verifier: &Address, input: &[u8]) -> bool {
-    if *verifier == LEANSPHINCS_VERIFIER {
-        return input.len() == 82 + leansphincs::SIGNATURE_SIZE
-            && input[..2] == [40, 40]
-            && leansphincs::verify(&input[2..42], &input[42..82], &input[82..]);
-    }
-    if *verifier != SECP256K1_VERIFIER || input.len() != 131 || input[..2] != [32, 32] || input[66] > 1 {
-        return false;
-    }
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&input[34..66]);
-    let (r, s) = (U256::from_be(&input[67..99]), U256::from_be(&input[99..131]));
-    if s > secp256k1::half_order() {
-        return false;
-    }
-    match secp256k1::recover_address(&digest, input[66] == 1, r, s) {
-        Some(a) => input[2..14].iter().all(|b| *b == 0) && input[14..34] == a,
-        None => false,
-    }
+pub fn verify_claim(input: &[u8]) -> bool {
+    input.len() == 82 + leansphincs::SIGNATURE_SIZE
+        && input[..2] == [40, 40]
+        && leansphincs::verify(&input[2..42], &input[42..82], &input[82..])
 }
 
 /// Whether a frame transaction may wait in the pool and travel between nodes.
@@ -64,7 +59,7 @@ pub fn check_public(tx: &Tx) -> Result<(), &'static str> {
         let mut input = tx::resolve_claim(&f.data, &sig_hash).ok_or("a proof frame must hold a claim")?;
         let end = input.len();
         input.extend_from_slice(&f.data[end..]);
-        if f.gas < 100 + verifier_gas(&target) || gas > MAX_VERIFY_GAS || !verify_claim(&target, &input) {
+        if f.gas < 100 + LEANSPHINCS_GAS || gas > MAX_VERIFY_GAS || !verify_claim(&input) {
             return Err("a proof frame's claim does not hold");
         }
         i += 1;
@@ -95,8 +90,11 @@ pub fn check_public(tx: &Tx) -> Result<(), &'static str> {
 /// Whether the sender's frame would approve a transaction that `check_public`
 /// has let through, given the sender's account.
 pub fn check_sender(tx: &Tx, account: &Account, time: u64) -> Result<(), &'static str> {
-    if tx.nonce != account.nonce {
-        return Err(if tx.nonce < account.nonce { "nonce too low" } else { "nonce too high" });
+    if tx.nonce < account.nonce {
+        return Err("nonce too low");
+    }
+    if tx.nonce > account.nonce + MAX_AHEAD {
+        return Err("nonce too high");
     }
     if account.balance < tx.fee {
         return Err("insufficient funds for the maximum fee");
@@ -104,38 +102,43 @@ pub fn check_sender(tx: &Tx, account: &Account, time: u64) -> Result<(), &'stati
     if tx.deadline().is_some_and(|d| d < time) {
         return Err("the transaction has expired");
     }
-    let mut verifier = SECP256K1_VERIFIER;
-    let mut key = vec![0u8; 12];
+    let mut key = None;
     let mut cost = 100;
     if is_keyed(&account.code) {
         let mut data = Vec::new();
-        for i in 0..3 {
+        for i in 0..2 {
             data.extend_from_slice(&account.slot(&KEY_SLOT.wadd(U256::from_u64(i))).to_be());
         }
-        let k = data[20] as usize;
-        if !(32..=64).contains(&k) {
-            return Err("the sender's account has no key");
+        if data[..20] != LEANSPHINCS_VERIFIER || data[20] != 40 {
+            return Err("the sender's account has no key that the pool knows");
         }
-        cost += if k <= 43 { 4200 } else { 6300 };
-        verifier.copy_from_slice(&data[..20]);
-        key = data[21..21 + k].to_vec();
-    } else if account.code.is_empty() {
-        key.extend_from_slice(&tx.sender);
-    } else {
+        cost += 4200;
+        key = Some(data[21..61].to_vec());
+    } else if !account.code.is_empty() {
         return Err("the pool only takes frame transactions from accounts without code");
     }
     let sig_hash = sig_hash(tx);
     let mut proven = false;
     for (i, f) in tx.frames.iter().enumerate() {
-        if f.mode == tx::MODE_PROOF && tx.target(i) == verifier {
+        if f.mode == tx::MODE_PROOF && tx.target(i) == LEANSPHINCS_VERIFIER {
             let claim = tx::resolve_claim(&f.data, &sig_hash).unwrap_or_default();
-            proven = proven || signs(&claim, &key, &sig_hash);
+            proven = proven
+                || match &key {
+                    Some(k) => signs(&claim, k, &sig_hash),
+                    None => signs_for(&claim, &tx.sender, &sig_hash),
+                };
         }
         if f.mode == tx::MODE_VERIFY && !f.is_expiry() && f.gas < cost {
             return Err("the sender's VERIFY frame needs more gas");
         }
     }
     if proven { Ok(()) } else { Err("the sender's key did not sign the transaction") }
+}
+
+/// Whether a claim says that the leanSPHINCS key of the address `who` signed
+/// the transaction.
+fn signs_for(claim: &[u8], who: &Address, sig_hash: &[u8; 40]) -> bool {
+    claim.len() == 82 && address_of(&claim[2..42]) == *who && signs(claim, &claim[2..42], sig_hash)
 }
 
 /// Whether a claim says that `key` signed the transaction.
@@ -146,10 +149,6 @@ fn signs(claim: &[u8], key: &[u8], sig_hash: &[u8; 40]) -> bool {
             && claim[2..2 + key.len()] == *key
             && claim[2 + key.len()..] == sig_hash[..*m]
     })
-}
-
-fn verifier_gas(verifier: &Address) -> u64 {
-    if *verifier == LEANSPHINCS_VERIFIER { LEANSPHINCS_GAS } else { SECP256K1_GAS }
 }
 
 fn sig_hash(tx: &Tx) -> [u8; 40] {
@@ -192,6 +191,7 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx) -> Result<Executed, &'stat
         receipts: Vec::new(),
         approved: false,
         payer: None,
+        created: None,
     });
     let run = evm.run_frames(tx);
     let context = evm.frames.take();
@@ -218,8 +218,7 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx) -> Result<Executed, &'stat
         used += r.gas_used;
     }
     let refund = state.refund.max(0) as u64;
-    used -= refund.min(used / 5);
-    used = used.max(floor);
+    let used = rules::charge(used, refund, floor, max_gas);
     let paid = env.base_fee.wmul(U256::from_u64(used));
     let tip = tx.tip.checked_mul(U256::from_u64(used)).unwrap_or(U256::MAX).min(max_cost.wsub(paid));
     state.credit(&payer, max_cost.wsub(paid).wsub(tip));
@@ -238,7 +237,8 @@ pub fn execute(state: &mut State, env: &Env, tx: &Tx) -> Result<Executed, &'stat
         logs,
         output: Vec::new(),
         error: if success { None } else { Some("a frame failed") },
-        created: None,
+        // A batch may have undone it.
+        created: context.created.filter(|a| state.nonce(a) != 0),
         payer,
         frames: context.receipts,
     })
@@ -376,7 +376,7 @@ impl<'a> Evm<'a> {
         input.extend_from_slice(&f.data[claim.len()..]);
         // A verifier is always cold, except for the protocol's own.
         let ok = if is_protocol_verifier(&target) {
-            f.gas >= 100 + verifier_gas(&target) && verify_claim(&target, &input)
+            f.gas >= 100 + LEANSPHINCS_GAS && verify_claim(&input)
         } else {
             let code = self.state.code(&target);
             if f.gas < 2600 || code.is_empty() || super::delegate(&code).is_some() || precompiles::exists(&target) {
@@ -405,13 +405,8 @@ impl<'a> Evm<'a> {
         ok
     }
 
-    /// The verifier and the key that control an account.
-    fn account_key(&mut self, a: &Address, vm: &mut Machine) -> Result<Option<(Address, Vec<u8>)>, &'static str> {
-        if !is_keyed(&self.state.code(a)) {
-            let mut key = vec![0u8; 12];
-            key.extend_from_slice(a);
-            return Ok(Some((SECP256K1_VERIFIER, key)));
-        }
+    /// The verifier and the key that an account has moved to.
+    fn stored_key(&mut self, a: &Address, vm: &mut Machine) -> Result<Option<(Address, Vec<u8>)>, &'static str> {
         let mut data = Vec::new();
         for i in 0..3u64 {
             if i == 2 && data[20] <= 43 {
@@ -431,6 +426,20 @@ impl<'a> Evm<'a> {
         Ok(Some((verifier, data[21..21 + k].to_vec())))
     }
 
+    /// Whether the key that controls an account has signed this transaction:
+    /// the one in its storage or, until there is one, the one that its address
+    /// is the hash of.
+    fn signed_by(&mut self, a: &Address, vm: &mut Machine) -> Result<bool, &'static str> {
+        if is_keyed(&self.state.code(a)) {
+            return Ok(match self.stored_key(a, vm)? {
+                Some((verifier, key)) => self.proves(&verifier, &key),
+                None => false,
+            });
+        }
+        let c = self.context();
+        Ok(c.claims.iter().any(|(v, claim)| *v == LEANSPHINCS_VERIFIER && signs_for(claim, a, &c.sig_hash)))
+    }
+
     /// Whether a proof frame proves that `key` signed this transaction.
     fn proves(&mut self, verifier: &Address, key: &[u8]) -> bool {
         let c = self.context();
@@ -445,17 +454,14 @@ impl<'a> Evm<'a> {
             if f.flags & APPROVE_MASK == 0 || !f.data.is_empty() {
                 return Ok(false);
             }
-            let (verifier, key) = match self.account_key(target, vm)? {
-                Some(k) => k,
-                None => return Ok(false),
-            };
-            return if self.proves(&verifier, &key) { self.approve(target, f.flags & APPROVE_MASK) } else { Ok(false) };
+            return if self.signed_by(target, vm)? { self.approve(target, f.flags & APPROVE_MASK) } else { Ok(false) };
         }
         if f.mode != tx::MODE_SENDER || *target != sender || f.data.is_empty() {
             return Ok(true);
         }
         match f.data[0] {
             SET_KEY => self.set_key(&sender, &f.data, vm),
+            DEPLOY => self.deploy(&sender, f, vm),
             // Set-delegate (0) and vouch (2) need EIP-7851 and EIP-8565.
             0 | 2 => Ok(false),
             _ => Ok(true),
@@ -467,13 +473,9 @@ impl<'a> Evm<'a> {
         if data.len() < 53 || data.len() > 85 {
             return Ok(false);
         }
-        let (verifier, key) = match self.account_key(sender, vm)? {
-            Some(k) => k,
-            None => return Ok(false),
-        };
         let mut next = [0u8; 20];
         next.copy_from_slice(&data[1..21]);
-        if !self.proves(&verifier, &key) || !self.proves(&next, &data[21..]) {
+        if next != LEANSPHINCS_VERIFIER || !self.signed_by(sender, vm)? || !self.proves(&next, &data[21..]) {
             return Ok(false);
         }
         if !is_keyed(&self.state.code(sender)) {
@@ -491,6 +493,29 @@ impl<'a> Evm<'a> {
             self.sstore(sender, KEY_SLOT.wadd(U256::from_u64(i as u64)), U256::from_be(&w), vm)?;
         }
         Ok(true)
+    }
+
+    /// Deploys a contract from the sender's account, for what a creating
+    /// transaction costs on Ethereum.
+    fn deploy(&mut self, sender: &Address, f: &tx::Frame, vm: &mut Machine) -> Result<bool, &'static str> {
+        let init = f.data[1..].to_vec();
+        if init.len() > 2 * MAX_CODE {
+            return Err("max initcode size exceeded");
+        }
+        vm.charge(32000 + 2 * (init.len() as u64).div_ceil(32))?;
+        // Approving the payment has used this nonce up, so nothing else can
+        // get this address, except a second deployment here, which then fails.
+        let address = create_address(sender, self.context().nonce);
+        let done = self.create(*sender, address, f.value, init, vm.gas, 0);
+        vm.gas = done.gas_left;
+        match done.exit {
+            Exit::Success(_) => {
+                self.context().created = Some(address);
+                Ok(true)
+            }
+            Exit::Revert(_) => Ok(false),
+            Exit::Halt(why) => Err(why),
+        }
     }
 
     /// The APPROVE instruction. Returns false to revert.

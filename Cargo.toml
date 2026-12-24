@@ -7,6 +7,11 @@ edition = "2024"
 license = "LGPL-3.0-or-later"
 description = "Yin: an Ethereum-compatible chain with hybrid proof of work / proof of stake and post-quantum signatures"
 
+[features]
+# ECDSA and Ethereum's transaction rules, to run Ethereum's state tests. A node
+# never needs this.
+ethereum = []
+
 [[bin]]
 name = "yin"
 path = "src/main.rs"

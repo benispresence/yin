@@ -1,0 +1,169 @@
+-- Two checkpoints that conflict can't both be final, unless validators with at least a third of
+-- the stake can be slashed. An honest validator never can be, and is never stuck either.
+--
+-- The model has one fixed set of validators. It takes from the code what the contracts in
+-- rules.rt say: `two_thirds` is Quorum, `finalizes` is the step of 32, `votes_clash` is Clash
+-- and `may_vote` is MayVote.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.yin.specs use Clash, MayVote, Quorum
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, subst
+
+-- Validators, each with a number and a stake, and the stake of those that `is` picks.
+abbrev pub weight : (ℕ → Bool) → List (ℕ × ℕ) → ℕ
+weight is [] = 0
+weight is ((v, stake) ∷ rest) = cond (is v) stake 0 + weight is rest
+
+abbrev pub total : List (ℕ × ℕ) → ℕ
+total = weight (λ _. true)
+
+overlap : (p q : ℕ → Bool) (set : List (ℕ × ℕ))
+    → weight p set + weight q set ≤ total set + weight (λ v. p v && q v) set
+overlap p q [] = omega
+overlap p q ((v, stake) ∷ rest) = step (p v) (q v) (overlap p q rest)
+  where
+    step : (a b : Bool) → weight p rest + weight q rest ≤ total rest + weight (λ v. p v && q v) rest
+        → (cond a stake 0 + weight p rest) + (cond b stake 0 + weight q rest)
+          ≤ (stake + total rest) + (cond (a && b) stake 0 + weight (λ v. p v && q v) rest)
+    step true true h = omega h
+    step true false h = omega h
+    step false true h = omega h
+    step false false h = omega h
+
+a_third : (p q : ℕ → Bool) (set : List (ℕ × ℕ)) → Quorum (weight p set) (total set) → Quorum (weight q set) (total set)
+    → total set ≤ 3 * weight (λ v. p v && q v) set
+a_third p q set h k = omega (h, k, overlap p q set)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false h = (refl, h)
+both false b h = grind h
+
+decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+decide true = inl refl
+decide false = inr refl
+
+-- The checkpoints of every fork, with their epochs. `below a b` says that `a` is `b` or an
+-- ancestor of it. `same` compares hashes, and `exact` says that no two checkpoints share one.
+-- `voted v s t` says whether validator `v` has signed a vote from `s` to `t`, on whichever
+-- fork, at whatever time.
+mod _ (C : Type 0) (epoch : C → ℕ) (below : C → C → Type 0)
+    (same : C → C → Bool) (exact : (a b : C) → same a b ≡ true → a ≡ b)
+    (itself : (a : C) → below a a) (chain : (a b c : C) → below a b → below b c → below a c)
+    (genesis : C) (floor : (a : C) → ¬ (epoch a < epoch genesis))
+    (set : List (ℕ × ℕ)) (voted : ℕ → C → C → Bool) where
+
+  abbrev pub height : C → ℕ
+  height c = 32 * epoch c
+
+  abbrev pub TwoThirds : C → C → Type 0
+  TwoThirds s t = Quorum (weight (λ v. voted v s t) set) (total set)
+
+  -- What a chain can justify: a vote counts from a justified source to a later target on it.
+  pub data Justified : C → Type 0 where
+    first : Justified genesis
+    link : (s t : C) → Justified s → height s < height t → below s t → TwoThirds s t → Justified t
+
+  -- A checkpoint is final once the very next one is justified directly from it.
+  abbrev pub Final : C → Type 0
+  Final a = Justified a × ((b : C) × (height b ≡ height a + 32) × below a b × TwoThirds a b)
+
+  abbrev pub Conflict : (s t s' t' : C) → Type 0
+  Conflict s t s' t' = Clash (height s) (height t) (height s') (height t') (same t t')
+
+  -- The validator has signed two votes that prove its guilt.
+  abbrev pub Slashable : ℕ → Type 0
+  Slashable v = (s : C) × (t : C) × (s' : C) × (t' : C)
+      × (voted v s t ≡ true) × (voted v s' t' ≡ true) × Conflict s t s' t'
+
+  -- At least a third of the stake belongs to validators that can be slashed.
+  abbrev pub Guilty : Type 0
+  Guilty = (who : ℕ → Bool) × ((v : ℕ) → who v ≡ true → Slashable v) × (total set ≤ 3 * weight who set)
+
+  caught : (s t s' t' : C) → TwoThirds s t → TwoThirds s' t' → Conflict s t s' t' → Guilty
+  caught s t s' t' h k clash =
+      ( λ v. voted v s t && voted v s' t'
+      , λ v is. let (x, y) = both (voted v s t) (voted v s' t') is in (s, t, s', t', x, y, clash)
+      , a_third (λ v. voted v s t) (λ v. voted v s' t') set h k)
+
+  -- A justified checkpoint is genesis, or has a link.
+  -- Two checkpoints of one height are not both justified.
+  twins : (s b a : C) → Justified a → height s < height a → height b ≡ height a → TwoThirds s b → below a b ⊎ Guilty
+  twins s b a first low level votes = inr (absurd (floor s omega))
+  twins s b a (link s' a' j up on votes') low level votes =
+      elim (decide (same a' b)) [
+        | inl is ↦ inl (subst (below a') (exact a' b is) (itself a'))
+        | inr not ↦ inr (caught s' a' s b votes' votes (inl (sym level, not)))
+      ]
+
+  -- Every justified checkpoint that is at least as high as a final one descends from it.
+  above_final : (a b : C) → Final a → Justified b → height a ≤ height b → below a b ⊎ Guilty
+  above_final a b (first, _) first high = inl (itself genesis)
+  above_final a b (link s t j up on votes, _) first high = absurd (floor s omega)
+  above_final a b (j, (a', next, on', votes')) (link s t js up on votes) high =
+      go omega (λ still. above_final a s (j, (a', next, on', votes')) js still)
+    where
+      go : (height a ≤ height s) ⊎ (height s < height a) → (height a ≤ height s → below a s ⊎ Guilty) → below a t ⊎ Guilty
+      go (inl still) earlier = elim (earlier still) [
+          | inl under ↦ inl (chain a s t under on)
+          | inr guilty ↦ inr guilty
+        ]
+      go (inr passed) earlier = place omega
+        where
+          place : (height t ≡ height a) ⊎ (height t ≡ height a') ⊎ (height a' < height t) → below a t ⊎ Guilty
+          place (inl level) = twins s t a j passed level votes
+          place (inr (inl level)) = elim (decide (same a' t)) [
+              | inl is ↦ inl (subst (below a) (exact a' t is) on')
+              | inr not ↦ inr (caught a a' s t votes' votes (inl (sym level, not)))
+            ]
+          place (inr (inr beyond)) = inr (caught s t a a' votes votes' (inr (inl (passed, beyond))))
+
+  -- THE THEOREM. Of two final checkpoints, one is the other or its ancestor, unless validators
+  -- with at least a third of the stake can be slashed.
+  pub accountable_safety : (a b : C) → Final a → Final b → (below a b ⊎ below b a) ⊎ Guilty
+  accountable_safety a b fa fb = go omega
+    where
+      go : (height a ≤ height b) ⊎ (height b ≤ height a) → (below a b ⊎ below b a) ⊎ Guilty
+      go (inl h) = elim (above_final a b fa fb.0 h) [ inl x ↦ inl (inl x) | inr g ↦ inr g ]
+      go (inr h) = elim (above_final b a fb fa.0 h) [ inl x ↦ inl (inr x) | inr g ↦ inr g ]
+
+-- ---- One validator's key
+
+pub record Vote : Type 0 where
+  pub source : ℕ
+  pub target : ℕ
+
+-- All votes that one signer has made, with the latest first.
+pub data Signed : Vote → List Vote → Type 0 where
+  start : (v : Vote) → Signed v [ v ]
+  next : (last v : Vote) (before : List Vote) → Signed last before → MayVote last.source last.target v.source v.target → Signed v (v ∷ before)
+
+pub data Among (v : Vote) : List Vote → Type 0 where
+  here : (rest : List Vote) → Among v (v ∷ rest)
+  there : (w : Vote) (rest : List Vote) → Among v rest → Among v (w ∷ rest)
+
+-- Nothing that it signed is ahead of its latest vote.
+behind : (last v : Vote) (all : List Vote) → Signed last all → Among v all
+    → (v.source ≤ last.source) × (v.target ≤ last.target)
+behind last v _ (start _) (here _) = omega
+behind last v _ (start _) (there _ _ in_none) = elim in_none [ ]
+behind last v _ (next _ _ _ _ _) (here _) = omega
+behind last v _ (next before _ rest signed may) (there _ _ among) = omega (behind before v rest signed among, may)
+
+-- So a new vote clashes with none of them: an honest validator is never slashed for its votes.
+pub never_slashed : (last v w : Vote) (all : List Vote) → Signed last all → Among w all
+    → MayVote last.source last.target v.source v.target
+    → (same : Bool) → ¬ (Clash v.source v.target w.source w.target same)
+never_slashed last v w all signed among may same clash = omega (behind last w all signed among, may, clash)
+
+-- And no vote that it signed ever locks it in. If `top` is the latest epoch that anyone voted
+-- for, and `justified` the highest justified checkpoint, then every honest validator may vote
+-- for the next two epochs in turn, which makes a new checkpoint final.
+pub can_go_on : (justified top : ℕ) (last : Vote) → last.source ≤ justified → last.target ≤ 32 * top
+    → justified ≤ 32 * top
+    → MayVote last.source last.target justified (32 * (top + 1))
+      × MayVote justified (32 * (top + 1)) (32 * (top + 1)) (32 * (top + 2))
+      × (32 * (top + 2) ≡ 32 * (top + 1) + 32)
+can_go_on justified top last low most reached = (omega, omega, omega)
