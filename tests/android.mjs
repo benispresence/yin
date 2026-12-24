@@ -1,0 +1,188 @@
+// Drives the Android app on an emulator or a phone, against a dev node: makes a
+// wallet, receives, sends, goes back, and comes back after Android stopped it.
+//   android/build.sh --debug
+//   ANDROID_HOME=/path/to/sdk NODE_URL=http://127.0.0.1:8545 node tests/android.mjs
+// It installs the app anew, so a wallet in a debug build on that device is lost.
+// PHONE_NODE_URL is the node as the phone sees it (default: an emulator's name
+// for this computer). SHOTS=FOLDER keeps pictures.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+const adbPath = path.join(process.env.ANDROID_HOME, "platform-tools/adb");
+const adb = (...a) => execFileSync(adbPath, a, { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
+const shell = (...a) => adb("shell", ...a).toString().trim();
+const node = process.env.NODE_URL ?? "http://127.0.0.1:8545";
+const phoneNode = process.env.PHONE_NODE_URL ?? node.replace("127.0.0.1", "10.0.2.2");
+const password = "correct horse";
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+let checks = 0;
+const check = (good, what) => {
+  if (!good) throw new Error(`failed: ${what}`);
+  checks++;
+  console.log("ok:", what);
+};
+async function until(f, what, seconds = 25) {
+  for (let i = 0; i < seconds * 4; i++) {
+    const value = await f().catch(() => null);
+    if (value) return value;
+    await sleep(250);
+  }
+  throw new Error(`timed out: ${what}`);
+}
+async function rpc(method, ...params) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const answer = await (await fetch(node, { method: "POST", headers: { "Content-Type": "application/json" }, body })).json();
+  if (answer.error) throw new Error(`${method}: ${answer.error.message}`);
+  return answer.result;
+}
+
+let shot = 0;
+const picture = () => adb("exec-out", "screencap", "-p");
+const keep = async (name) => {
+  if (!process.env.SHOTS) return;
+  fs.mkdirSync(process.env.SHOTS, { recursive: true });
+  await sleep(700);
+  fs.writeFileSync(path.join(process.env.SHOTS, `${String(++shot).padStart(2, "0")}-${name}.png`), picture());
+};
+
+// Runs a script in the app's page, over the debugger of its WebView.
+let socket;
+let calls = 0;
+let lost = null;
+async function attach() {
+  if (socket) socket.onclose = null;
+  socket?.close();
+  const pid = await until(async () => shell("pidof", "yin.wallet"), "the app");
+  adb("forward", "tcp:9377", `localabstract:webview_devtools_remote_${pid}`);
+  const page = await until(async () => (await (await fetch("http://127.0.0.1:9377/json")).json()).find((p) => p.url.includes("wallet.yin.invalid")), "the page", 60);
+  socket = new WebSocket(page.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]*/, "ws://127.0.0.1:9377"));
+  await new Promise((done, fail) => Object.assign(socket, { onopen: done, onerror: fail }));
+  socket.onclose = () => lost?.(new Error("the page is gone"));
+}
+const run = (f, ...args) =>
+  new Promise((done, fail) => {
+    const id = ++calls;
+    lost = fail;
+    const listen = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id !== id) return;
+      socket.removeEventListener("message", listen);
+      if (m.result?.exceptionDetails) fail(new Error(m.result.exceptionDetails.exception?.description));
+      else done(m.result?.result?.value);
+    };
+    socket.addEventListener("message", listen);
+    const expression = `(${f})(...${JSON.stringify(args)})`;
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+  });
+const text = () => run(() => document.getElementById("app").innerText);
+const shows = (what, seconds) => until(async () => (await text()).includes(what), `"${what}" on the screen`, seconds);
+const press = async (name, value) => {
+  const button = `button[data-do="${name}"]${value === undefined ? "" : `[data-value="${value}"]`}`;
+  await until(() => run((b) => Boolean(document.querySelector(b)), button), button);
+  await run((b) => document.querySelector(b).click(), button);
+};
+const fill = async (form, fields) => {
+  await until(() => run((n) => Boolean(document.querySelector(`form[data-do="${n}"]`)), form), form);
+  await run((n, values) => {
+    const f = document.querySelector(`form[data-do="${n}"]`);
+    for (const [field, value] of Object.entries(values)) f.elements[field].value = value;
+    f.querySelector("button").click();
+  }, form, fields);
+};
+const open = () => shell("am", "start", "-W", "-n", "yin.wallet/.MainActivity");
+
+try {
+  try {
+    adb("uninstall", "yin.wallet");
+  } catch {
+    // It wasn't there.
+  }
+  adb("install", path.resolve(import.meta.dirname, "../build/yin-wallet-debug.apk"));
+  shell("logcat", "-c");
+  open();
+  await attach();
+  await shows("Make a new wallet", 60);
+  await keep("welcome");
+  const before = picture().length;
+  await press("go", "create");
+  await fill("create", { password, again: password });
+  await shows("Write down these 24 words");
+  await sleep(1000);
+  let secret = 0;
+  try {
+    secret = picture().length;
+  } catch {
+    // Some versions refuse to take the picture at all.
+  }
+  check(secret < before / 2, "Android takes no picture of the phrase");
+  // Dark mode makes Android build the window anew.
+  shell("cmd", "uimode", "night", "yes");
+  await sleep(3000);
+  check((await text()).includes("Write down these 24 words"), "the phrase stays when dark mode begins");
+  check(await run(() => matchMedia("(prefers-color-scheme: dark)").matches), "and the page turns dark");
+  shell("cmd", "uimode", "night", "no");
+  await sleep(2000);
+  const words = await run(() => [...document.querySelectorAll(".words li")].map((e) => e.textContent));
+  await press("wrote");
+  const asked = await until(async () => {
+    const names = await run(() => [...document.querySelectorAll('form[data-do="check"] input')].map((e) => e.name));
+    return names.length === 3 && names;
+  }, "the questions");
+  await fill("check", Object.fromEntries(asked.map((n) => [n, words[Number(n.slice(4))]])));
+  const start = Date.now();
+  await shows("Receive", 90);
+  check(true, `the phone makes a key, in ${((Date.now() - start) / 1000).toFixed(1)} s`);
+  await press("go", "networks");
+  await fill("node", { url: phoneNode });
+  await shows("Connected to Yin dev, chain ID 94646");
+  check(true, "the phone reaches the node");
+
+  await press("go", "receive");
+  const me = await until(() => run(() => document.querySelector(".card code")?.textContent), "the address");
+  await keep("receive");
+  const [rich] = await rpc("eth_accounts");
+  await rpc("eth_sendTransaction", { from: rich, to: me, value: "0x" + (25n * 10n ** 18n).toString(16) });
+  // Android's own back button
+  shell("input", "keyevent", "BACK");
+  await shows("Activity");
+  check(true, "the back button goes back in the wallet");
+  await shows("+25 YIN");
+
+  const other = "0x1acd9961bdcdea00e59a81eb7116a11403b32d4a";
+  const had = BigInt(await rpc("eth_getBalance", other, "latest"));
+  await press("go", "send");
+  await until(() => run(() => Boolean(document.querySelector("#to"))), "the form");
+  await keep("send");
+  await fill("send", { to: other, amount: "1.5" });
+  await until(() => run(() => Boolean(document.querySelector('button[data-do="sign"]'))), "the fee");
+  await keep("review");
+  await press("sign");
+  await until(async () => BigInt(await rpc("eth_getBalance", other, "latest")) - had === 15n * 10n ** 17n, "the transfer");
+  check(true, "the phone signs, and 1.5 YIN arrive");
+  await shows("−1.5 YIN");
+  await until(async () => !(await text()).includes("Waiting"), "the activity");
+  await keep("home");
+
+  // Android may stop an app at any time.
+  shell("am", "force-stop", "yin.wallet");
+  open();
+  await attach();
+  await shows("Unlock your wallet", 60);
+  await keep("unlock");
+  check(true, "a wallet that Android stopped is locked");
+  await fill("unlock", { password });
+  await shows("−1.5 YIN", 40);
+  check(true, "the password opens it, and nothing is lost");
+  const fits = await run(() => document.documentElement.scrollWidth <= innerWidth);
+  check(fits, "nothing scrolls sideways");
+  const errors = shell("logcat", "-d", "-s", "chromium:E", "AndroidRuntime:E").split("\n").filter((l) => !l.startsWith("-----"));
+  check(!errors.some((l) => /wallet\.yin\.invalid|FATAL|Uncaught/.test(l)), "no errors in the log");
+  console.log(`all ${checks} checks passed`);
+} catch (error) {
+  if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, "failed.png"), picture());
+  console.error(error);
+  if (socket) console.error(await text().catch(() => ""));
+  process.exitCode = 1;
+} finally {
+  socket?.close();
+}

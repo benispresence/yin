@@ -9,6 +9,10 @@ freed or unset memory, and has no data races. This covers all of `src/`, without
 
 It does not say that the node never stops: a bug could still make it panic, which ends the process, or loop.
 
+The same is proved for the wallet as a program: keys, signing, transactions, screens, and what websites may do. The
+WebAssembly in the browser and on the phone comes from the same files, but `rustc` makes it, and nothing proves `rustc`.
+The JavaScript and Java around it are tested, not proved.
+
 ## 2. The rules compute what they should
 
 The functions in [`verified/`](../verified) carry contracts, and the definitions that these name are in

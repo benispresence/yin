@@ -10,9 +10,9 @@ use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::json;
 use crate::trie::H256;
-use crate::evm::address_of;
-use crate::state::Address;
-use crate::{hex, rules, stake};
+use crate::account::{address_of, Address};
+use crate::tx::Tx;
+use crate::{hex, rules, stake, wallet};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -29,6 +29,16 @@ pub struct Signer {
     voted: (u64, u64),
     /// The height and round of the latest proposal.
     proposed: (u64, u64),
+}
+
+/// Signs a transaction with the keys of its proof frames, in their order.
+pub fn sign_tx(tx: &mut Tx, keys: &mut [&mut Signer]) -> Result<Tx, String> {
+    let hash = tx.frame_sig_hash();
+    let mut signatures = Vec::new();
+    for key in keys.iter_mut() {
+        signatures.push(key.sign(&hash)?);
+    }
+    wallet::attach(tx, &signatures)
 }
 
 pub fn random() -> std::io::Result<[u8; 32]> {
@@ -153,6 +163,11 @@ impl Signer {
 
     pub fn public(&self) -> [u8; 40] {
         self.key.public()
+    }
+
+    /// The key's file. None if it is only in memory.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
     }
 
     pub fn account(&self) -> Address {

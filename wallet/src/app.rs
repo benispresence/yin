@@ -1,0 +1,1342 @@
+//! The wallet's logic. It gets events (a click, an answer from the node, the
+//! time) and gives back effects (a screen, a request, something to save). It
+//! does nothing by itself, so a test can play every situation.
+
+use crate::account::{address_of, Address};
+use crate::crypto::keccak::keccak256;
+use crate::crypto::leansphincs::{PrivateKey, Profile};
+use crate::html::{self, parse_units};
+use crate::json::{self, abi_text, data, number, object, quantity, text, Json};
+use crate::provider;
+use crate::screens;
+use crate::store::{Account, Network, Secret, Sent, Site, Store, Token, LIMIT};
+use crate::u256::U256;
+use crate::{hex, phrase, wallet};
+
+/// Where the wallet is.
+#[derive(Clone, PartialEq)]
+pub enum Screen {
+    Welcome,
+    Create,
+    Words,
+    Check,
+    Restore,
+    Import,
+    Unlock,
+    /// Something that takes a moment.
+    Wait(&'static str),
+    Home,
+    Tokens,
+    Send,
+    Review,
+    Receive,
+    Accounts,
+    AddToken,
+    Settings,
+    Networks,
+    Sites,
+    ShowSecret,
+    Secret(String),
+    Connect,
+    Watch,
+}
+
+/// A transaction that the owner may sign.
+pub struct Draft {
+    pub to: Option<Address>,
+    pub value: U256,
+    pub data: Vec<u8>,
+    /// The token and the amount, if this sends one.
+    pub token: Option<(Token, U256, Address)>,
+    /// Sends all that is left after the fee.
+    pub all: bool,
+    pub quote: Option<Quote>,
+    /// Why it can't be sent.
+    pub problem: Option<String>,
+}
+
+pub struct Quote {
+    /// The account and the network that this is for.
+    pub from: Address,
+    pub chain: u64,
+    pub gas: u64,
+    pub tip: U256,
+    pub price: U256,
+    pub nonce: u64,
+    pub total_gas: u64,
+    pub most: U256,
+    pub balance: U256,
+    /// Whether the recipient has never sent anything.
+    pub fresh: bool,
+    pub contract: bool,
+    /// The recipient's symbol and decimals, if it is a token.
+    pub token: Option<(String, u8)>,
+}
+
+/// What a website asks for.
+pub struct Ask {
+    pub id: String,
+    pub origin: String,
+    pub method: String,
+    pub params: Vec<Json>,
+}
+
+pub struct Item {
+    pub hash: String,
+    pub block: u64,
+    pub time: u64,
+    pub what: String,
+    pub other: Option<Address>,
+    pub amount: String,
+    pub ok: bool,
+}
+
+/// What the node said last.
+#[derive(Default)]
+pub struct Seen {
+    pub balance: Option<U256>,
+    pub block: Option<u64>,
+    pub items: Vec<Item>,
+    pub tokens: Vec<(Address, U256)>,
+    pub problem: Option<String>,
+}
+
+/// What an answer from the node is for.
+#[derive(Clone)]
+enum Purpose {
+    Refresh(Address, u64),
+    Quote,
+    /// What was sent, and its hash.
+    Submit(String, String),
+    Token(Address),
+    Network(Network),
+    Forward(String),
+}
+
+pub struct App {
+    pub now: u64,
+    /// "popup", "tab", "ask", "phone" or "background".
+    pub role: String,
+    pub store: Store,
+    secret: Option<Secret>,
+    /// When the wallet locks itself.
+    until: u64,
+    pub screen: Screen,
+    pub said: Option<(bool, String)>,
+    pub seen: Seen,
+    pub draft: Option<Draft>,
+    pub ask: Option<Ask>,
+    /// What the fields hold when a screen comes back.
+    pub fields: Vec<(String, String)>,
+    /// The phrase of a wallet that is being made.
+    pub fresh: Option<[u8; 32]>,
+    password: String,
+    waiting: Vec<(u64, Purpose)>,
+    next_id: u64,
+    last_refresh: u64,
+    out: Vec<Json>,
+}
+
+fn field<'a>(v: &'a Json, name: &str) -> &'a str {
+    v.get(name).and_then(|f| f.str()).unwrap_or("")
+}
+
+fn call(method: &str, params: Vec<Json>) -> (String, Json) {
+    (String::from(method), Json::Array(params))
+}
+
+/// The input of a contract's function whose arguments are addresses and numbers.
+pub fn input(selector: [u8; 4], words: &[U256]) -> Vec<u8> {
+    let mut out = selector.to_vec();
+    for w in words {
+        out.extend_from_slice(&w.to_be());
+    }
+    out
+}
+
+pub const TRANSFER: [u8; 4] = [0xa9, 0x05, 0x9c, 0xbb];
+pub const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+pub const APPROVE_ALL: [u8; 4] = [0xa2, 0x2c, 0xb4, 0x65];
+const BALANCE_OF: [u8; 4] = [0x70, 0xa0, 0x82, 0x31];
+const SYMBOL: [u8; 4] = [0x95, 0xd8, 0x9b, 0x41];
+const DECIMALS: [u8; 4] = [0x31, 0x3c, 0xe5, 0x67];
+
+const TOO_LITTLE: &str = "The account has too little YIN for the amount and the fee.";
+
+fn eth_call(to: &Address, input: Vec<u8>) -> (String, Json) {
+    call("eth_call", vec![object(vec![("to", data(to)), ("data", data(&input))]), text("latest")])
+}
+
+/// Handles an event and returns the effects, both as JSON.
+pub fn handle(wallet: &mut Option<App>, event: &[u8]) -> String {
+    let event = match std::str::from_utf8(event).ok().and_then(json::parse) {
+        Some(e) => e,
+        None => return String::from("[]"),
+    };
+    if field(&event, "type") == "start" {
+        *wallet = Some(App::start(&event));
+    }
+    match wallet {
+        Some(app) => app.on(&event),
+        None => String::from("[]"),
+    }
+}
+
+impl App {
+    fn start(event: &Json) -> App {
+        let store = Store::read(event.get("store").unwrap_or(&Json::Null));
+        let mut app = App {
+            now: 0,
+            role: String::from(field(event, "role")),
+            store,
+            secret: None,
+            until: 0,
+            screen: Screen::Welcome,
+            said: None,
+            seen: Seen::default(),
+            draft: None,
+            ask: None,
+            fields: Vec::new(),
+            fresh: None,
+            password: String::new(),
+            waiting: Vec::new(),
+            next_id: 1,
+            last_refresh: 0,
+            out: Vec::new(),
+        };
+        let now = event.get("now").and_then(|n| n.u64()).unwrap_or(0);
+        if let Some(s) = event.get("session") {
+            app.until = s.get("until").and_then(|u| u.u64()).unwrap_or(0);
+            if now < app.until {
+                app.secret = s.get("secret").and_then(Secret::read);
+            }
+        }
+        if let Some(a) = event.get("ask").filter(|a| !a.is_null()) {
+            app.ask = Some(Ask {
+                id: String::from(field(a, "id")),
+                origin: String::from(field(a, "origin")),
+                method: String::from(field(a, "method")),
+                params: a.get("params").and_then(|p| p.array()).unwrap_or(&[]).to_vec(),
+            });
+        }
+        app
+    }
+
+    // Effects
+
+    fn effect(&mut self, name: &str, value: Json) {
+        self.out.push(object(vec![(name, value)]));
+    }
+
+    pub fn save(&mut self) {
+        let store = self.store.show();
+        self.effect("save", store);
+    }
+
+    /// Keeps the wallet open for a while from now.
+    fn stay_open(&mut self) {
+        let until = self.now + 60 * self.store.minutes;
+        if let Some(s) = &self.secret {
+            if until > self.until + 20 || until + 20 < self.until {
+                self.until = until;
+                let session = object(vec![("until", number(until)), ("secret", s.show())]);
+                self.effect("session", session);
+            }
+        }
+    }
+
+    fn lock(&mut self) {
+        self.secret = None;
+        self.until = 0;
+        self.draft = None;
+        self.fields = Vec::new();
+        self.password = String::new();
+        self.fresh = None;
+        self.effect("session", Json::Null);
+        self.screen = Screen::Unlock;
+    }
+
+    fn say(&mut self, good: bool, what: &str) {
+        self.said = Some((good, String::from(what)));
+    }
+
+    /// Asks the node several things at once.
+    fn ask_node(&mut self, purpose: Purpose, url: &str, calls: Vec<(String, Json)>) {
+        let mut list = Vec::new();
+        for (i, (method, params)) in calls.into_iter().enumerate() {
+            list.push(object(vec![
+                ("jsonrpc", text("2.0")),
+                ("id", number(i as u64)),
+                ("method", text(&method)),
+                ("params", params),
+            ]));
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.waiting.push((id, purpose));
+        let body = Json::Array(list).show();
+        self.effect("rpc", object(vec![("id", number(id)), ("url", text(url)), ("body", text(&body))]));
+    }
+
+    fn ask_net(&mut self, purpose: Purpose, calls: Vec<(String, Json)>) {
+        let url = self.store.net().url.clone();
+        self.ask_node(purpose, &url, calls);
+    }
+
+    /// Forwards a website's question to the node, for `provider`.
+    pub fn forward(&mut self, id: &str, method: &str, params: Vec<Json>) {
+        self.ask_net(Purpose::Forward(String::from(id)), vec![call(method, params)]);
+    }
+
+    pub fn answer(&mut self, id: &str, result: Result<Json, (i64, String)>) {
+        let mut fields = vec![("id", text(id))];
+        match result {
+            Ok(v) => fields.push(("result", v)),
+            Err((code, message)) => fields.push((
+                "error",
+                object(vec![("code", Json::Number(format!("{}", code))), ("message", text(&message))]),
+            )),
+        }
+        self.effect("answer", object(fields));
+    }
+
+    pub fn ask_owner(&mut self, id: &str, origin: &str, method: &str, params: Vec<Json>) {
+        let ask = object(vec![
+            ("id", text(id)),
+            ("origin", text(origin)),
+            ("method", text(method)),
+            ("params", Json::Array(params)),
+        ]);
+        self.effect("ask", ask);
+    }
+
+    // Events
+
+    fn on(&mut self, event: &Json) -> String {
+        self.now = event.get("now").and_then(|n| n.u64()).unwrap_or(self.now);
+        let kind = field(event, "type");
+        if self.role == "background" {
+            match kind {
+                "start" => {}
+                "provider" => provider::request(self, event),
+                "http" => self.on_http(event),
+                "alarm" => {
+                    // A wallet that nobody uses must not stay open.
+                    let until = event.get("session").and_then(|s| s.get("until")).and_then(|u| u.u64());
+                    if until.is_some_and(|u| u <= self.now) {
+                        self.effect("session", Json::Null);
+                    }
+                }
+                _ => {}
+            }
+            return Json::Array(std::mem::take(&mut self.out)).show();
+        }
+        let before = self.screen.clone();
+        let mut draw = true;
+        match kind {
+            "start" => {
+                self.screen = self.first_screen();
+                self.enter();
+            }
+            "do" => {
+                self.said = None;
+                self.stay_open();
+                self.on_do(event);
+            }
+            "http" => self.on_http(event),
+            "sealed" => self.on_sealed(event),
+            "opened" => self.on_opened(event),
+            "later" => self.on_later(event),
+            "locked" => self.on_sign(event),
+            "store" => {
+                self.store = Store::read(event.get("store").unwrap_or(&Json::Null));
+                draw = matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Accounts | Screen::Sites);
+            }
+            // Another window of the wallet locked or unlocked it.
+            "session" => match event.get("session").and_then(|s| s.get("secret")).and_then(Secret::read) {
+                Some(s) => {
+                    let until = event.get("session").and_then(|s| s.get("until")).and_then(|u| u.u64());
+                    self.until = until.unwrap_or(self.until);
+                    self.secret = Some(s);
+                    draw = self.screen == Screen::Unlock;
+                    if draw {
+                        self.screen = self.first_screen();
+                        self.enter();
+                    }
+                }
+                None if self.secret.is_some() => self.lock(),
+                None => draw = false,
+            },
+            "tick" => {
+                draw = false;
+                // A new wallet has no deadline until its vault is made.
+                if self.secret.is_some() && !self.store.vault.is_null() && self.now >= self.until {
+                    self.lock();
+                    draw = true;
+                } else if matches!(self.screen, Screen::Home | Screen::Tokens) && self.now >= self.last_refresh + 4 {
+                    self.refresh();
+                }
+            }
+            _ => draw = false,
+        }
+        if draw {
+            let secret = matches!(self.screen, Screen::Words | Screen::Check | Screen::Restore | Screen::Secret(_));
+            let page = screens::draw(self).show();
+            let new = before != self.screen;
+            let view = object(vec![("html", text(&page)), ("new", Json::Bool(new)), ("secret", Json::Bool(secret))]);
+            self.effect("view", view);
+        }
+        // What takes long comes after the screen that says so.
+        let (views, rest): (Vec<Json>, Vec<Json>) =
+            std::mem::take(&mut self.out).into_iter().partition(|e| e.get("view").is_some());
+        let mut all = views;
+        all.extend(rest);
+        Json::Array(all).show()
+    }
+
+    fn first_screen(&self) -> Screen {
+        if self.store.vault.is_null() {
+            return Screen::Welcome;
+        }
+        if self.secret.is_none() {
+            return Screen::Unlock;
+        }
+        match &self.ask {
+            None => Screen::Home,
+            Some(a) => match a.method.as_str() {
+                "eth_requestAccounts" | "wallet_requestPermissions" => Screen::Connect,
+                "wallet_watchAsset" => Screen::Watch,
+                _ => Screen::Review,
+            },
+        }
+    }
+
+    /// Asks for what a screen shows.
+    fn enter(&mut self) {
+        match self.screen {
+            Screen::Home | Screen::Tokens => self.refresh(),
+            Screen::Review if self.ask.is_some() && self.draft.is_none() => self.read_ask(),
+            Screen::Watch => {
+                let token = self.ask.as_ref().and_then(|a| a.params.first()).and_then(|p| p.get("options"));
+                match token.and_then(|o| hex::address(field(o, "address"))) {
+                    Some(a) => self.look_up_token(a),
+                    None => self.refuse(-32602, "the token's address is not valid"),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn go(&mut self, to: Screen) {
+        self.screen = to;
+        self.enter();
+    }
+
+    fn me(&self) -> Option<Address> {
+        match (&self.ask, &self.draft) {
+            // A website's transaction comes from the account that it knows.
+            (Some(a), _) if a.method == "eth_sendTransaction" => self.store.site(&a.origin).map(|s| s.account),
+            _ => self.store.account().map(|a| a.address),
+        }
+    }
+
+    pub fn sender(&self) -> Option<&Account> {
+        let me = self.me()?;
+        self.store.accounts.iter().find(|a| a.address == me)
+    }
+
+    fn refuse(&mut self, code: i64, why: &str) {
+        if let Some(a) = self.ask.take() {
+            self.answer(&a.id, Err((code, String::from(why))));
+            self.effect("close", Json::Bool(true));
+        }
+    }
+
+    fn on_do(&mut self, event: &Json) {
+        let (name, value) = (field(event, "name"), field(event, "value"));
+        let given = event.get("fields").unwrap_or(&Json::Null);
+        let f = |n: &str| String::from(field(given, n).trim());
+        // Without the password, only these do anything.
+        let always = ["create", "wrote", "check", "restore", "import", "unlock", "go", "refuse", "tab"];
+        if self.secret.is_none() && !always.contains(&name) {
+            return;
+        }
+        match name {
+            "go" => {
+                let to = match value {
+                    "welcome" => Screen::Welcome,
+                    "create" => Screen::Create,
+                    "restore" => Screen::Restore,
+                    "import" => Screen::Import,
+                    "home" => Screen::Home,
+                    "tokens" => Screen::Tokens,
+                    "send" => Screen::Send,
+                    "receive" => Screen::Receive,
+                    "accounts" => Screen::Accounts,
+                    "token" => Screen::AddToken,
+                    "settings" => Screen::Settings,
+                    "networks" => Screen::Networks,
+                    "sites" => Screen::Sites,
+                    "show" => Screen::ShowSecret,
+                    _ => return,
+                };
+                let open = matches!(to, Screen::Welcome | Screen::Create | Screen::Restore | Screen::Import);
+                // A wallet that exists can't be replaced by starting over.
+                if (open && to != Screen::Import && !self.store.vault.is_null())
+                    || (self.secret.is_none() && !(open && self.store.vault.is_null()))
+                {
+                    return;
+                }
+                if to == Screen::Send || to == Screen::Home {
+                    self.draft = None;
+                    self.fields = Vec::new();
+                }
+                self.fresh = None;
+                self.go(to);
+            }
+            "tab" => self.effect("tab", Json::Bool(true)),
+            "create" => self.on_create(event, &f),
+            "wrote" if self.fresh.is_some() => self.screen = Screen::Check,
+            "words" if self.fresh.is_some() => self.screen = Screen::Words,
+            "check" => {
+                let entropy = match self.fresh {
+                    Some(e) => e,
+                    None => return,
+                };
+                let words = phrase::encode(&entropy);
+                let right = |i: usize| f(&format!("word{}", i)).to_ascii_lowercase() == words[i];
+                if self.asked_words().iter().all(|i| right(*i)) {
+                    self.make("Making your key");
+                } else {
+                    self.say(false, "Those are not the right words. Look at what you wrote down.");
+                }
+            }
+            "restore" => {
+                if !self.store.vault.is_null() || !self.set_password(&f("password"), &f("again")) {
+                    return;
+                }
+                match phrase::decode(&f("words")) {
+                    Ok(e) => {
+                        self.fresh = Some(e);
+                        self.make("Finding your account");
+                    }
+                    Err(e) => self.say(false, &format!("This phrase can't be right: {}.", e)),
+                }
+            }
+            "import" => self.on_import(&f),
+            "unlock" => {
+                self.password = f("password");
+                let blob = self.store.vault.clone();
+                let password = self.password.clone();
+                self.effect("open", object(vec![("password", text(&password)), ("blob", blob), ("for", text("unlock"))]));
+                self.screen = Screen::Wait("Unlocking");
+            }
+            "lock" => self.lock(),
+            "refuse" => self.refuse(4001, "the owner of the wallet refused"),
+            "connect" => {
+                let account = hex::address(value).filter(|a| self.store.accounts.iter().any(|x| x.address == *a));
+                if let (Some(account), Some(ask)) = (account, self.ask.take()) {
+                    self.store.sites.retain(|s| s.origin != ask.origin);
+                    self.store.sites.push(Site { origin: ask.origin.clone(), account });
+                    self.save();
+                    let result = match ask.method.as_str() {
+                        "wallet_requestPermissions" => provider::permissions(&ask.origin, &account),
+                        _ => Json::Array(vec![data(&account)]),
+                    };
+                    self.answer(&ask.id, Ok(result));
+                    self.effect("close", Json::Bool(true));
+                }
+            }
+            "watch" => {
+                if let Some((token, ask)) = self.found_token().zip(self.ask.take()) {
+                    self.add_token(token);
+                    self.answer(&ask.id, Ok(Json::Bool(true)));
+                    self.effect("close", Json::Bool(true));
+                }
+            }
+            "disconnect" => {
+                self.store.sites.retain(|s| s.origin != value);
+                self.save();
+            }
+            "select" => {
+                if let Some(i) = value.parse::<usize>().ok().filter(|i| *i < self.store.accounts.len()) {
+                    self.store.selected = i;
+                    self.seen = Seen::default();
+                    self.save();
+                    self.go(Screen::Home);
+                }
+            }
+            "rename" => {
+                let (i, name) = (self.store.selected, f("name"));
+                if let Some(a) = self.store.accounts.get_mut(i).filter(|_| !name.is_empty() && name.len() <= 60) {
+                    a.name = name;
+                    self.save();
+                }
+            }
+            "account" if self.store.has_phrase => {
+                self.effect("later", text("account"));
+                self.screen = Screen::Wait("Making the next account");
+            }
+            "send" => self.on_send(&f),
+            "sign" => {
+                let ready = self.draft.as_ref().is_some_and(|d| d.quote.is_some() && d.problem.is_none());
+                if ready && self.screen == Screen::Review {
+                    self.effect("locked", text("sign"));
+                    self.screen = Screen::Wait("Signing");
+                }
+            }
+            "copy" => {
+                self.effect("copy", text(value));
+                self.say(true, "Copied.");
+            }
+            "token" => match hex::address(&f("address")) {
+                Some(a) => self.look_up_token(a),
+                None => self.say(false, "An address has 0x and 40 hexadecimal digits."),
+            },
+            "hide" => {
+                if let Some(a) = hex::address(value) {
+                    let chain = self.store.net().chain;
+                    self.store.tokens.retain(|t| t.chain != chain || t.address != a);
+                    self.save();
+                }
+            }
+            "network" => {
+                if let Some(i) = value.parse::<usize>().ok().filter(|i| *i < self.store.networks.len()) {
+                    self.store.network = i;
+                    self.seen = Seen::default();
+                    self.save();
+                }
+            }
+            "node" => {
+                let url = String::from(f("url").trim_end_matches('/'));
+                if !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(char::is_whitespace) {
+                    self.say(false, "A node's address starts with http:// or https://.");
+                    return;
+                }
+                let name = if f("name").is_empty() { String::from("My network") } else { f("name") };
+                let network = Network { name, chain: 0, url: url.clone() };
+                self.ask_node(Purpose::Network(network), &url, vec![call("eth_chainId", Vec::new())]);
+                self.say(true, "Asking the node…");
+            }
+            "minutes" => {
+                if let Some(m) = f("minutes").parse::<u64>().ok().filter(|m| (1..=1440).contains(m)) {
+                    self.store.minutes = m;
+                    self.save();
+                    self.stay_open();
+                    self.say(true, "Saved.");
+                }
+            }
+            "reveal" => {
+                self.password = f("password");
+                let (blob, password) = (self.store.vault.clone(), self.password.clone());
+                let what = if f("what") == "key" { "key" } else { "phrase" };
+                self.effect("open", object(vec![("password", text(&password)), ("blob", blob), ("for", text(what))]));
+                self.screen = Screen::Wait("Checking the password");
+            }
+            _ => {}
+        }
+    }
+
+    // Making a wallet
+
+    fn set_password(&mut self, password: &str, again: &str) -> bool {
+        if password.chars().count() < 8 {
+            self.say(false, "The password needs at least 8 characters.");
+        } else if password != again {
+            self.say(false, "The two passwords are not the same.");
+        } else {
+            self.password = String::from(password);
+            return true;
+        }
+        false
+    }
+
+    fn on_create(&mut self, event: &Json, f: &impl Fn(&str) -> String) {
+        if !self.store.vault.is_null() || !self.set_password(&f("password"), &f("again")) {
+            return;
+        }
+        match hex::hash(field(event, "random")) {
+            Some(e) if e != [0; 32] => {
+                self.fresh = Some(e);
+                self.screen = Screen::Words;
+            }
+            _ => self.say(false, "This device gave no random numbers."),
+        }
+    }
+
+    /// Which words of a new phrase the owner has to type again.
+    pub fn asked_words(&self) -> [usize; 3] {
+        let h = keccak256(&self.fresh.unwrap_or([0; 32]));
+        [h[0] as usize % 8, 8 + h[1] as usize % 8, 16 + h[2] as usize % 8]
+    }
+
+    fn make(&mut self, what: &'static str) {
+        self.effect("later", text("first"));
+        self.screen = Screen::Wait(what);
+    }
+
+    /// Derives a key, which takes a moment, and what the wallet keeps of it.
+    fn derive(seed: &[u8; 32], name: &str, index: Option<u32>) -> Account {
+        let key = PrivateKey::generate(seed, Profile::Standard, 1);
+        Account {
+            name: String::from(name),
+            address: address_of(&key.public()),
+            public: key.public(),
+            leaves: key.leaves(),
+            used: 0,
+            index,
+        }
+    }
+
+    fn seal(&mut self) {
+        let password = std::mem::take(&mut self.password);
+        if let Some(s) = &self.secret {
+            let plain = s.show().show();
+            self.effect("seal", object(vec![("password", text(&password)), ("text", text(&plain))]));
+        }
+    }
+
+    fn on_later(&mut self, event: &Json) {
+        match field(event, "name") {
+            "first" => {
+                let entropy = match self.fresh.take() {
+                    Some(e) if self.store.vault.is_null() => e,
+                    _ => return,
+                };
+                self.store.accounts = vec![App::derive(&phrase::seed(&entropy, 0), "Account 1", Some(0))];
+                self.store.selected = 0;
+                self.store.has_phrase = true;
+                self.secret = Some(Secret { entropy: Some(entropy), seeds: Vec::new() });
+                self.seal();
+            }
+            "account" => {
+                let entropy = match self.secret.as_ref().and_then(|s| s.entropy) {
+                    Some(e) => e,
+                    None => return,
+                };
+                let next = self.store.accounts.iter().filter_map(|a| a.index).max().map_or(0, |i| i + 1);
+                let name = format!("Account {}", self.store.accounts.len() + 1);
+                self.store.accounts.push(App::derive(&phrase::seed(&entropy, next), &name, Some(next)));
+                self.store.selected = self.store.accounts.len() - 1;
+                self.seen = Seen::default();
+                self.save();
+                self.go(Screen::Home);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes a key file of `yin key new`, as the first account or as another.
+    fn on_import(&mut self, f: &impl Fn(&str) -> String) {
+        let first = self.store.vault.is_null();
+        if (first && !self.set_password(&f("password"), &f("again"))) || (!first && self.secret.is_none()) {
+            return;
+        }
+        let file = match json::parse(&f("file")) {
+            Some(v) if field(&v, "kind") == "yin leansphincs key" => v,
+            _ => return self.say(false, "This is not a Yin key file. It is a text that starts with a curly bracket."),
+        };
+        if field(&file, "profile") != "standard" {
+            return self.say(false, "This is a validator's key. It belongs in a node, not in a wallet.");
+        }
+        let seed = match hex::hash(field(&file, "seed")) {
+            Some(s) => s,
+            None => return self.say(false, "The key file has no seed."),
+        };
+        let mut account = App::derive(&seed, "From a key file", None);
+        if file.get("public").and_then(|p| p.bytes()).as_deref() != Some(&account.public[..]) {
+            return self.say(false, "The key file is damaged: its seed and its public key don't match.");
+        }
+        account.used = file.get("used").and_then(|u| u.u64()).unwrap_or(0);
+        // An account that moved to this key keeps its address.
+        if let Some(a) = hex::address(field(&file, "account")) {
+            account.address = a;
+        }
+        if self.store.accounts.iter().any(|a| a.address == account.address) {
+            return self.say(false, "The wallet has this account already.");
+        }
+        let mut secret = self.secret.clone().unwrap_or(Secret { entropy: None, seeds: Vec::new() });
+        secret.seeds.push((account.address, seed));
+        if first {
+            self.store.accounts.push(account);
+            self.store.selected = 0;
+            self.secret = Some(secret);
+            self.screen = Screen::Wait("Saving");
+            return self.seal();
+        }
+        // The password shows that the right one protects the new key too.
+        self.password = f("password");
+        self.fields = vec![(String::from("file"), f("file"))];
+        let (blob, password) = (self.store.vault.clone(), self.password.clone());
+        self.effect("open", object(vec![("password", text(&password)), ("blob", blob), ("for", text("import"))]));
+        self.store.accounts.push(account);
+        self.secret = Some(secret);
+        self.screen = Screen::Wait("Saving");
+    }
+
+    fn on_sealed(&mut self, event: &Json) {
+        self.store.vault = event.get("blob").cloned().unwrap_or(Json::Null);
+        self.save();
+        self.stay_open();
+        self.fields = Vec::new();
+        self.screen = self.first_screen();
+        self.enter();
+    }
+
+    fn on_opened(&mut self, event: &Json) {
+        let plain = event.get("text").and_then(|t| t.str()).and_then(json::parse);
+        let secret = plain.as_ref().and_then(Secret::read);
+        let what = String::from(field(event, "for"));
+        let secret = match secret {
+            Some(s) => s,
+            None => {
+                self.password = String::new();
+                if what == "import" {
+                    // The new key isn't in the vault, so it can't stay.
+                    let lost = self.store.accounts.pop().map(|a| a.address);
+                    if let Some(s) = self.secret.as_mut() {
+                        s.seeds.retain(|x| Some(x.0) != lost);
+                    }
+                }
+                self.screen = match what.as_str() {
+                    "unlock" => Screen::Unlock,
+                    "import" => Screen::Import,
+                    _ => Screen::ShowSecret,
+                };
+                return self.say(false, "That is not the password.");
+            }
+        };
+        match what.as_str() {
+            "unlock" => {
+                self.password = String::new();
+                self.secret = Some(secret);
+                self.stay_open();
+                self.screen = self.first_screen();
+                self.enter();
+            }
+            "import" => {
+                self.store.selected = self.store.accounts.len() - 1;
+                self.seen = Seen::default();
+                self.seal();
+            }
+            "phrase" => {
+                self.password = String::new();
+                self.screen = match secret.entropy {
+                    Some(e) => Screen::Secret(phrase::encode(&e).join(" ")),
+                    None => Screen::ShowSecret,
+                };
+            }
+            _ => {
+                self.password = String::new();
+                let file = self.store.account().and_then(|a| {
+                    Some(object(vec![
+                        ("kind", text("yin leansphincs key")),
+                        ("profile", text("standard")),
+                        ("public", data(&a.public)),
+                        ("account", data(&a.address)),
+                        ("seed", data(&secret.seed(a)?)),
+                        ("used", quantity(a.used)),
+                        ("votedSource", quantity(0)),
+                        ("votedTarget", quantity(0)),
+                        ("proposedHeight", quantity(0)),
+                        ("proposedRound", quantity(0)),
+                    ]))
+                });
+                self.screen = file.map_or(Screen::ShowSecret, |f| Screen::Secret(f.show()));
+            }
+        }
+    }
+
+    // The node
+
+    fn refresh(&mut self) {
+        let me = match self.store.account() {
+            Some(a) => a.address,
+            None => return,
+        };
+        self.last_refresh = self.now;
+        // An answer that never came must not pile up.
+        self.waiting.retain(|w| !matches!(w.1, Purpose::Refresh(..)));
+        let mut calls = vec![
+            call("eth_chainId", Vec::new()),
+            call("eth_blockNumber", Vec::new()),
+            call("eth_getBalance", vec![data(&me), text("latest")]),
+            call("yin_getTransactions", vec![data(&me)]),
+        ];
+        for t in self.store.tokens_here() {
+            calls.push(eth_call(&t.address, input(BALANCE_OF, &[U256::from_address(&me)])));
+        }
+        let chain = self.store.net().chain;
+        self.ask_net(Purpose::Refresh(me, chain), calls);
+    }
+
+    fn look_up_token(&mut self, token: Address) {
+        self.fields = vec![(String::from("address"), hex::encode0x(&token))];
+        self.ask_net(Purpose::Token(token), vec![
+            call("eth_chainId", Vec::new()),
+            eth_call(&token, SYMBOL.to_vec()),
+            eth_call(&token, DECIMALS.to_vec()),
+        ]);
+    }
+
+    /// The token that the node described, waiting for the owner's yes.
+    pub fn found_token(&self) -> Option<Token> {
+        let f = |n: &str| self.fields.iter().find(|x| x.0 == n).map(|x| x.1.as_str());
+        Some(Token {
+            chain: self.store.net().chain,
+            address: hex::address(f("address")?)?,
+            symbol: String::from(f("symbol")?),
+            decimals: f("decimals")?.parse().ok()?,
+        })
+    }
+
+    fn add_token(&mut self, token: Token) {
+        self.store.tokens.retain(|t| t.chain != token.chain || t.address != token.address);
+        self.store.tokens.push(token);
+        self.fields = Vec::new();
+        self.save();
+    }
+
+    fn on_http(&mut self, event: &Json) {
+        let id = event.get("id").and_then(|i| i.u64()).unwrap_or(0);
+        let purpose = match self.waiting.iter().position(|w| w.0 == id) {
+            Some(i) => self.waiting.remove(i).1,
+            None => return,
+        };
+        let body = event.get("body").and_then(|b| b.str()).and_then(json::parse);
+        // The answers of a batch can come in any order.
+        let answers: Option<Vec<Result<Json, String>>> = body.as_ref().and_then(|b| b.array()).map(|list| {
+            let mut out: Vec<Result<Json, String>> = list.iter().map(|_| Err(String::from("no answer"))).collect();
+            for a in list {
+                let i = a.get("id").and_then(|i| i.u64()).unwrap_or(u64::MAX) as usize;
+                if i < out.len() {
+                    out[i] = match (a.get("result"), a.get("error")) {
+                        (Some(v), None) => Ok(v.clone()),
+                        (_, e) => Err(String::from(e.map_or("no answer", |e| field(e, "message")))),
+                    };
+                }
+            }
+            out
+        });
+        let answers = match answers {
+            Some(a) if !a.is_empty() => a,
+            _ => return self.on_silence(purpose),
+        };
+        let number = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok()).and_then(|v| v.u256());
+        // A node of another network must not pass for the chosen one.
+        let elsewhere = number(0) != Some(U256::from_u64(self.store.net().chain));
+        match purpose {
+            Purpose::Forward(id) => {
+                let full = body.as_ref().and_then(|b| b.array()).and_then(|l| l.first());
+                let result = match full.and_then(|f| f.get("error")) {
+                    Some(e) => {
+                        let code = e.get("code").map(|c| c.show()).and_then(|c| c.parse().ok()).unwrap_or(-32603);
+                        Err((code, String::from(field(e, "message"))))
+                    }
+                    None => answers[0].clone().map_err(|e| (-32603, e)),
+                };
+                self.answer(&id, result);
+            }
+            Purpose::Network(mut n) => match number(0).and_then(|c| c.to_u64()) {
+                Some(chain) => {
+                    n.chain = chain;
+                    self.set_network(n);
+                }
+                None => self.say(false, "This address answers, but not as a node."),
+            },
+            // A submitted transaction names its chain itself.
+            _ if elsewhere && !matches!(purpose, Purpose::Submit(..)) => {
+                let name = self.store.net().name.clone();
+                let what = format!("The node at this address isn't on the network {}.", name);
+                match purpose {
+                    Purpose::Quote => self.fail_quote(what),
+                    _ => self.seen.problem = Some(what),
+                }
+            }
+            Purpose::Refresh(me, chain) => {
+                if self.store.account().map(|a| a.address) != Some(me) || self.store.net().chain != chain {
+                    return;
+                }
+                self.seen.problem = None;
+                self.seen.block = number(1).and_then(|b| b.to_u64());
+                self.seen.balance = number(2);
+                if let Some(Ok(h)) = answers.get(3) {
+                    self.read_items(h, &me);
+                }
+                let mut held = Vec::new();
+                for (i, t) in self.store.tokens_here().iter().enumerate() {
+                    let v = answers.get(4 + i).and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes());
+                    held.push((t.address, v.filter(|b| b.len() == 32).map_or(U256::ZERO, |b| U256::from_be(&b))));
+                }
+                self.seen.tokens = held;
+            }
+            Purpose::Token(a) => {
+                let bytes = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes());
+                let symbol = bytes(1).and_then(|b| abi_text(&b));
+                let decimals = bytes(2).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64());
+                match (symbol, decimals.filter(|d| *d <= 36)) {
+                    (Some(s), Some(d)) => {
+                        let s: String = s.chars().filter(|c| !c.is_control()).take(16).collect();
+                        self.fields = vec![
+                            (String::from("address"), hex::encode0x(&a)),
+                            (String::from("symbol"), s),
+                            (String::from("decimals"), format!("{}", d)),
+                        ];
+                        if self.screen == Screen::AddToken {
+                            if let Some(t) = self.found_token() {
+                                let what = format!("Added {}.", t.symbol);
+                                self.add_token(t);
+                                self.go(Screen::Tokens);
+                                self.say(true, &what);
+                            }
+                        }
+                    }
+                    _ if self.screen == Screen::Watch => self.refuse(-32602, "there is no token at this address"),
+                    _ => self.say(false, "There is no token at this address."),
+                }
+            }
+            Purpose::Quote => self.on_quote(&answers),
+            Purpose::Submit(what, hash) => match &answers[0] {
+                Ok(_) => self.on_accepted(&hash, what),
+                Err(e) => {
+                    let why = format!("The node refused the transaction: {}.", e);
+                    self.store.sent.retain(|s| s.hash != hash);
+                    self.save();
+                    self.on_rejected(why);
+                }
+            },
+        }
+    }
+
+    fn on_silence(&mut self, purpose: Purpose) {
+        let url = self.store.net().url.clone();
+        let what = format!("There is no answer from the node at {}.", url);
+        match purpose {
+            Purpose::Forward(id) => self.answer(&id, Err((-32603, String::from("the wallet can't reach its node")))),
+            Purpose::Refresh(..) => self.seen.problem = Some(what),
+            Purpose::Quote => self.fail_quote(what),
+            // It may have arrived all the same, so nobody should sign another.
+            Purpose::Submit(..) => self.on_rejected(String::from(
+                "The node did not answer, but it may have the transaction. Look at your activity before you try again.",
+            )),
+            Purpose::Network(n) => self.say(false, &format!("There is no answer from {}.", n.url)),
+            Purpose::Token(_) => self.say(false, &what),
+        }
+    }
+
+    fn set_network(&mut self, n: Network) {
+        let same = self.store.networks.iter().position(|x| x.chain == n.chain);
+        let i = match same {
+            // The address of a network's node can change, but not its name.
+            Some(i) => {
+                self.store.networks[i].url = n.url;
+                i
+            }
+            None => {
+                self.store.networks.push(n);
+                self.store.networks.len() - 1
+            }
+        };
+        self.store.network = i;
+        self.seen = Seen::default();
+        self.save();
+        let what = format!("Connected to {}, chain ID {}.", self.store.net().name, self.store.net().chain);
+        self.go(Screen::Home);
+        self.say(true, &what);
+    }
+
+    fn read_items(&mut self, history: &Json, me: &Address) {
+        let mut items = Vec::new();
+        let tokens = self.store.tokens_here();
+        for t in history.get("transactions").and_then(|t| t.array()).unwrap_or(&[]) {
+            let a = |n: &str| t.get(n).and_then(|v| v.str()).and_then(hex::address);
+            let (from, to) = (a("from"), a("to"));
+            let value = t.get("value").and_then(|v| v.u256()).unwrap_or(U256::ZERO);
+            let ok = t.get("status").and_then(|s| s.u64()) == Some(1);
+            let out = from == Some(*me);
+            let sign = if out && to != Some(*me) { "−" } else if out { "" } else { "+" };
+            let mut item = Item {
+                hash: String::from(field(t, "hash")),
+                block: t.get("blockNumber").and_then(|b| b.u64()).unwrap_or(0),
+                time: t.get("timestamp").and_then(|b| b.u64()).unwrap_or(0),
+                what: String::from(match (out, a("contractAddress").is_some(), t.get("hasData") == Some(&Json::Bool(true))) {
+                    (true, true, _) => "Deployed a contract",
+                    (true, _, true) => "Called a contract",
+                    (true, _, _) => "Sent",
+                    (false, _, _) => "Received",
+                }),
+                other: if out { to.or(a("contractAddress")) } else { from },
+                amount: format!("{}{} YIN", if value.is_zero() { "" } else { sign }, html::about(value, 18, 5)),
+                ok,
+            };
+            // A known token's transfer says more than the call behind it.
+            for m in t.get("transfers").and_then(|t| t.array()).unwrap_or(&[]) {
+                let b = |n: &str| m.get(n).and_then(|v| v.str()).and_then(hex::address);
+                let known = tokens.iter().find(|x| Some(x.address) == b("token"));
+                if let (Some(k), Some(v)) = (known, m.get("amount").and_then(|v| v.u256())) {
+                    let out = b("from") == Some(*me);
+                    item.what = String::from(if out { "Sent" } else { "Received" });
+                    item.other = if out { b("to") } else { b("from") };
+                    let sign = if out { "−" } else { "+" };
+                    item.amount = format!("{}{} {}", sign, html::about(v, k.decimals as usize, 5), k.symbol);
+                    break;
+                }
+            }
+            items.push(item);
+        }
+        // What is in a block no longer waits.
+        let before = self.store.sent.len();
+        let now = self.now;
+        self.store.sent.retain(|s| !items.iter().any(|i| i.hash == s.hash) && now < s.time + 86400);
+        if self.store.sent.len() != before {
+            self.said = None;
+            self.save();
+        }
+        self.seen.items = items;
+    }
+
+    // Transactions
+
+    fn on_send(&mut self, f: &impl Fn(&str) -> String) {
+        self.fields = ["to", "amount", "token"].map(|n| (String::from(n), f(n))).to_vec();
+        let to = match hex::address(&f("to")) {
+            Some(a) => a,
+            None => return self.say(false, "An address has 0x and 40 hexadecimal digits."),
+        };
+        if Some(to) == self.me() {
+            return self.say(false, "This is your own address.");
+        }
+        let all = f("all") == "yes";
+        let token = self.store.tokens_here().into_iter().find(|t| hex::encode0x(&t.address) == f("token"));
+        let decimals = token.as_ref().map_or(18, |t| t.decimals as usize);
+        let mut amount = match parse_units(&f("amount"), decimals) {
+            Some(v) => v,
+            None if all => U256::ZERO,
+            None => {
+                let what = format!("The amount must be a number such as 1.5, with up to {} decimal places.", decimals);
+                return self.say(false, &what);
+            }
+        };
+        let draft = match token {
+            Some(t) => {
+                if all {
+                    amount = self.seen.tokens.iter().find(|x| x.0 == t.address).map_or(U256::ZERO, |x| x.1);
+                }
+                Draft {
+                    to: Some(t.address),
+                    value: U256::ZERO,
+                    data: input(TRANSFER, &[U256::from_address(&to), amount]),
+                    token: Some((t, amount, to)),
+                    all: false,
+                    quote: None,
+                    problem: None,
+                }
+            }
+            None => {
+                Draft { to: Some(to), value: amount, data: Vec::new(), token: None, all, quote: None, problem: None }
+            }
+        };
+        self.draft = Some(draft);
+        self.ask_quote();
+        self.screen = Screen::Review;
+    }
+
+    /// Reads the transaction that a website asks for.
+    fn read_ask(&mut self) {
+        let given = match self.ask.as_ref().and_then(|a| a.params.first()) {
+            Some(g) => g.clone(),
+            None => return self.refuse(-32602, "there is no transaction"),
+        };
+        let has = |n: &str| given.get(n).filter(|v| !v.is_null());
+        let to = match has("to") {
+            None => None,
+            Some(t) => match t.str().and_then(hex::address) {
+                Some(a) => Some(a),
+                None => return self.refuse(-32602, "the recipient is not an address"),
+            },
+        };
+        if has("chainId").is_some_and(|c| c.u64() != Some(self.store.net().chain)) {
+            return self.refuse(4901, "the transaction is for another chain");
+        }
+        let value = has("value").map_or(Some(U256::ZERO), |v| v.u256());
+        let data = has("input").or(has("data")).map_or(Some(Vec::new()), |d| d.bytes());
+        let (value, data) = match (value, data) {
+            (Some(v), Some(d)) if to.is_some() || !d.is_empty() => (v, d),
+            _ => return self.refuse(-32602, "the transaction is not valid"),
+        };
+        if self.sender().is_none() {
+            return self.refuse(4100, "this site is not connected to an account");
+        }
+        self.draft = Some(Draft { to, value, data, token: None, all: false, quote: None, problem: None });
+        self.ask_quote();
+    }
+
+    fn ask_quote(&mut self) {
+        let (me, d) = match (self.me(), &self.draft) {
+            (Some(me), Some(d)) => (me, d),
+            _ => return,
+        };
+        let mut request = vec![("from", data(&me)), ("data", data(&d.data))];
+        // Sending all: how much is only known with the fee. A transfer of any
+        // amount takes the same gas.
+        request.push(("value", Json::String(if d.all { U256::ONE } else { d.value }.to_hex())));
+        let mut calls = vec![call("eth_chainId", Vec::new())];
+        let to = d.to.unwrap_or([0; 20]);
+        if let Some(t) = &d.to {
+            request.push(("to", data(t)));
+        }
+        calls.push(call("eth_estimateGas", vec![object(request)]));
+        calls.push(call("eth_maxPriorityFeePerGas", Vec::new()));
+        calls.push(call("eth_gasPrice", Vec::new()));
+        calls.push(call("eth_getTransactionCount", vec![data(&me), text("pending")]));
+        calls.push(call("eth_getBalance", vec![data(&me), text("latest")]));
+        // Who gets it: for a token, that isn't whom the transaction calls.
+        let who = d.token.as_ref().map_or(to, |t| t.2);
+        calls.push(call("eth_getTransactionCount", vec![data(&who), text("latest")]));
+        calls.push(call("eth_getCode", vec![data(&who), text("latest")]));
+        if self.ask.is_some() && !d.data.is_empty() {
+            calls.push(eth_call(&to, SYMBOL.to_vec()));
+            calls.push(eth_call(&to, DECIMALS.to_vec()));
+        }
+        self.waiting.retain(|w| !matches!(w.1, Purpose::Quote));
+        self.ask_net(Purpose::Quote, calls);
+    }
+
+    fn fail_quote(&mut self, why: String) {
+        if let Some(d) = self.draft.as_mut() {
+            d.problem = Some(why);
+        }
+    }
+
+    fn on_quote(&mut self, answers: &[Result<Json, String>]) {
+        let number = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok()).and_then(|v| v.u256());
+        let bytes = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes());
+        if let Some(Err(e)) = answers.get(1) {
+            let wanted = self.draft.as_ref().map(|d| d.value);
+            if number(5).zip(wanted).is_some_and(|(have, want)| have < want) {
+                return self.fail_quote(String::from(TOO_LITTLE));
+            }
+            return self.fail_quote(format!("This transaction would fail: {}.", e));
+        }
+        let me = self.sender().map(|a| (a.address, a.public));
+        let chain = self.store.net().chain;
+        let (d, (me, public)) = match (self.draft.as_mut(), me) {
+            (Some(d), Some(me)) => (d, me),
+            _ => return,
+        };
+        let known = (number(1), number(2), number(3), number(4), number(5));
+        let (gas, tip, price, nonce, balance) = match known {
+            (Some(g), Some(t), Some(p), Some(n), Some(b)) => (g.sat_u64(), t, p.wmul(U256::from_u64(2)), n.sat_u64(), b),
+            _ => return self.fail_quote(String::from("The node's answer is not complete.")),
+        };
+        let gas = gas.saturating_add(wallet::EXTRA_GAS);
+        let mut value = d.value;
+        let build = |value: U256| {
+            wallet::build(chain, me, nonce, tip, price, wallet::call(&public, d.to, value, d.data.clone(), gas))
+        };
+        if d.all {
+            // A longer amount makes a longer transaction, which costs more. None
+            // is longer than the whole balance.
+            let most = build(balance).fee;
+            value = balance.checked_sub(most).unwrap_or(U256::ZERO);
+        }
+        let tx = build(value);
+        let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| s.chars().filter(|c| !c.is_control()).take(16).collect());
+        let decimals = bytes(9).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64()).filter(|d| *d <= 36);
+        let code = bytes(7).is_some_and(|c| !c.is_empty());
+        d.value = value;
+        let enough = value.checked_add(tx.fee).is_some_and(|sum| sum <= balance) && !(d.all && value.is_zero());
+        d.problem = if enough { None } else { Some(String::from(TOO_LITTLE)) };
+        d.quote = Some(Quote {
+            from: me,
+            chain,
+            gas,
+            tip,
+            price,
+            nonce,
+            total_gas: tx.gas,
+            most: tx.fee,
+            balance,
+            fresh: number(6) == Some(U256::ZERO) && !code,
+            contract: code,
+            token: symbol.zip(decimals.map(|d| d as u8)),
+        });
+    }
+
+    /// Signs the draft. The page calls this while no other page can, and gives
+    /// what is saved now, so that no signature goes uncounted.
+    fn on_sign(&mut self, event: &Json) {
+        if let Some(s) = event.get("store").filter(|s| !s.is_null()) {
+            self.store = Store::read(s);
+        }
+        match self.sign() {
+            Ok((raw, what, hash)) => {
+                self.save();
+                self.ask_net(Purpose::Submit(what, hash), vec![call("eth_sendRawTransaction", vec![data(&raw)])]);
+                self.screen = Screen::Wait("Sending");
+            }
+            Err(why) => {
+                self.screen = Screen::Review;
+                self.fail_quote(why);
+            }
+        }
+    }
+
+    fn sign(&mut self) -> Result<(Vec<u8>, String, String), String> {
+        let me = self.me().ok_or("There is no account.")?;
+        let chain = self.store.net().chain;
+        let secret = self.secret.as_ref().ok_or("The wallet is locked.")?;
+        let account = self.store.accounts.iter_mut().find(|a| a.address == me).ok_or("There is no account.")?;
+        let d = self.draft.as_ref().ok_or("There is nothing to sign.")?;
+        let q = d.quote.as_ref().ok_or("The fee is not known.")?;
+        if (q.from, q.chain) != (me, chain) {
+            // Another window of the wallet changed it since the owner saw this.
+            return Err(String::from("The account or the network has changed. Go back and start again."));
+        }
+        let seed = secret.seed(account).ok_or("The key of this account is missing.")?;
+        let key = PrivateKey::restore(&seed, Profile::Standard, &account.leaves)
+            .filter(|k| k.public() == account.public)
+            .unwrap_or_else(|| PrivateKey::generate(&seed, Profile::Standard, 1));
+        if key.public() != account.public {
+            return Err(String::from("The key of this account is damaged. Restore the wallet from its phrase."));
+        }
+        // On another device the same phrase signs too. The nonce tells of that.
+        let used = account.used.max(q.nonce);
+        if used >= LIMIT {
+            return Err(String::from("This key has made all the signatures that are safe. Move to another account."));
+        }
+        let frames = wallet::call(&account.public, d.to, d.value, d.data.clone(), q.gas);
+        let mut tx = wallet::build(chain, me, q.nonce, q.tip, q.price, frames);
+        let signature = key.sign(&tx.frame_sig_hash()).ok_or("Signing failed.")?;
+        account.used = used + 1;
+        let tx = wallet::attach(&mut tx, &[signature])?;
+        let what = match (&d.token, d.to) {
+            (Some((t, v, _)), _) => format!("−{} {}", html::about(*v, t.decimals as usize, 5), t.symbol),
+            (None, None) => String::from("New contract"),
+            (None, Some(_)) => format!("−{} YIN", html::about(d.value, 18, 5)),
+        };
+        let hash = hex::encode0x(&tx.hash);
+        self.store.sent.push(Sent { chain, from: me, hash: hash.clone(), what: what.clone(), time: self.now });
+        Ok((tx.raw, what, hash))
+    }
+
+    fn on_accepted(&mut self, hash: &str, what: String) {
+        self.draft = None;
+        self.fields = Vec::new();
+        match self.ask.take() {
+            Some(a) => {
+                self.answer(&a.id, Ok(text(hash)));
+                self.effect("close", Json::Bool(true));
+            }
+            None => {
+                self.go(Screen::Home);
+                self.say(true, &format!("On its way: {}", what));
+            }
+        }
+    }
+
+    fn on_rejected(&mut self, why: String) {
+        self.screen = Screen::Review;
+        self.fail_quote(why);
+    }
+}

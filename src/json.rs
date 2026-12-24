@@ -174,6 +174,26 @@ pub fn parse(text: &str) -> Option<Json> {
     if p.at == p.text.len() { Some(v) } else { None }
 }
 
+/// The text that a contract's function returned: as a string, or as 32 bytes,
+/// as some old tokens do.
+pub fn abi_text(output: &[u8]) -> Option<String> {
+    if output.len() == 32 {
+        let end = output.iter().position(|b| *b == 0).unwrap_or(32);
+        return String::from_utf8(output[..end].to_vec()).ok();
+    }
+    let number = |at: usize| {
+        let word = output.get(at..at.checked_add(32)?)?;
+        if word[..28].iter().any(|b| *b != 0) {
+            return None;
+        }
+        Some(u32::from_be_bytes([word[28], word[29], word[30], word[31]]) as usize)
+    };
+    let at = number(0)?;
+    let start = at.checked_add(32)?;
+    let bytes = output.get(start..start.checked_add(number(at)?)?)?;
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 pub fn text(s: &str) -> Json {
     Json::String(String::from(s))
 }

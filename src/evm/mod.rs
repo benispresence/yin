@@ -7,6 +7,7 @@ pub mod interpreter;
 pub mod precompiles;
 pub mod transaction;
 
+pub use crate::account::{address_of, EXPIRY_VERIFIER, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
 use crate::state::{Address, State};
 use crate::trie::H256;
 use crate::tx::{Frame, Tx};
@@ -14,37 +15,19 @@ use crate::u256::U256;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// EIP-7825's cap on the gas of a transaction.
-pub const MAX_TX_GAS: u64 = 1 << 24;
 pub const MAX_DEPTH: usize = 1024;
 pub const MAX_CODE: usize = 0x6000;
 /// The stack of threads that run transactions. 1024 nested calls fit in 24 MB.
 pub const THREAD_STACK: usize = 64 << 20;
 
 pub const ENTRY_POINT: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xaa];
-pub const LEANSPHINCS_VERIFIER: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0xa3];
 /// Stands for EIP-8141's default code. An account whose code is 0xef0101
 /// followed by this address is controlled by the key in its storage.
 pub const DEFAULT_ACCOUNT: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0x41];
 
-/// The contract that checks a frame transaction's deadline.
-pub const EXPIRY_VERIFIER: Address = [
-    0x81, 0x41, 0x3f, 0x0c, 0xf1, 0x2e, 0x9b, 0x6a, 0x49, 0xb1, 0xd0, 0x43, 0x9e, 0x08, 0x1c, 0x57, 0x7d, 0x57, 0xff,
-    0xff,
-];
-
 /// EIP-8141 also has a verifier for ECDSA. Yin doesn't: a proof for it fails.
 pub fn is_protocol_verifier(a: &Address) -> bool {
     *a == LEANSPHINCS_VERIFIER
-}
-
-/// The address of the account that belongs to a leanSPHINCS key: the last 20
-/// bytes of keccak256(verifier || key). No contract gets such an address, as
-/// the hashes for those cover inputs of other lengths, nor does an ECDSA key.
-pub fn address_of(public: &[u8]) -> Address {
-    let mut out = [0u8; 20];
-    out.copy_from_slice(&crate::crypto::keccak::keccak256_parts(&[&LEANSPHINCS_VERIFIER, public])[12..]);
-    out
 }
 
 /// The block that a transaction runs in.

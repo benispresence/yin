@@ -1,0 +1,104 @@
+/* Shared by the node's pages and the wallet: black and white stones on kaya,
+   the wood of Go boards. Red marks only the latest move and what is wrong. */
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #14140f);
+  --panel: light-dark(#f4f2ec, #1f1f18);
+  --ink: light-dark(#15150f, #f3f1e8);
+  --dim: light-dark(#5d5b50, #aeab9c);
+  --rule: light-dark(#dcd8cb, #38372d);
+  --kaya: light-dark(#dfae55, #9a7230);
+  --grid: light-dark(#6d4f1a, #41300f);
+  --on-kaya: #15150f;
+  --black: #15150f;
+  --black-edge: light-dark(#15150f, #55534a);
+  --white: #fbfaf6;
+  --white-edge: #7d7868;
+  --red: light-dark(#b8321a, #ff8a6e);
+  --green: light-dark(#23693c, #86cf9c);
+  --act: light-dark(#15150f, #f3f1e8);
+  --on-act: light-dark(#ffffff, #15150f);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.5 "Avenir Next", Avenir, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+h1 { font-size: 34px; line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 12px; font-weight: 700; }
+h2 { font-size: 19px; line-height: 1.25; margin: 32px 0 10px; font-weight: 700; }
+p { margin: 0 0 14px; max-width: 68ch; }
+a { color: inherit; text-decoration-color: var(--kaya); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:hover { text-decoration-color: currentColor; }
+code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+small { font-size: 13px; color: var(--dim); display: block; }
+.dim { color: var(--dim); }
+.good { color: var(--green); }
+.bad, small.bad { color: var(--red); }
+
+label { display: block; font-weight: 600; margin: 14px 0 5px; }
+input, select, textarea {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--dim);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+textarea { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 14px; resize: vertical; }
+::placeholder { color: var(--dim); opacity: 0.8; }
+input[type="checkbox"] { width: 20px; min-height: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--act); }
+.check { display: flex; gap: 10px; align-items: center; font-weight: 400; }
+button, .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  margin-top: 18px;
+  padding: 10px 20px;
+  border: 1.5px solid var(--act);
+  border-radius: 23px;
+  background: var(--act);
+  color: var(--on-act);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+button.plain, .button.plain { background: transparent; color: var(--ink); }
+button.danger { background: transparent; color: var(--red); border-color: var(--red); }
+button:hover, .button:hover { box-shadow: 0 0 0 3px var(--kaya); }
+button:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+:focus-visible { outline: 3px solid var(--kaya); outline-offset: 2px; }
+details { margin: 14px 0; }
+summary { cursor: pointer; font-weight: 600; min-height: 28px; }
+details code { display: block; max-height: 260px; overflow: auto; padding: 10px; background: var(--panel); border-radius: 8px; }
+
+.warn { border: 1.5px solid var(--kaya); border-radius: 8px; padding: 10px 14px; }
+.warn.bad { border-color: var(--red); }
+
+.facts { margin: 18px 0; border-top: 1px solid var(--rule); }
+.facts > div { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 4px 20px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.facts dt { color: var(--dim); }
+.facts dd { margin: 0; }
+.line { display: block; }
+
+.kaya { fill: var(--kaya); }
+.grid { stroke: var(--grid); stroke-width: 0.8; fill: none; }
+circle.black { fill: var(--black); stroke: var(--black-edge); }
+circle.white { fill: var(--white); stroke: var(--white-edge); }
+.seat { width: 22px; height: 22px; flex: none; vertical-align: -5px; }
+.seat.big { width: 60px; height: 60px; }
+.mark { width: 28px; height: 28px; flex: none; }
+.who { display: inline-flex; gap: 7px; align-items: center; }
+@media (max-width: 560px) {
+  h1 { font-size: 28px; }
+  .facts > div { grid-template-columns: minmax(0, 1fr); }
+}

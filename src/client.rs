@@ -5,7 +5,7 @@ use crate::keys::Signer;
 use crate::state::Address;
 use crate::tx::Frame;
 use crate::u256::U256;
-use crate::wallet;
+use crate::{keys, wallet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
@@ -54,20 +54,20 @@ impl Client {
 }
 
 /// Fills in the chain ID, the nonce and the fees, signs and sends.
-fn send(client: &Client, sender: Address, frames: Vec<Frame>, keys: Vec<&mut Signer>) -> Result<Json, String> {
+fn send(client: &Client, sender: Address, frames: Vec<Frame>, keys: &mut [&mut Signer]) -> Result<Json, String> {
     let chain_id = client.number("eth_chainId", vec![])?.sat_u64();
     let nonce = client.number("eth_getTransactionCount", vec![data(&sender), text("pending")])?.sat_u64();
     let tip = client.number("eth_maxPriorityFeePerGas", vec![])?;
     // Room for the base fee to double. What is left over comes back.
     let price = client.number("eth_gasPrice", vec![])?.wmul(U256::from_u64(2));
-    let tx = wallet::sign(&mut wallet::build(chain_id, sender, nonce, tip, price, frames), keys)?;
+    let tx = keys::sign_tx(&mut wallet::build(chain_id, sender, nonce, tip, price, frames), keys)?;
     client.call("eth_sendRawTransaction", vec![data(&tx.raw)])
 }
 
 /// Hands an account to a new key. The old key then stops working, for good.
 pub fn rotate(client: &Client, old: &mut Signer, new: &mut Signer) -> Result<Json, String> {
-    let frames = wallet::rotation(old, new);
-    send(client, old.account(), frames, vec![old, new])
+    let frames = wallet::rotation(&old.public(), &new.public());
+    send(client, old.account(), frames, &mut [old, new])
 }
 
 /// Makes a call or, without a recipient, deploys a contract.
@@ -94,8 +94,8 @@ pub fn send_from(
             client.number("eth_estimateGas", vec![object(call)])?.sat_u64() + wallet::EXTRA_GAS
         }
     };
-    let frames = wallet::call(signer, to, value, input, gas);
-    send(client, sender, frames, vec![signer])
+    let frames = wallet::call(&signer.public(), to, value, input, gas);
+    send(client, sender, frames, &mut [signer])
 }
 
 /// Waits for a receipt, for up to `seconds`.

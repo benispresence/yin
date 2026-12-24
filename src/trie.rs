@@ -6,7 +6,7 @@ use crate::crypto::keccak::keccak256;
 use crate::rlp;
 use std::sync::{Arc, OnceLock};
 
-pub type H256 = [u8; 32];
+pub use crate::account::H256;
 
 /// The root of an empty trie, keccak256(rlp("")).
 pub const EMPTY_ROOT: H256 = [

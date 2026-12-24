@@ -379,7 +379,12 @@ pub fn verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
 /// Computes the kept leaves of the top tree.
 fn top_leaves(seed: &[u8; SEED_SIZE], public_seed: Node, profile: Profile, threads: usize) -> Vec<Node> {
     let count = 1u32 << profile.height();
-    let share = count.div_ceil(threads.max(1) as u32);
+    if threads <= 1 {
+        // The wallet runs where there are no threads.
+        let h = Hasher { seed: public_seed };
+        return (0..count).map(|leaf| h.wots_pk(seed, &Wots { layer: TOP as u8, tree: 0, leaf })).collect();
+    }
+    let share = count.div_ceil(threads as u32);
     let mut workers = Vec::new();
     let mut from = 0u32;
     while from < count {

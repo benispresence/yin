@@ -14,6 +14,7 @@ use super::{
     address_of, is_keyed, is_protocol_verifier, precompiles, Env, Evm, Exit, FrameContext, FrameReceipt, Message,
     DEFAULT_ACCOUNT, ENTRY_POINT, LEANSPHINCS_VERIFIER, MAX_CODE,
 };
+use crate::account::DEPLOY;
 use crate::crypto::leansphincs;
 use crate::rules;
 use crate::state::{Account, Address, State};
@@ -23,10 +24,6 @@ use crate::u256::U256;
 /// Where a keyed account keeps its key.
 pub const KEY_SLOT: U256 = U256([0x4179b8d8c495c500, 0x6541bc1d8bea938b, 0xfdf5bfd60516d2af, 0x4cf110af0614b7ab]);
 const SET_KEY: u8 = 1;
-/// Yin's own operation: the rest of the data is a contract's init code. The
-/// contract gets the address that a creating transaction of the same nonce
-/// gives on Ethereum, and its constructor sees the account as msg.sender.
-pub const DEPLOY: u8 = 0xf0;
 const LEANSPHINCS_GAS: u64 = 23500;
 /// How many of one account's transactions may wait. The pool takes only
 /// accounts that pay for themselves, so one can't invalidate another's.

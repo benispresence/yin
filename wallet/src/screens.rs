@@ -1,0 +1,554 @@
+//! What the wallet shows. Every button names what it does in `data-do`, and
+//! every form too; the page only passes that on.
+
+use crate::account::Address;
+use crate::app::{App, Draft, Quote, Screen, APPROVE, APPROVE_ALL, TRANSFER};
+use crate::hex;
+use crate::html::{about, ago, count, position, short, units, Html};
+use crate::phrase;
+use crate::store::{Account, LIMIT};
+use crate::u256::U256;
+
+pub fn draw(app: &App) -> Html {
+    let mut out = Html::new();
+    header(app, &mut out);
+    if let Some((good, what)) = &app.said {
+        out.fill("<p class=\"said {}\" role=\"status\">{}</p>", &[if *good { "good" } else { "bad" }, what]);
+    }
+    out.raw("<main>");
+    match &app.screen {
+        Screen::Welcome => welcome(app, &mut out),
+        Screen::Create => create(&mut out),
+        Screen::Words => words(app, &mut out),
+        Screen::Check => check(app, &mut out),
+        Screen::Restore => restore(&mut out),
+        Screen::Import => import(app, &mut out),
+        Screen::Unlock => unlock(app, &mut out),
+        Screen::Wait(what) => {
+            out.fill("<div class=\"wait\"><i class=\"stone\"></i><p>{}…</p></div>", &[what]);
+        }
+        Screen::Home => home(app, &mut out),
+        Screen::Tokens => tokens(app, &mut out),
+        Screen::Send => send(app, &mut out),
+        Screen::Review => review(app, &mut out),
+        Screen::Receive => receive(app, &mut out),
+        Screen::Accounts => accounts(app, &mut out),
+        Screen::AddToken => add_token(app, &mut out),
+        Screen::Settings => settings(app, &mut out),
+        Screen::Networks => networks(app, &mut out),
+        Screen::Sites => sites(app, &mut out),
+        Screen::ShowSecret => show_secret(app, &mut out),
+        Screen::Secret(s) => secret(s, &mut out),
+        Screen::Connect => connect(app, &mut out),
+        Screen::Watch => watch(app, &mut out),
+    }
+    out.raw("</main>");
+    out
+}
+
+const MARK: &str = "<svg class=\"mark\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"7\" \
+    fill=\"#dfae55\"/><circle cx=\"16\" cy=\"16\" r=\"11\" fill=\"#fbfaf6\"/><path d=\"M16 5a11 11 0 0 0 0 22z\" \
+    fill=\"#15150f\"/></svg>";
+
+fn header(app: &App, out: &mut Html) {
+    out.raw("<header>").raw(MARK);
+    let open = !matches!(
+        app.screen,
+        Screen::Welcome | Screen::Create | Screen::Words | Screen::Check | Screen::Restore | Screen::Unlock | Screen::Wait(_)
+    ) && !app.store.vault.is_null();
+    if !open {
+        out.raw("<b>Yin</b></header>");
+        return;
+    }
+    let net = app.store.net();
+    if app.ask.is_some() {
+        out.fill("<span class=\"net\">{}</span></header>", &[&net.name]);
+        return;
+    }
+    out.raw("<button class=\"net\" data-do=\"go\" data-value=\"networks\" title=\"Network\">");
+    out.fill("<i class=\"{}\"></i>{}</button><span class=\"grow\"></span>", &[
+        if app.seen.problem.is_some() { "off" } else { "on" },
+        &net.name,
+    ]);
+    out.raw("<button class=\"quiet\" data-do=\"go\" data-value=\"settings\">Settings</button>");
+    out.raw("<button class=\"quiet\" data-do=\"lock\">Lock</button></header>");
+}
+
+fn title(out: &mut Html, back: &'static str, name: &'static str) {
+    out.fill("<div class=\"head\"><button class=\"quiet back\" data-do=\"go\" data-value=\"{}\">Back</button>", &[back]);
+    out.fill("<h1>{}</h1></div>", &[name]);
+}
+
+fn passwords(out: &mut Html) {
+    out.raw("<label for=\"password\">New password</label><input id=\"password\" name=\"password\" type=\"password\" ");
+    out.raw("minlength=\"8\" autocomplete=\"new-password\" required><label for=\"again\">The same password again</label>");
+    out.raw("<input id=\"again\" name=\"again\" type=\"password\" autocomplete=\"new-password\" required>");
+    out.raw("<p class=\"dim\">It protects the wallet on this device only. Nobody can reset it.</p>");
+}
+
+// Making a wallet
+
+fn welcome(app: &App, out: &mut Html) {
+    out.raw("<div class=\"cover\"><svg viewBox=\"0 0 180 100\" aria-hidden=\"true\"><path class=\"grid\" ");
+    out.raw("d=\"M0 10H180M0 30H180M0 50H180M0 70H180M0 90H180M10 0V100M30 0V100M50 0V100M70 0V100M90 0V100M110 0V100");
+    out.raw("M130 0V100M150 0V100M170 0V100\"/>");
+    for (kind, x, y) in [
+        ("black", "50", "30"), ("white", "70", "30"), ("black", "70", "50"), ("white", "90", "50"), ("black", "90", "70"),
+        ("white", "110", "70"), ("white", "130", "50"), ("black", "110", "30"), ("black", "130", "30"), ("white", "50", "50"),
+    ] {
+        out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"{}\" r=\"9.2\"/>", &[kind, x, y]);
+    }
+    out.raw("</svg></div><h1>A wallet that quantum computers can't open</h1>");
+    out.raw("<p>It keeps your YIN and signs with leanSPHINCS, on this device.</p>");
+    if app.role == "popup" {
+        out.raw("<button data-do=\"tab\">Get started</button>");
+        return;
+    }
+    out.raw("<div class=\"stack\"><button data-do=\"go\" data-value=\"create\">Make a new wallet</button>");
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"restore\">I have a recovery phrase</button>");
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"import\">I have a key file</button></div>");
+}
+
+fn create(out: &mut Html) {
+    title(out, "welcome", "Choose a password");
+    out.raw("<form data-do=\"create\">");
+    passwords(out);
+    out.raw("<button>Continue</button></form>");
+}
+
+fn words(app: &App, out: &mut Html) {
+    out.raw("<h1>Write down these 24 words</h1><p>They are the wallet. Whoever has them has your coins, and without them ");
+    out.raw("nobody can bring the wallet back. Keep them on paper, in order, and don't photograph them.</p><ol class=\"words\">");
+    for w in phrase::encode(&app.fresh.unwrap_or([0; 32])) {
+        out.fill("<li>{}</li>", &[w]);
+    }
+    out.raw("</ol><p class=\"warn\">Use these words with Yin only. In MetaMask or a Ledger they would open other ");
+    out.raw("accounts.</p><button data-do=\"wrote\">I wrote them down</button>");
+}
+
+fn check(app: &App, out: &mut Html) {
+    out.raw("<h1>Check what you wrote</h1><p>Type three of the words.</p><form data-do=\"check\">");
+    for i in app.asked_words() {
+        let n = format!("{}", i + 1);
+        let id = format!("word{}", i);
+        out.fill("<label for=\"{}\">Word {}</label>", &[&id, &n]);
+        out.fill("<input id=\"{}\" name=\"{}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>", &[
+            &id, &id,
+        ]);
+    }
+    out.raw("<button>Finish</button></form><button class=\"quiet\" data-do=\"words\">Show the words again</button>");
+}
+
+fn restore(out: &mut Html) {
+    title(out, "welcome", "Restore a wallet");
+    out.raw("<form data-do=\"restore\"><label for=\"words\">Your 24 words, in order</label><textarea id=\"words\" ");
+    out.raw("name=\"words\" rows=\"4\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required></textarea>");
+    passwords(out);
+    out.raw("<button>Restore</button></form>");
+}
+
+fn import(app: &App, out: &mut Html) {
+    let first = app.store.vault.is_null();
+    title(out, if first { "welcome" } else { "accounts" }, "Use a key file");
+    let file = app.fields.iter().find(|f| f.0 == "file").map_or("", |f| f.1.as_str());
+    out.raw("<form data-do=\"import\"><label for=\"file\">The text of the file that <code>yin key new</code> made</label>");
+    out.raw("<textarea id=\"file\" name=\"file\" rows=\"5\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" ");
+    out.fill("required>{}</textarea>", &[file]);
+    if first {
+        passwords(out);
+    } else {
+        out.raw("<label for=\"password\">The wallet's password</label><input id=\"password\" name=\"password\" ");
+        out.raw("type=\"password\" autocomplete=\"current-password\" required>");
+    }
+    out.raw("<p class=\"dim\">The recovery phrase does not bring this account back, so keep the file. Don't sign with it ");
+    out.raw("elsewhere any more: each key may only make a limited number of signatures.</p><button>Add account</button></form>");
+}
+
+fn unlock(app: &App, out: &mut Html) {
+    out.raw("<h1>Unlock your wallet</h1>");
+    if let Some(a) = &app.ask {
+        out.fill("<p><b>{}</b> has a request for you.</p>", &[&a.origin]);
+    }
+    out.raw("<form data-do=\"unlock\"><label for=\"password\">Password</label><input id=\"password\" name=\"password\" ");
+    out.raw("type=\"password\" autocomplete=\"current-password\" autofocus required><button>Unlock</button></form>");
+}
+
+// Everyday screens
+
+fn who(out: &mut Html, app: &App, a: &Address) {
+    out.raw("<span class=\"who\">").add(&position(a, "seat"));
+    match app.store.accounts.iter().find(|x| x.address == *a) {
+        Some(x) => out.fill("<span>{}</span></span>", &[&x.name]),
+        None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
+    };
+}
+
+fn top(app: &App, out: &mut Html, a: &Account) {
+    out.raw("<button class=\"me\" data-do=\"go\" data-value=\"accounts\" title=\"Accounts\">").add(&position(&a.address, "seat big"));
+    out.fill("<span><b>{}</b><span class=\"mono\">{}</span></span></button>", &[&a.name, &short(&a.address)]);
+    match app.seen.balance {
+        Some(b) => out.fill("<p class=\"balance\">{} <small>YIN</small></p>", &[&about(b, 18, 5)]),
+        None => out.raw("<p class=\"balance\">– <small>YIN</small></p>"),
+    };
+    out.raw("<div class=\"pair\"><button data-do=\"go\" data-value=\"send\">Send</button>");
+    out.raw("<button data-do=\"go\" data-value=\"receive\">Receive</button></div>");
+    if let Some(p) = &app.seen.problem {
+        out.fill("<p class=\"warn\">{} <button class=\"quiet\" data-do=\"go\" data-value=\"networks\">Change the node</button></p>", &[p]);
+    }
+    let here = |s: Screen| if app.screen == s { "true" } else { "false" };
+    out.raw("<nav class=\"tabs\">");
+    out.fill("<button data-do=\"go\" data-value=\"home\" aria-pressed=\"{}\">Activity</button>", &[here(Screen::Home)]);
+    out.fill("<button data-do=\"go\" data-value=\"tokens\" aria-pressed=\"{}\">Tokens</button></nav>", &[here(Screen::Tokens)]);
+    if LIMIT.saturating_sub(a.used) < 1000 {
+        out.fill("<p class=\"warn bad\">This key can only sign {} more times. Move to another account soon.</p>", &[
+            &count(LIMIT.saturating_sub(a.used)),
+        ]);
+    }
+}
+
+fn home(app: &App, out: &mut Html) {
+    let a = match app.store.account() {
+        Some(a) => a,
+        None => return,
+    };
+    top(app, out, a);
+    let chain = app.store.net().chain;
+    out.raw("<ul class=\"items\">");
+    let mut any = false;
+    for s in app.store.sent.iter().rev().filter(|s| s.chain == chain && s.from == a.address) {
+        any = true;
+        out.fill("<li><i class=\"stone wait\"></i><span class=\"grow\"><b>Waiting</b><small>{}</small></span>", &[&ago(s.time, app.now)]);
+        out.fill("<span class=\"n\">{}</span></li>", &[&s.what]);
+    }
+    for i in &app.seen.items {
+        any = true;
+        let what = if i.ok { i.what.as_str() } else { "Failed" };
+        out.fill("<li title=\"{}\">", &[&i.hash]);
+        match &i.other {
+            Some(o) if i.ok => out.add(&position(o, "seat")),
+            _ => out.raw("<i class=\"stone failed\"></i>"),
+        };
+        out.fill("<span class=\"grow\"><b class=\"{}\">{}</b><small>", &[if i.ok { "" } else { "bad" }, what]);
+        if let Some(o) = &i.other {
+            out.fill("{} · ", &[&short(o)]);
+        }
+        out.fill("{}</small></span><span class=\"n\">{}</span></li>", &[&ago(i.time, app.now), &i.amount]);
+    }
+    out.raw("</ul>");
+    if !any {
+        out.raw(match (app.seen.block, &app.seen.problem) {
+            (Some(_), _) => "<p class=\"dim\">Nothing here yet. Receive some YIN to begin.</p>",
+            (None, None) => "<p class=\"dim\">Asking the node…</p>",
+            _ => "",
+        });
+    }
+}
+
+fn tokens(app: &App, out: &mut Html) {
+    let a = match app.store.account() {
+        Some(a) => a,
+        None => return,
+    };
+    top(app, out, a);
+    out.raw("<ul class=\"items\">");
+    for t in app.store.tokens_here() {
+        let v = app.seen.tokens.iter().find(|x| x.0 == t.address).map(|x| x.1);
+        out.raw("<li>").add(&position(&t.address, "seat"));
+        out.fill("<span class=\"grow\"><b>{}</b><small class=\"mono\">{}</small></span>", &[&t.symbol, &short(&t.address)]);
+        let v = v.map_or(String::from("–"), |v| about(v, t.decimals as usize, 5));
+        out.fill("<span class=\"n\">{}</span>", &[&v]);
+        out.fill("<button class=\"quiet\" data-do=\"hide\" data-value=\"{}\">Hide</button></li>", &[&hex::encode0x(&t.address)]);
+    }
+    out.raw("</ul><button class=\"plain\" data-do=\"go\" data-value=\"token\">Add a token</button>");
+}
+
+fn send(app: &App, out: &mut Html) {
+    title(out, "home", "Send");
+    let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
+    out.raw("<form data-do=\"send\"><label for=\"to\">To</label><textarea id=\"to\" name=\"to\" rows=\"2\" placeholder=\"0x…\" ");
+    out.fill("autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>{}</textarea>", &[held("to")]);
+    let tokens = app.store.tokens_here();
+    if !tokens.is_empty() {
+        out.raw("<label for=\"token\">What</label><select id=\"token\" name=\"token\"><option value=\"\">YIN</option>");
+        for t in &tokens {
+            let a = hex::encode0x(&t.address);
+            if a == held("token") {
+                out.fill("<option value=\"{}\" selected>{}</option>", &[&a, &t.symbol]);
+            } else {
+                out.fill("<option value=\"{}\">{}</option>", &[&a, &t.symbol]);
+            }
+        }
+        out.raw("</select>");
+    }
+    out.raw("<label for=\"amount\">Amount</label><input id=\"amount\" name=\"amount\" inputmode=\"decimal\" ");
+    out.fill("autocomplete=\"off\" placeholder=\"0\" value=\"{}\">", &[held("amount")]);
+    if let Some(b) = app.seen.balance {
+        out.fill("<p class=\"dim\">You have {} YIN.</p>", &[&units(b, 18)]);
+    }
+    out.raw("<label class=\"check\"><input type=\"checkbox\" name=\"all\" value=\"yes\"> Send everything</label>");
+    out.raw("<button>Review</button></form>");
+}
+
+fn fact(out: &mut Html, label: &'static str, value: &str) {
+    out.fill("<div><dt>{}</dt><dd>{}</dd></div>", &[label, value]);
+}
+
+fn word(data: &[u8], i: usize) -> Option<U256> {
+    data.get(4 + 32 * i..36 + 32 * i).map(U256::from_be)
+}
+
+/// Says in words what a website's transaction does, if the wallet can tell.
+fn explain(d: &Draft, q: &Quote, out: &mut Html, app: &App) {
+    let selector = d.data.get(..4);
+    let words = (word(&d.data, 0), word(&d.data, 1));
+    let amount = |v: U256| match &q.token {
+        Some((symbol, decimals)) => format!("{} {}", units(v, *decimals as usize), symbol),
+        None => format!("{} units of the token", units(v, 0)),
+    };
+    let given = |s: [u8; 4]| selector == Some(&s[..]);
+    match words {
+        (Some(to), Some(v)) if given(TRANSFER) => {
+            out.raw("<div><dt>Sends</dt><dd>").fill("{} to ", &[&amount(v)]);
+            who(out, app, &to.to_address());
+            out.raw("</dd></div>");
+        }
+        (Some(to), Some(v)) if given(APPROVE) && !v.is_zero() => {
+            out.raw("</dl><p class=\"warn bad\">This lets ");
+            who(out, app, &to.to_address());
+            // Nobody has that many: it means without a limit.
+            if v.bits() > 200 {
+                out.raw(" take <b>all of these tokens that you have or ever get</b>, whenever it likes.</p><dl class=\"facts\">");
+            } else {
+                out.fill(" take up to <b>{}</b> from you, whenever it likes.</p><dl class=\"facts\">", &[&amount(v)]);
+            }
+        }
+        (Some(to), Some(v)) if given(APPROVE_ALL) && !v.is_zero() => {
+            out.raw("</dl><p class=\"warn bad\">This lets ");
+            who(out, app, &to.to_address());
+            out.raw(" take <b>every token of this collection</b> from you, whenever it likes.</p><dl class=\"facts\">");
+        }
+        _ => {
+            fact(out, "Calls", &selector.map_or(String::from("the contract"), hex::encode0x));
+        }
+    }
+}
+
+fn review(app: &App, out: &mut Html) {
+    let asked = app.ask.is_some();
+    if let Some(a) = &app.ask {
+        out.fill("<p class=\"origin\">{}</p><h1>asks you to sign a transaction</h1>", &[&a.origin]);
+    } else {
+        title(out, "send", "Check and sign");
+    }
+    let d = match &app.draft {
+        Some(d) => d,
+        None => return,
+    };
+    let to = d.token.as_ref().map(|t| t.2).or(d.to);
+    let sum = match (&d.token, &d.quote) {
+        (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
+        (None, None) if d.all => String::from("Everything"),
+        _ => format!("{} YIN", units(d.value, 18)),
+    };
+    let size = if sum.chars().count() > 16 { "balance long" } else { "balance" };
+    out.fill("<p class=\"{}\">{}</p><dl class=\"facts\">", &[size, &sum]);
+    if let Some(a) = app.sender() {
+        out.raw("<div><dt>From</dt><dd>");
+        who(out, app, &a.address);
+        out.raw("</dd></div>");
+    }
+    match &to {
+        Some(t) => {
+            out.raw("<div><dt>To</dt><dd>");
+            who(out, app, t);
+            out.fill("<code>{}</code></dd></div>", &[&hex::encode0x(t)]);
+        }
+        None => fact(out, "Makes", "a new contract"),
+    }
+    fact(out, "Network", &format!("{}, chain ID {}", app.store.net().name, app.store.net().chain));
+    match &d.quote {
+        None if d.problem.is_none() => {
+            out.raw("</dl><p class=\"dim\">Asking the node for the fee…</p>");
+        }
+        None => {
+            out.raw("</dl>");
+        }
+        Some(q) => {
+            if asked && !d.data.is_empty() && d.to.is_some() {
+                explain(d, q, out, app);
+            }
+            fact(out, "Fee", &format!("{} YIN, never more than {}", about(q.most.shr(1), 18, 6), about(q.most, 18, 6)));
+            if asked && !d.data.is_empty() {
+                out.fill("</dl><details><summary>Data, {} bytes</summary>", &[&count(d.data.len() as u64)]);
+                out.fill("<code>{}</code></details>", &[&hex::encode0x(&d.data[..d.data.len().min(2048)])]);
+            } else {
+                out.raw("</dl>");
+            }
+            let own = to.is_some_and(|t| app.store.accounts.iter().any(|a| a.address == t));
+            if !q.contract && !d.data.is_empty() && d.token.is_none() && to.is_some() {
+                out.raw("<p class=\"warn\">There is no contract at this address, so nothing would happen there.</p>");
+            } else if q.fresh && !own && to.is_some() {
+                out.raw("<p class=\"warn\">This address has never sent anything, so nobody has shown that they hold its key. ");
+                out.raw("If it comes from MetaMask, Ledger or Trezor, the coins are lost for good.</p>");
+            }
+        }
+    }
+    if let Some(p) = &d.problem {
+        out.fill("<p class=\"warn bad\">{}</p>", &[p]);
+    }
+    out.raw("<div class=\"pair\">");
+    if asked {
+        out.raw("<button class=\"plain\" data-do=\"refuse\">Refuse</button>");
+    } else {
+        out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"home\">Cancel</button>");
+    }
+    let ready = d.quote.is_some() && d.problem.is_none();
+    out.raw(if ready { "<button data-do=\"sign\">Sign and send</button></div>" } else { "<button disabled>Sign and send</button></div>" });
+}
+
+fn receive(app: &App, out: &mut Html) {
+    title(out, "home", "Receive");
+    if let Some(a) = app.store.account() {
+        let address = hex::encode0x(&a.address);
+        out.raw("<div class=\"card\">").add(&position(&a.address, "seat huge"));
+        out.fill("<b>{}</b><code>{}</code></div>", &[&a.name, &address]);
+        out.fill("<button data-do=\"copy\" data-value=\"{}\">Copy address</button>", &[&address]);
+        out.raw("<p class=\"dim\">Only YIN and tokens on Yin can come here. The picture belongs to the address: if two pictures ");
+        out.raw("differ, so do the addresses.</p>");
+    }
+}
+
+fn accounts(app: &App, out: &mut Html) {
+    title(out, "home", "Accounts");
+    out.raw("<ul class=\"items\">");
+    for (i, a) in app.store.accounts.iter().enumerate() {
+        out.raw("<li><button class=\"me\" data-do=\"select\" ").fill("data-value=\"{}\" ", &[&format!("{}", i)]);
+        out.fill("aria-pressed=\"{}\">", &[if i == app.store.selected { "true" } else { "false" }]);
+        out.add(&position(&a.address, "seat big"));
+        out.fill("<span><b>{}</b><span class=\"mono\">{}</span>", &[&a.name, &short(&a.address)]);
+        out.raw(if a.index.is_none() { "<small>From a key file</small></span></button></li>" } else { "</span></button></li>" });
+    }
+    out.raw("</ul><div class=\"stack\">");
+    if app.store.has_phrase {
+        out.raw("<button class=\"plain\" data-do=\"account\">Make another account</button>");
+    }
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"import\">Use a key file</button></div>");
+    if let Some(a) = app.store.account() {
+        out.raw("<form data-do=\"rename\"><label for=\"name\">Name of this account</label>");
+        out.fill("<input id=\"name\" name=\"name\" maxlength=\"40\" value=\"{}\" autocomplete=\"off\">", &[&a.name]);
+        out.raw("<button class=\"plain\">Rename</button></form>");
+        out.fill("<p class=\"dim\">Its key can still sign {} times.</p>", &[&count(LIMIT.saturating_sub(a.used))]);
+    }
+}
+
+fn add_token(app: &App, out: &mut Html) {
+    title(out, "tokens", "Add a token");
+    let held = app.fields.iter().find(|f| f.0 == "address").map_or("", |f| f.1.as_str());
+    out.raw("<form data-do=\"token\"><label for=\"address\">The address of its contract</label><textarea id=\"address\" ");
+    out.raw("name=\"address\" rows=\"2\" placeholder=\"0x…\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" ");
+    out.fill("required>{}</textarea><button>Add</button></form>", &[held]);
+    out.raw("<p class=\"dim\">Anyone can give a token any name. Take the address from a source that you trust.</p>");
+}
+
+// Settings
+
+fn settings(app: &App, out: &mut Html) {
+    title(out, "home", "Settings");
+    out.raw("<ul class=\"items links\"><li><button data-do=\"go\" data-value=\"networks\"><b>Network and node</b>");
+    out.fill("<small>{}</small></button></li>", &[&app.store.net().url]);
+    if app.role != "phone" {
+        out.raw("<li><button data-do=\"go\" data-value=\"sites\"><b>Connected websites</b>");
+        out.fill("<small>{}</small></button></li>", &[&count(app.store.sites.len() as u64)]);
+    }
+    out.raw("<li><button data-do=\"go\" data-value=\"show\"><b>Recovery phrase and key file</b>");
+    out.raw("<small>To write down or to move</small></button></li></ul>");
+    out.raw("<form data-do=\"minutes\"><label for=\"minutes\">Lock after this many minutes without use</label>");
+    let m = format!("{}", app.store.minutes);
+    out.fill("<input id=\"minutes\" name=\"minutes\" type=\"number\" min=\"1\" max=\"1440\" value=\"{}\">", &[&m]);
+    out.raw("<button class=\"plain\">Save</button></form>");
+}
+
+fn networks(app: &App, out: &mut Html) {
+    title(out, "home", "Network and node");
+    out.raw("<ul class=\"items\">");
+    for (i, n) in app.store.networks.iter().enumerate() {
+        out.fill("<li><button class=\"me\" data-do=\"network\" data-value=\"{}\" ", &[&format!("{}", i)]);
+        out.fill("aria-pressed=\"{}\"><span><b>{}</b>", &[if i == app.store.network { "true" } else { "false" }, &n.name]);
+        out.fill("<small>Chain ID {}, {}</small></span></button></li>", &[&format!("{}", n.chain), &n.url]);
+    }
+    out.raw("</ul><form data-do=\"node\"><label for=\"url\">Use the node at</label><input id=\"url\" name=\"url\" type=\"url\" ");
+    out.fill("inputmode=\"url\" autocapitalize=\"none\" spellcheck=\"false\" value=\"{}\" required>", &[&app.store.net().url]);
+    out.raw("<label for=\"name\">Name, if it is on a new network</label><input id=\"name\" name=\"name\" maxlength=\"40\" ");
+    out.raw("autocomplete=\"off\"><button>Connect</button></form>");
+    if app.role == "phone" {
+        out.raw("<p class=\"dim\">To use the node on your computer, start it with <code>yin run --rpc 0.0.0.0:8545</code>, and ");
+        out.raw("give your computer's address in your home network, such as <code>http://192.168.1.20:8545</code>.</p>");
+    } else {
+        out.raw("<p class=\"dim\">Your own node is at http://127.0.0.1:8545. A node of someone else learns which accounts are ");
+        out.raw("yours and could show you wrong balances, but it can't spend.</p>");
+    }
+}
+
+fn sites(app: &App, out: &mut Html) {
+    title(out, "settings", "Connected websites");
+    if app.store.sites.is_empty() {
+        out.raw("<p class=\"dim\">None. A website asks before it sees your account.</p>");
+    }
+    out.raw("<ul class=\"items\">");
+    for s in &app.store.sites {
+        out.fill("<li><span class=\"grow\"><b>{}</b><small>", &[&s.origin]);
+        who(out, app, &s.account);
+        out.fill("</small></span><button class=\"quiet\" data-do=\"disconnect\" data-value=\"{}\">Disconnect</button></li>", &[&s.origin]);
+    }
+    out.raw("</ul>");
+}
+
+fn show_secret(app: &App, out: &mut Html) {
+    title(out, "settings", "Recovery phrase and key file");
+    out.raw("<p class=\"warn\">Whoever sees this can take all your coins. No website and no helper ever needs it.</p>");
+    out.raw("<form data-do=\"reveal\"><label for=\"what\">Show</label><select id=\"what\" name=\"what\">");
+    if app.store.has_phrase {
+        out.raw("<option value=\"phrase\">The recovery phrase</option>");
+    }
+    if let Some(a) = app.store.account() {
+        out.fill("<option value=\"key\">The key file of {}, for a node</option>", &[&a.name]);
+    }
+    out.raw("</select><label for=\"password\">Password</label><input id=\"password\" name=\"password\" type=\"password\" ");
+    out.raw("autocomplete=\"current-password\" required><button>Show it</button></form>");
+}
+
+fn secret(s: &str, out: &mut Html) {
+    title(out, "settings", "Keep this secret");
+    out.fill("<p class=\"secret mono\">{}</p>", &[s]);
+    out.fill("<button class=\"plain\" data-do=\"copy\" data-value=\"{}\">Copy</button>", &[s]);
+}
+
+// What websites ask for
+
+fn connect(app: &App, out: &mut Html) {
+    let origin = app.ask.as_ref().map_or("", |a| a.origin.as_str());
+    out.fill("<p class=\"origin\">{}</p><h1>wants to see an account</h1>", &[origin]);
+    out.raw("<p>It could then see the account's address, balance and history, and ask you to sign transactions. It can't ");
+    out.raw("spend anything by itself.</p><h2>Which account?</h2><ul class=\"items\">");
+    for a in &app.store.accounts {
+        out.fill("<li><button class=\"me\" data-do=\"connect\" data-value=\"{}\">", &[&hex::encode0x(&a.address)]);
+        out.add(&position(&a.address, "seat big"));
+        out.fill("<span><b>{}</b><span class=\"mono\">{}</span></span></button></li>", &[&a.name, &short(&a.address)]);
+    }
+    out.raw("</ul><button class=\"plain\" data-do=\"refuse\">Refuse</button>");
+}
+
+fn watch(app: &App, out: &mut Html) {
+    let origin = app.ask.as_ref().map_or("", |a| a.origin.as_str());
+    out.fill("<p class=\"origin\">{}</p><h1>wants to add a token to your list</h1>", &[origin]);
+    match app.found_token() {
+        None => {
+            out.raw("<p class=\"dim\">Asking the node about it…</p><button class=\"plain\" data-do=\"refuse\">Refuse</button>");
+        }
+        Some(t) => {
+            out.fill("<p class=\"balance\">{}</p><p><code>{}</code></p>", &[&t.symbol, &hex::encode0x(&t.address)]);
+            out.raw("<p class=\"dim\">This only shows the token. It gives nobody access to anything.</p><div class=\"pair\">");
+            out.raw("<button class=\"plain\" data-do=\"refuse\">Refuse</button><button data-do=\"watch\">Add</button></div>");
+        }
+    }
+}

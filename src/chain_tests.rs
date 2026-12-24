@@ -9,7 +9,7 @@ use crate::evm::frames::{check_public, check_sender};
 use crate::evm::interpreter::create_address;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::{Env, EXPIRY_VERIFIER, LEANSPHINCS_VERIFIER};
-use crate::keys::Signer;
+use crate::keys::{sign_tx, Signer};
 use crate::rlp;
 use crate::stake::{self, Finality, Validator, EPOCH, STAKING};
 use crate::state::{Account, Address, State, World};
@@ -407,9 +407,9 @@ fn proof(key: &Signer) -> Frame {
 }
 
 /// Builds a transaction and signs it with the keys of its proof frames.
-fn sign(sender: Address, nonce: u64, frames: Vec<Frame>, keys: Vec<&mut Signer>) -> Tx {
+fn sign(sender: Address, nonce: u64, frames: Vec<Frame>, mut keys: Vec<&mut Signer>) -> Tx {
     let mut tx = wallet::build(1, sender, nonce, big(2), big(20), frames);
-    wallet::sign(&mut tx, keys).unwrap()
+    sign_tx(&mut tx, &mut keys).unwrap()
 }
 
 fn apply(w: &World, tx: &Tx) -> Result<(Executed, World), &'static str> {
@@ -504,8 +504,8 @@ fn there_is_no_way_in_for_ecdsa() {
     let mut verifier = LEANSPHINCS_VERIFIER;
     verifier[19] = 0xa1;
     let frames = vec![frame(MODE_PROOF, 0, Some(verifier), 9000, 0, claim), approve_all()];
-    let mut tx = wallet::build(1, owner(ME), 0, big(2), big(20), frames);
-    let tx = Tx::decode(&wallet::sign(&mut tx, vec![]).unwrap().raw).unwrap();
+    let tx = wallet::build(1, owner(ME), 0, big(2), big(20), frames);
+    let tx = Tx::decode(&tx.encode_frame_tx()).unwrap();
     assert!(apply(&world(), &tx).is_err() && check_public(&tx).is_err());
     // ECRECOVER gives what it gives for a bad signature. The input is the
     // example of the EVM's documentation, which has a signer on Ethereum.
@@ -528,17 +528,17 @@ fn an_account_moves_to_another_key() {
     let pay = |v| frame(MODE_SENDER, 0, Some([0xee; 20]), 40000, v, Vec::new());
 
     // The new key has to sign too, so nobody can lock themselves out.
-    let mut frames = wallet::rotation(&old, &new);
+    let mut frames = wallet::rotation(&old.public(), &new.public());
     frames.remove(1);
     let (done, after) = apply(&w, &sign(me, 0, frames, vec![&mut old])).unwrap();
     assert!(!done.success);
     assert!(after.get(&me).unwrap().code.is_empty());
     // So does the old one.
-    let mut frames = wallet::rotation(&old, &new);
+    let mut frames = wallet::rotation(&old.public(), &new.public());
     frames.remove(0);
     assert!(apply(&w, &sign(me, 0, frames, vec![&mut new])).is_err());
 
-    let mut frames = wallet::rotation(&old, &new);
+    let mut frames = wallet::rotation(&old.public(), &new.public());
     frames.push(pay(5));
     let tx = sign(me, 0, frames, vec![&mut old, &mut new]);
     pool(&w, &tx).unwrap();
@@ -558,10 +558,10 @@ fn an_account_moves_to_another_key() {
     assert_eq!(balance(&w, &[0xee; 20]), big(11));
     // The account can move on, and deploy contracts.
     let mut third = Signer::from_seed([6; 32], Profile::Standard);
-    let tx = sign(me, 2, wallet::rotation(&new, &third), vec![&mut new, &mut third]);
+    let tx = sign(me, 2, wallet::rotation(&new.public(), &third.public()), vec![&mut new, &mut third]);
     let (done, w) = apply(&w, &tx).unwrap();
     assert!(done.success);
-    let frames = wallet::call(&third, None, U256::ZERO, hex::decode("5f5ff3").unwrap(), 60000);
+    let frames = wallet::call(&third.public(), None, U256::ZERO, hex::decode("5f5ff3").unwrap(), 60000);
     assert!(apply(&w, &sign(me, 3, frames, vec![&mut third])).unwrap().0.success);
 }
 
@@ -575,7 +575,7 @@ fn accounts_deploy_contracts() {
     let code = "60075f5260205ff3";
     let init = hex::decode(&format!("335f553460015567{}5f5260086018f3", code)).unwrap();
     let mut deploy = |value: u64, nonce: u64, gas: u64, init: &[u8], more: Vec<Frame>| {
-        let mut frames = wallet::call(&mine, None, big(value), init.to_vec(), gas);
+        let mut frames = wallet::call(&mine.public(), None, big(value), init.to_vec(), gas);
         frames.extend(more);
         sign(me, nonce, frames, vec![&mut mine])
     };
@@ -747,9 +747,9 @@ fn the_full_dataset_agrees_with_the_cache() {
 
 /// A call from an account, as a wallet signs it.
 fn call(key: &mut Signer, chain_id: u64, nonce: u64, to: Address, value: U256, input: Vec<u8>) -> Tx {
-    let frames = wallet::call(key, Some(to), value, input, 300_000);
+    let frames = wallet::call(&key.public(), Some(to), value, input, 300_000);
     let mut tx = wallet::build(chain_id, key.account(), nonce, big(1), big(100_000_000_000), frames);
-    wallet::sign(&mut tx, vec![key]).unwrap()
+    sign_tx(&mut tx, &mut [key]).unwrap()
 }
 
 /// The call data of a function with up to one argument.

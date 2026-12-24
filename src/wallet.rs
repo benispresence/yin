@@ -1,12 +1,13 @@
-//! Makes the transactions of accounts that a leanSPHINCS key controls.
+//! Makes the transactions of accounts that a leanSPHINCS key controls. The
+//! node and the wallet apps share this. Whoever has the key signs
+//! `Tx::frame_sig_hash`, and `attach` puts the signatures in.
 
-use crate::crypto::leansphincs::SIGNATURE_SIZE;
-use crate::evm::frames::DEPLOY;
-use crate::evm::{LEANSPHINCS_VERIFIER, MAX_TX_GAS};
-use crate::keys::Signer;
-use crate::state::Address;
+use crate::account::{Address, DEPLOY, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
+use crate::crypto::leansphincs::{PUBLIC_KEY_SIZE, SIGNATURE_SIZE};
 use crate::tx::{Frame, Tx, APPROVE_EXECUTION, APPROVE_PAYMENT, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
+
+pub type Public = [u8; PUBLIC_KEY_SIZE];
 
 /// What a frame can cost beyond a call's estimate: a new account and the access
 /// to the target. The estimate's 21000 are to spare.
@@ -18,9 +19,9 @@ fn frame(mode: u8, flags: u8, target: Option<Address>, gas: u64, value: U256, da
 
 /// A proof frame for a signature of this transaction: the zero message stands
 /// for the signature hash, and the zero proof makes room for the signature.
-fn proof(key: &Signer) -> Frame {
+fn proof(key: &Public) -> Frame {
     let mut d = vec![40, 40];
-    d.extend_from_slice(&key.public());
+    d.extend_from_slice(key);
     d.resize(82 + SIGNATURE_SIZE, 0);
     frame(MODE_PROOF, 0, Some(LEANSPHINCS_VERIFIER), 23600, U256::ZERO, d)
 }
@@ -31,7 +32,7 @@ fn approval() -> Frame {
 }
 
 /// The frames of a call or, without a recipient, of a contract's deployment.
-pub fn call(key: &Signer, to: Option<Address>, value: U256, input: Vec<u8>, gas: u64) -> Vec<Frame> {
+pub fn call(key: &Public, to: Option<Address>, value: U256, input: Vec<u8>, gas: u64) -> Vec<Frame> {
     let mut data = input;
     if to.is_none() {
         data.insert(0, DEPLOY);
@@ -40,10 +41,10 @@ pub fn call(key: &Signer, to: Option<Address>, value: U256, input: Vec<u8>, gas:
 }
 
 /// The frames that hand the old key's account to a new key.
-pub fn rotation(old: &Signer, new: &Signer) -> Vec<Frame> {
+pub fn rotation(old: &Public, new: &Public) -> Vec<Frame> {
     let mut data = vec![1u8];
     data.extend_from_slice(&LEANSPHINCS_VERIFIER);
-    data.extend_from_slice(&new.public());
+    data.extend_from_slice(new);
     vec![proof(old), proof(new), approval(), frame(MODE_SENDER, 0, None, 60000, U256::ZERO, data)]
 }
 
@@ -55,15 +56,19 @@ pub fn build(chain_id: u64, sender: Address, nonce: u64, tip: U256, price: U256,
     if let Some(f) = tx.frames.last_mut() {
         f.gas = f.gas.saturating_sub(over);
     }
-    tx.fee = price.wmul(U256::from_u64(tx.frame_gas().2));
+    tx.gas = tx.frame_gas().2;
+    tx.fee = price.wmul(U256::from_u64(tx.gas));
     tx
 }
 
-/// Signs with the keys of the proof frames, in their order.
-pub fn sign(tx: &mut Tx, keys: Vec<&mut Signer>) -> Result<Tx, String> {
-    let hash = tx.frame_sig_hash();
-    for (f, key) in tx.frames.iter_mut().zip(keys) {
-        f.data[82..].copy_from_slice(&key.sign(&hash)?);
+/// Puts in the signatures of `tx.frame_sig_hash()`, one for each proof frame.
+pub fn attach(tx: &mut Tx, signatures: &[Vec<u8>]) -> Result<Tx, String> {
+    let proofs = tx.frames.iter().filter(|f| f.mode == MODE_PROOF).count();
+    if signatures.len() != proofs || signatures.iter().any(|s| s.len() != SIGNATURE_SIZE) {
+        return Err(String::from("a transaction needs one signature for each of its keys"));
+    }
+    for (f, s) in tx.frames.iter_mut().zip(signatures) {
+        f.data[82..].copy_from_slice(s);
     }
     Ok(Tx::decode(&tx.encode_frame_tx())?)
 }

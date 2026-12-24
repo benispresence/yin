@@ -12,7 +12,8 @@ use crate::state::{Account, Address, Log, State, World};
 use crate::trie::{EMPTY_ROOT, H256};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
-use crate::{ethash, hex, json, schedule, stake, wallet};
+use crate::keys::Signer;
+use crate::{ethash, hex, history, json, keys, schedule, stake, ui, wallet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -123,6 +124,7 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_schedule", &["from", "count"], "Which heights are proof of work and which are proof of stake."),
     ("yin_validators", &["block?"], "The proof-of-stake validators."),
     ("yin_accountKey", &["address", "block?"], "Which key controls an account."),
+    ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
 ];
 
 // Reading parameters
@@ -479,30 +481,121 @@ fn simulate(tx: &Tx, world: &World, env: &Env) -> Result<Executed, Fault> {
     execute(&mut State::new(world.clone()), env, tx, Checks::Simulate).map_err(server)
 }
 
-fn estimate(node: &Node, params: &[Json]) -> Result<u64, Fault> {
-    let (mut tx, world, env) = prepare_call(node, params)?;
+/// The least gas with which a call succeeds.
+fn least_gas(mut tx: Tx, world: &World, env: &Env) -> Result<u64, Fault> {
     let mut high = tx.gas;
-    let first = simulate(&tx, &world, &env)?;
+    let first = simulate(&tx, world, env)?;
     if !first.success {
         return Err(failed(&first));
     }
     // The least that could do is what it used. Refunds can hide more.
     let mut low = first.gas_used - 1;
     tx.gas = first.gas_used;
-    if simulate(&tx, &world, &env).is_ok_and(|d| d.success) {
+    if simulate(&tx, world, env).is_ok_and(|d| d.success) {
         return Ok(first.gas_used);
     }
     while low + 1 < high {
         // Near the lower end first, since most calls need little more.
         let mid = (low + (high - low) / 2).min(low.saturating_mul(2));
         tx.gas = mid;
-        if simulate(&tx, &world, &env).is_ok_and(|d| d.success) {
+        if simulate(&tx, world, env).is_ok_and(|d| d.success) {
             high = mid;
         } else {
             low = mid;
         }
     }
     Ok(high)
+}
+
+fn estimate(node: &Node, params: &[Json]) -> Result<u64, Fault> {
+    let (tx, world, env) = prepare_call(node, params)?;
+    least_gas(tx, &world, &env)
+}
+
+/// Runs a call after the latest block. It changes nothing.
+fn on_head(node: &Node, call: Tx) -> Result<(Tx, World, Env), Fault> {
+    let from = data(&call.sender);
+    let (_, world, env) = prepare_call(node, &[object(vec![("from", from)])])?;
+    Ok((Tx { gas: MAX_TX_GAS, ..call }, world, env))
+}
+
+/// A call or, without a recipient, a deployment.
+pub fn a_call(from: Address, to: Option<Address>, value: U256, input: Vec<u8>) -> Tx {
+    Tx { kind: 2, sender: from, to, value, data: input, ..Tx::default() }
+}
+
+/// What a token calls itself, and how many decimal places it has.
+pub fn token_info(node: &Node, token: &Address) -> Option<(String, u8)> {
+    let ask = |selector: [u8; 4]| {
+        let (mut tx, world, env) = on_head(node, a_call([0; 20], Some(*token), U256::ZERO, selector.to_vec())).ok()?;
+        tx.gas = 200_000;
+        simulate(&tx, &world, &env).ok().filter(|d| d.success).map(|d| d.output)
+    };
+    let decimals = U256::from_be(ask([0x31, 0x3c, 0xe5, 0x67])?.get(..32)?).to_u64().filter(|d| *d <= 36)?;
+    let symbol = json::abi_text(&ask([0x95, 0xd8, 0x9b, 0x41])?)?;
+    Some((symbol.chars().filter(|c| !c.is_control()).take(16).collect(), decimals as u8))
+}
+
+/// What a transaction would cost.
+pub struct Quote {
+    pub gas: u64,
+    /// The highest fee, which the account needs. What is left over comes back.
+    pub most: U256,
+    /// The fee at today's price.
+    pub likely: U256,
+    tip: U256,
+    price: U256,
+    call_gas: u64,
+}
+
+/// The tip and the highest price per gas, with room for the base fee to double.
+fn usual_price(node: &Node) -> (U256, U256) {
+    let tip = suggested_tip(node);
+    let base = next_base_fee(&node.chain.lock().unwrap().head().block.header);
+    (tip, base.wadd(tip).wmul(U256::from_u64(2)))
+}
+
+pub fn quote(node: &Node, call: &Tx) -> Result<Quote, String> {
+    let (tx, world, env) = on_head(node, call.clone()).map_err(|e| e.message)?;
+    let call_gas = least_gas(tx, &world, &env).map_err(|e| e.message)?.saturating_add(wallet::EXTRA_GAS).min(MAX_TX_GAS);
+    let (tip, price) = usual_price(node);
+    let frames = wallet::call(&[1; 40], call.to, call.value, call.data.clone(), call_gas);
+    let tx = wallet::build(1, call.sender, 1, tip, price, frames);
+    Ok(Quote { gas: tx.gas, most: tx.fee, likely: tx.fee.shr(1), tip, price, call_gas })
+}
+
+/// Signs frames with the keys of `account`, and sends them.
+fn sign_and_send(
+    node: &Node,
+    sender: Address,
+    nonce: Option<u64>,
+    (tip, price): (U256, U256),
+    frames: Vec<crate::tx::Frame>,
+    signers: &mut [&mut Signer],
+) -> Result<H256, String> {
+    let (chain_id, next) = {
+        let chain = node.chain.lock().unwrap();
+        let from = chain.head_world().get(&sender).map_or(0, |a| a.nonce);
+        (chain.config.chain_id, chain.pool.next_nonce(&sender, from))
+    };
+    let mut tx = wallet::build(chain_id, sender, nonce.unwrap_or(next), tip, price, frames);
+    let tx = keys::sign_tx(&mut tx, signers)?;
+    Ok(node.add_tx(tx, None)?)
+}
+
+/// Spends from one of the owner's accounts, for the control pages.
+pub fn spend(node: &Node, call: Tx) -> Result<H256, String> {
+    let q = quote(node, &call)?;
+    let mut accounts = node.accounts.lock().unwrap();
+    let key = accounts.iter_mut().find(|k| k.signer.account() == call.sender).ok_or("this node doesn't have the key")?;
+    let frames = wallet::call(&key.signer.public(), call.to, call.value, call.data, q.call_gas);
+    sign_and_send(node, call.sender, None, (q.tip, q.price), frames, &mut [&mut key.signer])
+}
+
+/// Hands an account to a new key.
+pub fn rotate(node: &Node, old: &mut Signer, new: &mut Signer) -> Result<H256, String> {
+    let frames = wallet::rotation(&old.public(), &new.public());
+    sign_and_send(node, old.account(), None, usual_price(node), frames, &mut [old, new])
 }
 
 /// Signs with one of the node's keys, and sends. This lets tools that know
@@ -519,31 +612,68 @@ fn send_transaction(node: &Node, params: &[Json], foreign: bool) -> Answer {
     if has("chainId").is_some_and(|v| v.u64() != Some(chain_id)) {
         return Err(invalid("the transaction is for another chain"));
     }
+    let nonce = match has("nonce") {
+        Some(n) => Some(n.u64().ok_or_else(|| invalid("invalid nonce"))?),
+        None => None,
+    };
     let gas = if call.gas == 0 { estimate(node, &params[..1])? } else { call.gas };
+    let price = if call.fee.is_zero() { usual_price(node) } else { (call.tip, call.fee) };
+    let gas = gas.saturating_add(wallet::EXTRA_GAS).min(MAX_TX_GAS);
     // The key stays locked until the pool has the transaction, so that two
     // requests at once get two nonces.
     let mut accounts = node.accounts.lock().unwrap();
-    let key = accounts.iter_mut().find(|k| k.account() == call.sender).ok_or_else(|| server("unknown account"))?;
-    let nonce = match has("nonce") {
-        Some(n) => n.u64().ok_or_else(|| invalid("invalid nonce"))?,
-        None => {
-            let chain = node.chain.lock().unwrap();
-            let from = chain.head_world().get(&call.sender).map_or(0, |a| a.nonce);
-            chain.pool.next_nonce(&call.sender, from)
+    let key = accounts.iter_mut().find(|k| k.open && k.signer.account() == call.sender);
+    let key = key.ok_or_else(|| server("unknown account"))?;
+    let frames = wallet::call(&key.signer.public(), call.to, call.value, call.data, gas);
+    let hash = sign_and_send(node, call.sender, nonce, price, frames, &mut [&mut key.signer]);
+    Ok(data(&hash.map_err(|e| server(&e))?))
+}
+
+// History
+
+/// An account's transactions, for wallets.
+fn transactions_of(node: &Node, params: &[Json]) -> Answer {
+    let who = arg_address(params, 0)?;
+    let from = match arg(params, 1) {
+        Some(_) => Some(arg_number(params, 1)?),
+        None => None,
+    };
+    let found = history::search(&node.chain.lock().unwrap(), &who, from, 25);
+    let mut list = Vec::new();
+    for (e, i) in &found.list {
+        let (tx, r) = (&e.block.txs[*i], &e.receipts[*i]);
+        let (to, value, input) = tx.main_call();
+        let mut moved = Vec::new();
+        for t in history::transfers(e, *i) {
+            if t.from == who || t.to == who {
+                moved.push(object(vec![
+                    ("token", data(&t.token)),
+                    ("from", data(&t.from)),
+                    ("to", data(&t.to)),
+                    ("amount", big(t.amount)),
+                    ("unique", Json::Bool(t.unique)),
+                ]));
+            }
         }
-    };
-    let (tip, price) = if call.fee.is_zero() {
-        let tip = suggested_tip(node);
-        let base = next_base_fee(&node.chain.lock().unwrap().head().block.header);
-        (tip, base.wadd(tip).wmul(U256::from_u64(2)))
-    } else {
-        (call.tip, call.fee)
-    };
-    let gas = gas.saturating_add(wallet::EXTRA_GAS).min(MAX_TX_GAS);
-    let frames = wallet::call(key, call.to, call.value, call.data, gas);
-    let mut tx = wallet::build(chain_id, call.sender, nonce, tip, price, frames);
-    let tx = wallet::sign(&mut tx, vec![key]).map_err(|e| server(&e))?;
-    Ok(data(&node.add_tx(tx, None).map_err(server)?))
+        list.push(object(vec![
+            ("hash", data(&tx.hash)),
+            ("blockNumber", quantity(e.block.header.number)),
+            ("timestamp", quantity(e.block.header.timestamp)),
+            ("from", data(&tx.sender)),
+            ("to", optional(to)),
+            ("value", big(value)),
+            ("nonce", quantity(tx.nonce)),
+            ("fee", big(r.gas_price.wmul(U256::from_u64(r.gas_used)))),
+            ("status", quantity(r.success as u64)),
+            ("contractAddress", optional(r.created)),
+            ("hasData", Json::Bool(!input.is_empty())),
+            ("transfers", Json::Array(moved)),
+        ]));
+    }
+    Ok(object(vec![
+        ("transactions", Json::Array(list)),
+        ("next", found.next.map_or(Json::Null, quantity)),
+    ]))
 }
 
 // Logs and filters
@@ -932,12 +1062,15 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "eth_maxPriorityFeePerGas" => big(suggested_tip(node)),
         "eth_blobBaseFee" => quantity(1),
         "eth_feeHistory" => fee_history(node, params)?,
-        "eth_accounts" => Json::Array(node.accounts.lock().unwrap().iter().map(|k| data(&k.account())).collect()),
-        "eth_coinbase" => match node.coinbase {
+        "eth_accounts" => {
+            let accounts = node.accounts.lock().unwrap();
+            Json::Array(accounts.iter().filter(|k| k.open).map(|k| data(&k.signer.account())).collect())
+        }
+        "eth_coinbase" => match *node.coinbase.lock().unwrap() {
             Some(a) => data(&a),
             None => return Err(server("no coinbase: run the node with --mine ADDRESS")),
         },
-        "eth_mining" => Json::Bool(node.coinbase.is_some()),
+        "eth_mining" => Json::Bool(node.coinbase.lock().unwrap().is_some()),
         "eth_hashrate" => quantity(node.hash_rate.load(Ordering::Relaxed)),
         "eth_getBalance" => big(account_at(node, params, 1)?.balance),
         "eth_getTransactionCount" => {
@@ -1088,6 +1221,7 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_schedule" => schedule_of(node, params)?,
         "yin_validators" => validators(node, params)?,
         "yin_accountKey" => account_key(node, params)?,
+        "yin_getTransactions" => transactions_of(node, params)?,
         _ => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
     })
 }
@@ -1232,6 +1366,7 @@ struct Request {
     method: String,
     path: String,
     origin: Option<String>,
+    accept: String,
     close: bool,
     body: Vec<u8>,
 }
@@ -1257,7 +1392,7 @@ fn read_request(stream: &mut TcpStream, spare: &mut Vec<u8>) -> Option<Request> 
     let mut first = lines.next()?.split(' ');
     let (method, path) = (String::from(first.next()?), String::from(first.next()?));
     let mut close = first.next()? == "HTTP/1.0";
-    let (mut len, mut origin, mut go_on) = (0usize, None, false);
+    let (mut len, mut origin, mut go_on, mut accept) = (0usize, None, false, String::new());
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let value = value.trim();
@@ -1267,6 +1402,7 @@ fn read_request(stream: &mut TcpStream, spare: &mut Vec<u8>) -> Option<Request> 
             "connection" => close = close || value.eq_ignore_ascii_case("close"),
             "origin" => origin = Some(String::from(value)),
             "expect" => go_on = true,
+            "accept" => accept = String::from(value),
             _ => {}
         }
     }
@@ -1287,7 +1423,7 @@ fn read_request(stream: &mut TcpStream, spare: &mut Vec<u8>) -> Option<Request> 
     let rest = spare.split_off(end);
     let body = spare.split_off(head_end + 4);
     *spare = rest;
-    Some(Request { method, path, origin, close, body })
+    Some(Request { method, path, origin, accept, close, body })
 }
 
 fn write_response(stream: &mut TcpStream, status: &str, body: &str, close: bool) -> bool {
@@ -1304,13 +1440,34 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str, close: bool)
     stream.write_all(&out).is_ok()
 }
 
+/// Sends a page. It may load nothing from elsewhere, and no other page may
+/// show it in a frame or learn its address.
+fn write_page(stream: &mut TcpStream, r: ui::Reply, close: bool) -> bool {
+    let place = r.location.map_or(String::new(), |l| format!("Location: {}\r\n", l));
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; \
+         connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\
+         Referrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\nConnection: {}\r\n\r\n",
+        r.status,
+        r.kind,
+        r.body.len(),
+        place,
+        if close { "close" } else { "keep-alive" }
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(r.body.as_bytes());
+    stream.write_all(&out).is_ok()
+}
+
 fn is_local(origin: &str) -> bool {
     let host = origin.split("://").nth(1).unwrap_or("");
     let name = host.rsplit_once(':').map_or(host, |(n, _)| n);
     matches!(name, "localhost" | "127.0.0.1" | "[::1]")
 }
 
-fn serve(node: &Node, mut stream: TcpStream) {
+fn serve(node: &Arc<Node>, mut stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -1320,6 +1477,21 @@ fn serve(node: &Node, mut stream: TcpStream) {
         // Web pages may ask the chain, as wallets do. Agents' tools and
         // spending are only for programs on this computer.
         let foreign = r.origin.as_ref().is_some_and(|o| !is_local(o));
+        // A browser gets pages. Tools that ask for / still get JSON.
+        let page = match r.method.as_str() {
+            "GET" if r.path == "/" && !r.accept.contains("text/html") => None,
+            "GET" if r.path != "/openrpc.json" && !mcp => Some(ui::get(node, &r.path)),
+            "POST" if r.path.starts_with("/ui/") => {
+                Some(if foreign { ui::post(node, "", &[]) } else { ui::post(node, &r.path, &r.body) })
+            }
+            _ => None,
+        };
+        if let Some(page) = page {
+            if !write_page(&mut stream, page, r.close) || r.close {
+                return;
+            }
+            continue;
+        }
         let (status, body) = match r.method.as_str() {
             _ if mcp && foreign => ("403 Forbidden", String::new()),
             "OPTIONS" => ("204 No Content", String::new()),

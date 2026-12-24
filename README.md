@@ -4,7 +4,8 @@ Yin is an Ethereum fork with a hybrid consensus. It starts with 100% proof of wo
 year, to an even split: half of the blocks from miners and half from stakers. Every account and every validator uses a
 post-quantum key. There is no other kind.
 
-One program, `yin`, is the whole node: execution, consensus, miner, validator and JSON-RPC.
+One program, `yin`, is the whole node: execution, consensus, miner, validator, JSON-RPC, a block explorer, and pages to
+control it all in a browser. A [wallet](docs/WALLET.md) comes with it, as a browser extension and as an Android app.
 
 > **Status: a working prototype.** It has not been audited, and nobody should put real value on it yet. The
 > [known limits](#known-limits) are below.
@@ -14,6 +15,15 @@ x86-64 Linux, and with `rustc`, on any system. The rules that its safety rests o
 [docs/PROOFS.md](docs/PROOFS.md) says what that covers and what it doesn't.
 
 ## Try it
+
+Double-click `Yin.command` on a Mac, or run it in a terminal on a Mac or on Linux. It builds Yin the first time, starts
+the node, and opens its pages in your browser. For a practice network with coins to play with:
+
+```sh
+./Yin.command --dev
+```
+
+Or without a browser:
 
 ```sh
 cargo build --release
@@ -30,6 +40,32 @@ cast rpc yin_consensus          # the mix of work and stake, and what is final
 yin schedule 1314000            # how a block will be made
 ```
 
+## In the browser
+
+The node prints two addresses when it starts:
+
+- **The block explorer,** at `http://127.0.0.1:8545/`: blocks, transactions, accounts, token transfers, validators, what
+  waits, and how far the network has moved from work to stake. It looks nothing up elsewhere.
+- **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, staking, peers,
+  and stopping the node. Before it signs, the node shows what a transaction does and costs.
+
+> **Keep the address of the controls to yourself.** Whoever has it, and can reach your computer, can spend from the
+> node's accounts. It only exists while the RPC is on your own computer (`127.0.0.1`), which is the default.
+
+With `--data`, or without `--dev`, the node remembers what you set there.
+
+## The wallet
+
+```sh
+rustup target add wasm32-unknown-unknown
+wallet/build.sh                 # then load build/extension at chrome://extensions, in developer mode
+ANDROID_HOME=/path/to/sdk android/build.sh      # makes build/yin-wallet.apk
+```
+
+It works like MetaMask, with keys that quantum computers can't break: a recovery phrase, several accounts, tokens, and
+websites that connect and ask for transactions. It needs a node to talk to, such as your own.
+[docs/WALLET.md](docs/WALLET.md) says how to install and use it, and what it can't do.
+
 ## Accounts
 
 An address is the hash of a leanSPHINCS key, so there is nothing for a quantum computer to break. A key file holds the
@@ -45,7 +81,7 @@ yin rotate --key me.key --new next.key                  # the account moves to a
 
 > **MetaMask, Ledger and Trezor can't sign for Yin.** They only know ECDSA, which a quantum computer breaks. **Never send
 > YIN to an address that such a wallet made: nobody can spend from it.** Yin's addresses look the same (`0x` and 40
-> digits), so no program can warn you. Only use addresses that `yin key` printed.
+> digits), so no program can tell for sure. Only use addresses from `yin key`, from the node's pages or from Yin's wallet.
 
 [docs/POST_QUANTUM.md](docs/POST_QUANTUM.md) has the details.
 
@@ -122,10 +158,15 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 
 ```sh
 scripts/build-rattle.sh         # the Rattle build
-cargo test --release            # primitives, consensus, slashing, accounts, staking
-scripts/prove.sh                # the proofs, with a Rattle toolchain
+cargo test --release            # primitives, consensus, slashing, accounts, staking, what pages show
+scripts/prove.sh                # the proofs of the node, with a Rattle toolchain
+scripts/prove.sh wallet         # the proof of the wallet
 tests/network.sh                # three nodes that have to agree, in about a minute
 tests/tools.sh                  # Foundry, key files, and what must be refused
+tests/pages.sh                  # the explorer, and controls that only the owner can use
+tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
+tests/extension.mjs             # the browser extension, in a real Chrome
+tests/android.mjs               # the Android app, on an emulator or a phone
 contracts/check.sh              # genesis has the code of YinStaking.sol
 # Ethereum's tests need its ECDSA transactions, which only this build has:
 cargo run --release --features ethereum -- statetest PATH   # execution-spec-tests, fixtures_develop, state_tests

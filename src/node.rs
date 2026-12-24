@@ -1,6 +1,6 @@
 //! What a running node does by itself: mining, proposing and voting.
 
-use crate::block::Block;
+use crate::block::{Block, Vote};
 use crate::chain::{now, Chain, Refused};
 use crate::ethash::Full;
 use crate::evm::THREAD_STACK;
@@ -11,8 +11,8 @@ use crate::state::Address;
 use crate::trie::H256;
 use crate::tx::Tx;
 use crate::{ethash, hex};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,24 +21,73 @@ pub struct Job {
     pub work_hash: H256,
 }
 
+/// A key of this node's owner.
+pub struct Owned {
+    pub signer: Signer,
+    /// What the owner calls it: the name of its file.
+    pub name: String,
+    /// Whether programs on this computer may spend from its account with
+    /// eth_sendTransaction. The control pages can always.
+    pub open: bool,
+}
+
+/// A validator that this node runs.
+pub struct Running {
+    pub signer: Signer,
+    pub name: String,
+    latest: Option<Vote>,
+}
+
+impl Running {
+    pub fn new(name: &str, signer: Signer) -> Running {
+        Running { signer, name: String::from(name), latest: None }
+    }
+}
+
+/// How this node was started, for its owner to see.
+#[derive(Clone, Default)]
+pub struct Setup {
+    /// Where blocks and keys are. None keeps everything in memory.
+    pub dir: Option<String>,
+    pub rpc: String,
+    pub p2p: String,
+    /// The secret part of the control pages' address. None turns them off.
+    pub control: Option<String>,
+}
+
+/// Locks are taken in this order: validators, accounts, chain, and then the
+/// others, one at a time.
 pub struct Node {
     pub chain: Mutex<Chain>,
     pub peers: Mutex<Vec<Arc<Peer>>>,
     pub peer_id: AtomicU64,
     /// Addresses of other nodes, to dial.
     pub addresses: Mutex<HashSet<String>>,
-    pub coinbase: Option<Address>,
+    /// Those that the owner named.
+    pub named: Mutex<Vec<String>>,
+    /// Where the rewards of mined blocks go. None stops mining.
+    pub coinbase: Mutex<Option<Address>>,
     pub id: u64,
     pub p2p_port: u16,
     pub jobs: Mutex<Vec<Arc<Job>>>,
     job_id: AtomicU64,
     pub hashes: AtomicU64,
     pub hash_rate: AtomicU64,
+    /// How many threads should mine, and how many there are.
+    pub threads: AtomicU64,
+    miners: Mutex<u64>,
+    /// Whether to mine with the full dataset.
+    pub dag: AtomicBool,
     full: Mutex<Option<Arc<Full>>>,
     pub filters: Mutex<BTreeMap<u64, Filter>>,
     pub quiet: bool,
-    /// Keys whose accounts eth_sendTransaction may spend from.
-    pub accounts: Mutex<Vec<Signer>>,
+    pub accounts: Mutex<Vec<Owned>>,
+    pub validators: Mutex<Vec<Running>>,
+    /// Where the rewards of proposed blocks go.
+    pub fees: Mutex<Address>,
+    pub setup: Setup,
+    /// What the owner should know, latest last.
+    pub notes: Mutex<VecDeque<(u64, String)>>,
 }
 
 /// Starts a thread whose stack is large enough to execute transactions.
@@ -51,31 +100,57 @@ fn pause(ms: u64) {
 }
 
 impl Node {
-    pub fn new(
-        chain: Chain,
-        coinbase: Option<Address>,
-        id: u64,
-        p2p_port: u16,
-        quiet: bool,
-        accounts: Vec<Signer>,
-    ) -> Node {
+    pub fn new(chain: Chain, id: u64, p2p_port: u16, quiet: bool, setup: Setup) -> Node {
         Node {
             chain: Mutex::new(chain),
             peers: Mutex::new(Vec::new()),
             peer_id: AtomicU64::new(1),
             addresses: Mutex::new(HashSet::new()),
-            coinbase,
+            named: Mutex::new(Vec::new()),
+            coinbase: Mutex::new(None),
             id,
             p2p_port,
             jobs: Mutex::new(Vec::new()),
             job_id: AtomicU64::new(0),
             hashes: AtomicU64::new(0),
             hash_rate: AtomicU64::new(0),
+            threads: AtomicU64::new(0),
+            miners: Mutex::new(0),
+            dag: AtomicBool::new(false),
             full: Mutex::new(None),
             filters: Mutex::new(BTreeMap::new()),
             quiet,
-            accounts: Mutex::new(accounts),
+            accounts: Mutex::new(Vec::new()),
+            validators: Mutex::new(Vec::new()),
+            fees: Mutex::new([0; 20]),
+            setup,
+            notes: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Connects to a node that the owner named. False if it isn't an address.
+    pub fn name_peer(&self, address: &str) -> bool {
+        let at: std::net::SocketAddr = match address.parse() {
+            Ok(a) => a,
+            Err(_) => return false,
+        };
+        let at = at.to_string();
+        self.addresses.lock().unwrap().insert(at.clone());
+        let mut named = self.named.lock().unwrap();
+        if !named.contains(&at) {
+            named.push(at);
+        }
+        true
+    }
+
+    /// Tells the owner something, on the terminal and on the control pages.
+    pub fn note(&self, what: String) {
+        println!("{}", what);
+        let mut notes = self.notes.lock().unwrap();
+        if notes.len() >= 50 {
+            notes.pop_front();
+        }
+        notes.push_back((now(), what));
     }
 
     /// Adds a block and passes it on if it is new and valid.
@@ -132,13 +207,25 @@ impl Node {
 
 /// Keeps a block ready to be mined, for the threads below and for eth_getWork.
 pub fn prepare_work(node: Arc<Node>, extra: Vec<u8>) {
-    let coinbase = match node.coinbase {
-        Some(a) => a,
-        None => return,
-    };
     let mut last = (([0u8; 32], 0usize), 0u64);
+    let mut paid = None;
     loop {
         let time = now();
+        let coinbase = *node.coinbase.lock().unwrap();
+        if coinbase != paid {
+            // Someone else gets the reward from here on.
+            last = (([0; 32], 0), 0);
+            paid = coinbase;
+            node.jobs.lock().unwrap().clear();
+            node.job_id.fetch_add(1, Ordering::SeqCst);
+        }
+        let coinbase = match coinbase {
+            Some(a) => a,
+            None => {
+                pause(200);
+                continue;
+            }
+        };
         let chain = node.chain.lock().unwrap();
         let head = chain.head();
         let state = (head.hash, chain.pool.len());
@@ -176,8 +263,14 @@ pub fn prepare_work(node: Arc<Node>, extra: Vec<u8>) {
 }
 
 /// Makes the full dataset of the current epoch, which speeds up mining.
-pub fn keep_dataset(node: Arc<Node>, threads: usize) {
+pub fn keep_dataset(node: Arc<Node>) {
     loop {
+        let threads = node.threads.load(Ordering::SeqCst) as usize;
+        if !node.dag.load(Ordering::SeqCst) || threads == 0 {
+            *node.full.lock().unwrap() = None;
+            pause(1000);
+            continue;
+        }
         let (light, epoch) = {
             let chain = node.chain.lock().unwrap();
             let height = chain.head().block.header.number + 1;
@@ -190,19 +283,43 @@ pub fn keep_dataset(node: Arc<Node>, threads: usize) {
         let ready = node.full.lock().unwrap().as_ref().is_some_and(|f| f.epoch == epoch);
         if !ready {
             *node.full.lock().unwrap() = None;
-            println!("making the mining dataset of epoch {}", epoch);
+            node.note(format!("making the mining dataset of epoch {}", epoch));
             let full = Arc::new(Full::new(light, threads));
-            println!("the mining dataset is ready");
+            node.note(String::from("the mining dataset is ready"));
             *node.full.lock().unwrap() = Some(full);
         }
         pause(2000);
     }
 }
 
-pub fn mine(node: Arc<Node>, thread: u64) {
+/// Mines with this many threads from now on.
+pub fn set_threads(node: &Arc<Node>, count: u64) {
+    let mut running = node.miners.lock().unwrap();
+    node.threads.store(count, Ordering::SeqCst);
+    while *running < count {
+        let (n, thread) = (node.clone(), *running);
+        if !spawn(move || mine(n, thread)) {
+            break;
+        }
+        *running += 1;
+    }
+}
+
+fn mine(node: Arc<Node>, thread: u64) {
     let ethash = node.chain.lock().unwrap().ethash.clone();
     let mut nonce = node.id.rotate_left(17) ^ (thread << 56);
     loop {
+        if node.threads.load(Ordering::SeqCst) <= thread {
+            // The last thread leaves first, so that no two have one number.
+            let mut running = node.miners.lock().unwrap();
+            if node.threads.load(Ordering::SeqCst) <= thread && *running == thread + 1 {
+                *running -= 1;
+                return;
+            }
+            drop(running);
+            pause(20);
+            continue;
+        }
         let id = node.job_id.load(Ordering::SeqCst);
         let job = node.jobs.lock().unwrap().last().cloned();
         let job = match job {
@@ -216,7 +333,7 @@ pub fn mine(node: Arc<Node>, thread: u64) {
         let bound = ethash::boundary(h.difficulty).to_be();
         let light = ethash.light(h.number);
         let full = node.full.lock().unwrap().clone().filter(|f| f.epoch == light.epoch);
-        while node.job_id.load(Ordering::SeqCst) == id {
+        while node.job_id.load(Ordering::SeqCst) == id && node.threads.load(Ordering::SeqCst) > thread {
             let mut found = None;
             for _ in 0..64 {
                 nonce = nonce.wrapping_add(1);
@@ -253,14 +370,14 @@ pub fn measure(node: Arc<Node>) {
     }
 }
 
-/// Proposes and votes with the given keys.
-pub fn validate(node: Arc<Node>, mut signers: Vec<Signer>, coinbase: Address, extra: Vec<u8>) {
-    let mut latest: Vec<Option<crate::block::Vote>> = signers.iter().map(|_| None).collect();
+/// Proposes and votes with the node's validator keys.
+pub fn validate(node: Arc<Node>, extra: Vec<u8>) {
     let mut repeat_at = 0;
     loop {
         let time = now();
         let repeat = time >= repeat_at;
-        for (i, signer) in signers.iter_mut().enumerate() {
+        let coinbase = *node.fees.lock().unwrap();
+        for Running { signer, latest, .. } in node.validators.lock().unwrap().iter_mut() {
             let chain = node.chain.lock().unwrap();
             let chain_id = chain.config.chain_id;
             let head = chain.head();
@@ -276,7 +393,7 @@ pub fn validate(node: Arc<Node>, mut signers: Vec<Signer>, coinbase: Address, ex
                 }
             }
             let ballot = chain.ballot(index);
-            let again = latest[i].clone().filter(|v| repeat && head.finality.accepts(v));
+            let again = latest.clone().filter(|v| repeat && head.finality.accepts(v));
             drop(chain);
 
             if let Some((round, message, mut block)) = proposal {
@@ -284,20 +401,20 @@ pub fn validate(node: Arc<Node>, mut signers: Vec<Signer>, coinbase: Address, ex
                     Some(Ok(seal)) => {
                         block.seal = seal;
                         if let Err(e) = node.add_block(block, None) {
-                            println!("the proposed block was refused: {:?}", e);
+                            node.note(format!("the proposed block was refused: {:?}", e));
                         }
                     }
-                    Some(Err(e)) => println!("can't propose: {}", e),
+                    Some(Err(e)) => node.note(format!("can't propose: {}", e)),
                     None => {}
                 }
             }
             match ballot.and_then(|b| signer.sign_vote(b, chain_id)) {
                 Some(Ok(vote)) => {
-                    latest[i] = Some(vote.clone());
+                    *latest = Some(vote.clone());
                     node.chain.lock().unwrap().add_vote(vote.clone());
                     node.broadcast(&p2p::votes(&[vote]), None);
                 }
-                Some(Err(e)) => println!("can't vote: {}", e),
+                Some(Err(e)) => node.note(format!("can't vote: {}", e)),
                 None => {}
             }
             if let Some(vote) = again {

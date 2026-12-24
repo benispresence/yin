@@ -28,11 +28,31 @@ binary, build the compiler yourself.
 RATTLE=/path/to/rattle-x86_64-linux scripts/prove.sh
 ```
 
-This proves the whole node and leaves the proved program in `build/prove/target/prove/bin/yin`. It needs Python 3.11 and
-about 4 GB of memory, and takes about 10 minutes. It needs no network. [PROOFS.md](PROOFS.md) says what is proved.
+This proves the whole node and leaves the proved program in `build/prove/node/target/prove/bin/yin`. It needs Python 3.11
+and about 4 GB of memory, and takes about 10 minutes. `scripts/prove.sh wallet` does the same for the wallet, in a few
+minutes. Neither needs a network. [PROOFS.md](PROOFS.md) says what is proved.
 
 The node's sources are `.rs` files, for which Rattle proves safety by itself. The functions in `verified/` are `.rt`
-files, which can also carry contracts. For the proof, they take the place of their copies in `src/`.
+files, which can also carry contracts. For the proof, they take the place of their copies in `src/`. The proof kit only
+takes source files, so the script writes the style sheets, the script of the pages and the list of words into the copy
+that it proves, where `include_str!` has them.
+
+## What isn't Rattle
+
+Rattle makes programs for x86-64 Linux. It can't make WebAssembly or anything for a phone, and a program that others call
+into can't be proved. So:
+
+| Part | Written in | Made by |
+|---|---|---|
+| The node with its explorer and controls | Rattle's dialect | Rattle on Linux, `rustc` elsewhere |
+| The wallet: keys, signing, transactions, screens, what websites may do | Rattle's dialect | `rustc`, as WebAssembly |
+| `wallet/src/lib.rs`: a few lines that hand text in and out of the WebAssembly | Rust with `unsafe` | `rustc` |
+| The wallet's page and the extension's scripts: drawing, storage, the password's encryption, HTTP | JavaScript | The browser |
+| The Android app's window, storage and HTTP | Java | The Android SDK |
+| `live.js`, which refreshes the node's pages. They work without it | JavaScript | The browser |
+
+Rattle proves the wallet as a program (`wallet/src/main.rs`), from the same files. `tests/wallet.mjs` plays a session to
+the WebAssembly and to that program, and compares every byte of the answers.
 
 ## What has been checked
 

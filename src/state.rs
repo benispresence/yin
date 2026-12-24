@@ -7,7 +7,7 @@ use crate::u256::U256;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub type Address = [u8; 20];
+pub use crate::account::Address;
 
 /// keccak256 of no code.
 pub const NO_CODE: H256 = [

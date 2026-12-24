@@ -461,7 +461,6 @@ impl U256 {
         }
     }
 
-    #[cfg(test)]
     pub fn to_dec(&self) -> String {
         if self.is_zero() {
             return String::from("0");

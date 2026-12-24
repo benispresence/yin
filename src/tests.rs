@@ -231,3 +231,63 @@ fn two_programs_can_not_share_a_key_file() {
     assert_eq!(third.remaining(), leansphincs::Profile::Standard.limit() - 3);
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn pages_escape_what_others_wrote() {
+    let mut page = crate::html::Html::new();
+    page.fill("<b title=\"{}\">{}</b>", &["\" onclick='x'", "<script>&\u{202e}"]).text("<i>");
+    let want = "<b title=\"&quot; onclick=&#39;x&#39;\">&lt;script&gt;&amp;\u{fffd}</b>&lt;i&gt;";
+    assert_eq!(page.show(), want);
+}
+
+#[test]
+fn amounts_are_exact_in_both_directions() {
+    use crate::html::{about, parse_units, units};
+    let big = |t: &str| U256::from_dec(t).unwrap();
+    for (text, wei) in [("0", "0"), ("1.5", "1500000000000000000"), ("0.000000000000000001", "1")] {
+        assert_eq!(parse_units(text, 18), Some(big(wei)));
+        assert_eq!(units(big(wei), 18), text);
+    }
+    assert_eq!(units(big("1234567890000000000000000"), 18), "1\u{202f}234\u{202f}567.89");
+    assert_eq!(parse_units("1\u{202f}234\u{202f}567.89", 18), Some(big("1234567890000000000000000")));
+    assert_eq!(units(U256::MAX, 0).replace('\u{202f}', ""), U256::MAX.to_dec());
+    assert_eq!(about(big("1234567890000000000"), 18, 5), "~1.23456");
+    assert_eq!(about(big("1234500000000000000"), 18, 5), "1.2345");
+    assert_eq!(about(U256::ONE, 18, 5), "<0.00001");
+    // What a person could mean in two ways is refused.
+    for bad in ["", ".", "1,5", "-1", "1e3", "0x10", "1.2.3", "1.0000000000000000001"] {
+        assert_eq!(parse_units(bad, 18), None, "{}", bad);
+    }
+    // More than fits must not wrap around.
+    assert_eq!(parse_units(&"9".repeat(70), 18), None);
+}
+
+#[test]
+fn dates_in_utc() {
+    use crate::html::date;
+    assert_eq!(date(0), "1970-01-01 00:00:00 UTC");
+    assert_eq!(date(951_782_399), "2000-02-28 23:59:59 UTC");
+    assert_eq!(date(951_782_400), "2000-02-29 00:00:00 UTC");
+    assert_eq!(date(1_798_761_600), "2027-01-01 00:00:00 UTC");
+}
+
+#[test]
+fn recovery_phrases_are_bip39s() {
+    use crate::phrase::{decode, encode, seed};
+    // From the test vectors of BIP-39.
+    let vectors = [
+        ([0u8; 32], format!("{}art", "abandon ".repeat(23))),
+        ([0xff; 32], format!("{}vote", "zoo ".repeat(23))),
+        ([0x7f; 32], format!("{}{}", "legal winner thank year wave sausage worth useful ".repeat(2), "legal winner thank year wave sausage worth title")),
+        ([0x80; 32], format!("{}{}", "letter advice cage absurd amount doctor acoustic avoid ".repeat(2), "letter advice cage absurd amount doctor acoustic bless")),
+    ];
+    for (entropy, words) in &vectors {
+        assert_eq!(encode(entropy).join(" "), *words);
+        assert_eq!(decode(&format!("  {}\n", words.to_uppercase().replace(' ', " \t"))), Ok(*entropy));
+    }
+    assert!(decode("abandon").is_err());
+    assert!(decode(&"abandon ".repeat(24)).is_err());
+    assert!(decode(&format!("{}artt", "abandon ".repeat(23))).is_err());
+    assert_ne!(seed(&[1; 32], 0), seed(&[1; 32], 1));
+    assert_ne!(seed(&[1; 32], 0), seed(&[2; 32], 0));
+}

@@ -2,6 +2,7 @@
 //! of work and proof of stake, with post-quantum accounts and validators. This
 //! one program is the whole node.
 
+mod account;
 mod block;
 mod chain;
 #[cfg(test)]
@@ -14,16 +15,20 @@ mod crypto;
 mod ethash;
 mod evm;
 mod hex;
+mod history;
+mod html;
 mod json;
 mod keys;
 mod node;
 mod p2p;
+mod phrase;
 mod pool;
 mod predeploys;
 mod rlp;
 mod rpc;
 mod rules;
 mod schedule;
+mod settings;
 mod stake;
 mod state;
 #[cfg(test)]
@@ -31,19 +36,23 @@ mod tests;
 mod trie;
 mod tx;
 mod u256;
+mod ui;
 mod wallet;
 mod wide;
 
 use crate::crypto::leansphincs::Profile;
 use crate::keys::Signer;
+use crate::node::{Owned, Running};
 use crate::u256::U256;
 use std::net::TcpListener;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 const USAGE: &str = "\
 yin - the client of the Yin blockchain
 
-  yin run [options]                 run a node
+  yin run [options]                 run a node, and print the address of its pages: a block
+                                    explorer, and controls for its owner
     --dev                           a local chain with funded accounts and validators
     --data DIR                      where to keep blocks (default ./data, or memory with --dev)
     --mine ADDRESS                  prepare proof-of-work blocks that pay this address, which must
@@ -68,6 +77,9 @@ yin - the client of the Yin blockchain
   yin key new FILE [--validator]    make a post-quantum key: for an account (up to 130,687
                                     signatures), or for a validator (up to 33,981,680, and
                                     takes some minutes to make)
+  yin key restore FILE [--account N]
+                                    make the key file of an account of the wallet app, from the
+                                    recovery phrase on standard input (N counts from 1)
   yin key show FILE                 show its address, its hash for staking and what it has left
   yin send --key FILE --to ADDRESS [--value WEI] [--data HEX] [--gas N] [--rpc URL]
                                     send coins or call a contract
@@ -171,13 +183,14 @@ fn run(mut o: Options) -> Result<(), String> {
     if !accounts.is_empty() && !here {
         return Err(String::from("--account would let others on the network spend: keep --rpc on 127.0.0.1"));
     }
+    let name = |path: &str| String::from(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".key"));
     let mut unlocked = Vec::new();
     for f in &accounts {
-        unlocked.push(Signer::open(f)?);
+        unlocked.push(Owned { signer: Signer::open(f)?, name: name(f), open: true });
     }
-    let mut signers = Vec::new();
+    let mut validators = Vec::new();
     for f in &files {
-        signers.push(Signer::open(f)?);
+        validators.push(Running::new(&name(f), Signer::open(f)?));
     }
     if let Some(d) = &dir {
         std::fs::create_dir_all(d).map_err(|e| format!("can't make {}: {}", d, e))?;
@@ -189,7 +202,7 @@ fn run(mut o: Options) -> Result<(), String> {
         };
         for i in chosen {
             let seed = config::dev_seed(i);
-            signers.push(match &dir {
+            let signer = match &dir {
                 None => Signer::from_seed(seed, Profile::Standard),
                 Some(d) => {
                     // The file remembers what this key has signed.
@@ -200,12 +213,14 @@ fn run(mut o: Options) -> Result<(), String> {
                         Signer::create(&path, seed, Profile::Standard)?
                     }
                 }
-            });
+            };
+            validators.push(Running::new(&format!("dev-validator-{}", i), signer));
         }
     }
+    let saved = dir.as_ref().and_then(|d| settings::read(d));
     let fees = match fees {
         Some(a) => a,
-        None if signers.is_empty() => [0; 20],
+        None if validators.is_empty() || saved.is_some() => [0; 20],
         None => return Err(String::from("a validator needs --fees ADDRESS")),
     };
 
@@ -224,42 +239,59 @@ fn run(mut o: Options) -> Result<(), String> {
     id.copy_from_slice(&keys::random().map_err(|e| format!("no randomness: {}", e))?[..8]);
     if dev {
         for i in 0..config.alloc.len() {
-            unlocked.push(Signer::from_seed(config::dev_account_seed(i), Profile::Standard));
+            let signer = Signer::from_seed(config::dev_account_seed(i), Profile::Standard);
+            unlocked.push(Owned { signer, name: format!("Dev account {}", i + 1), open: here });
         }
     }
-    for a in &unlocked {
-        println!("unlocked account {}", hex::encode0x(&a.account()));
+    for a in unlocked.iter().filter(|a| a.open) {
+        println!("unlocked account {}", hex::encode0x(&a.signer.account()));
     }
-    let node = Arc::new(node::Node::new(chain, coinbase, u64::from_be_bytes(id), port, quiet, unlocked));
+    let control = if here { Some(settings::secret(saved.as_ref())?) } else { None };
+    let setup = node::Setup { dir, rpc: rpc_at.clone(), p2p: p2p_at.clone(), control };
+    let node = Arc::new(node::Node::new(chain, u64::from_be_bytes(id), port, quiet, setup));
+    *node.accounts.lock().unwrap() = unlocked;
+    *node.validators.lock().unwrap() = validators;
+    *node.fees.lock().unwrap() = fees;
     for p in peers {
-        let at: std::net::SocketAddr = p.parse().map_err(|_| format!("--peer needs IP:PORT, not {}", p))?;
-        node.addresses.lock().unwrap().insert(at.to_string());
+        if !node.name_peer(&p) {
+            return Err(format!("--peer needs IP:PORT, not {}", p));
+        }
+    }
+    if let Some(s) = &saved {
+        settings::restore(&node, s, coinbase.is_some(), here);
+    }
+    if node.setup.dir.is_some() {
+        settings::save(&node)?;
+    }
+    if !node.validators.lock().unwrap().is_empty() && *node.fees.lock().unwrap() == [0; 20] {
+        return Err(String::from("a validator needs --fees ADDRESS"));
     }
     println!("JSON-RPC on http://{}, peers on {}", rpc_at, p2p_at);
+    println!("block explorer: http://{}/", rpc_at);
+    if let Some(c) = &node.setup.control {
+        println!("control this node: http://{}/ui/{}", rpc_at, c);
+    }
     if config.genesis_time > chain::now() {
         println!("genesis is in the future: the first block can be mined in {} s", config.genesis_time - chain::now());
     }
 
-    let extra = b"yin".to_vec();
-    if coinbase.is_some() {
-        let (n, e) = (node.clone(), extra.clone());
-        node::spawn(move || node::prepare_work(n, e));
-        for t in 0..threads {
-            let n = node.clone();
-            node::spawn(move || node::mine(n, t));
-        }
-        let n = node.clone();
-        node::spawn(move || node::measure(n));
-        if dag {
-            let n = node.clone();
-            node::spawn(move || node::keep_dataset(n, threads.max(1) as usize));
-        }
+    if let Some(a) = coinbase {
+        *node.coinbase.lock().unwrap() = Some(a);
+        node.dag.store(dag, Ordering::SeqCst);
+        node::set_threads(&node, threads);
     }
-    if !signers.is_empty() {
-        println!("running {} validators", signers.len());
-        let n = node.clone();
-        node::spawn(move || node::validate(n, signers, fees, extra));
+    let n = node.clone();
+    node::spawn(move || node::prepare_work(n, b"yin".to_vec()));
+    let n = node.clone();
+    node::spawn(move || node::measure(n));
+    let n = node.clone();
+    node::spawn(move || node::keep_dataset(n));
+    let running = node.validators.lock().unwrap().len();
+    if running > 0 {
+        println!("running {} validators", running);
     }
+    let n = node.clone();
+    node::spawn(move || node::validate(n, b"yin".to_vec()));
     let n = node.clone();
     node::spawn(move || p2p::listen(n, p2p_listener));
     let n = node.clone();
@@ -277,6 +309,7 @@ fn show_key(signer: &Signer) {
 
 fn key(mut o: Options) -> Result<(), String> {
     let validator = o.flag("--validator");
+    let number = o.number("--account", 1)?;
     let command: Vec<&str> = o.args.iter().map(|a| a.as_str()).collect();
     match command[..] {
         ["new", path] => {
@@ -284,6 +317,14 @@ fn key(mut o: Options) -> Result<(), String> {
             let profile = if validator { Profile::Automated } else { Profile::Standard };
             show_key(&Signer::create(path, seed, profile)?);
             println!("Keep one copy in use only: the file counts signatures, and two copies would lose count.");
+            Ok(())
+        }
+        ["restore", path] => {
+            let mut words = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut words).map_err(|e| format!("no words: {}", e))?;
+            let entropy = phrase::decode(&words)?;
+            let index = number.checked_sub(1).and_then(|i| u32::try_from(i).ok()).ok_or("accounts count from 1")?;
+            show_key(&Signer::create(path, phrase::seed(&entropy, index), Profile::Standard)?);
             Ok(())
         }
         ["show", path] => {

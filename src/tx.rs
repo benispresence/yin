@@ -3,10 +3,9 @@
 //! block can hold them. Their fields are here for eth_call, which runs calls
 //! without a signature, and for Ethereum's state tests.
 
+use crate::account::{Address, DEPLOY, EXPIRY_VERIFIER, H256, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
 use crate::crypto::keccak::shake256;
 use crate::rlp::{self, Item};
-use crate::state::Address;
-use crate::trie::H256;
 use crate::u256::U256;
 
 pub const FRAME_TYPE: u8 = 6;
@@ -54,7 +53,7 @@ pub struct Frame {
 impl Frame {
     /// Whether this frame only checks a deadline.
     pub fn is_expiry(&self) -> bool {
-        self.mode == MODE_VERIFY && self.target == Some(crate::evm::EXPIRY_VERIFIER)
+        self.mode == MODE_VERIFY && self.target == Some(EXPIRY_VERIFIER)
     }
 }
 
@@ -232,7 +231,7 @@ impl Tx {
                 return Err("invalid frame tx format: atomic batch frames cannot carry approval scope");
             }
         }
-        if total > 1 << 32 || self.frame_gas().2 > crate::evm::MAX_TX_GAS {
+        if total > 1 << 32 || self.frame_gas().2 > MAX_TX_GAS {
             return Err("invalid frame tx format: transaction gas limit too high");
         }
         Ok(())
@@ -256,7 +255,7 @@ impl Tx {
             if !f.value.is_zero() && f.target.is_some_and(|t| t != self.sender) {
                 intrinsic += 6000;
             }
-            let native = f.target == Some(crate::evm::LEANSPHINCS_VERIFIER);
+            let native = f.target == Some(LEANSPHINCS_VERIFIER);
             let cheap = if f.mode == MODE_PROOF && native { proof } else { 0 };
             floor += 64 * (encode_frame(f, false).len() as u64 - cheap) + 48 * cheap;
             limits = limits.saturating_add(f.gas);
@@ -305,7 +304,7 @@ impl Tx {
         let mut calls = self.frames.iter().filter(|f| f.mode == MODE_SENDER);
         match (calls.next(), calls.next()) {
             (Some(f), None) => match (f.target, f.data.first()) {
-                (None, Some(&crate::evm::frames::DEPLOY)) => (None, f.value, &f.data[1..]),
+                (None, Some(&DEPLOY)) => (None, f.value, &f.data[1..]),
                 (target, _) => (Some(target.unwrap_or(self.sender)), f.value, &f.data),
             },
             _ => (None, U256::ZERO, &[]),

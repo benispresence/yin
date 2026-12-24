@@ -1,0 +1,280 @@
+//! The node's pages in a browser: a block explorer for everyone who can reach
+//! the RPC port, and control pages for the node's owner.
+//!
+//! The control pages are under /ui/ and a secret of 32 hexadecimal digits that
+//! the node prints when it starts. Web pages and other people don't know it, so
+//! they can't make requests in the owner's name. There are no cookies. Every
+//! page is made here, and works without its script, which only keeps the
+//! numbers fresh.
+
+mod control;
+mod explorer;
+
+use crate::account::Address;
+use crate::html::{self, Html};
+use crate::node::Node;
+use crate::{chain, hex};
+use std::sync::Arc;
+
+const CSS: &str = include_str!("base.css");
+const NODE_CSS: &str = include_str!("node.css");
+const SCRIPT: &str = include_str!("live.js");
+
+pub struct Reply {
+    pub status: &'static str,
+    pub kind: &'static str,
+    pub location: Option<String>,
+    pub body: String,
+}
+
+/// A page: its title and what is in it. None if there is no such thing.
+type Page = Option<(String, Html)>;
+
+/// The fields of a form or a query.
+pub struct Fields(Vec<(String, String)>);
+
+impl Fields {
+    pub fn read(text: &str) -> Fields {
+        let mut out = Vec::new();
+        for pair in text.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            out.push((decode(k), decode(v)));
+        }
+        Fields(out)
+    }
+
+    pub fn get(&self, name: &str) -> &str {
+        self.0.iter().find(|f| f.0 == name).map_or("", |f| f.1.trim())
+    }
+
+    pub fn number(&self, name: &str) -> Option<u64> {
+        self.get(name).parse().ok()
+    }
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let digits = if bytes[i] == b'%' { bytes.get(i + 1..i + 3) } else { None };
+        match digits.and_then(|d| std::str::from_utf8(d).ok()).and_then(hex::decode) {
+            Some(b) => {
+                out.push(b[0]);
+                i += 3;
+            }
+            None => {
+                out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Encodes text for a query.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Who is looking, and at what.
+pub struct View<'a> {
+    pub node: &'a Arc<Node>,
+    /// What comes before every path: nothing, or the owner's secret prefix.
+    pub base: String,
+    pub owner: bool,
+    pub now: u64,
+    /// The owner's accounts and their names.
+    own: Vec<(Address, String)>,
+}
+
+impl<'a> View<'a> {
+    /// A name for an address that this node knows.
+    fn name(&self, a: &Address) -> Option<String> {
+        if let Some((_, name)) = self.own.iter().find(|o| o.0 == *a) {
+            return Some(name.clone());
+        }
+        let known = match hex::encode(a).as_str() {
+            "0000000000000000000000000000000000000946" => "Staking contract",
+            "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
+            "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
+            "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
+            _ => return None,
+        };
+        Some(String::from(known))
+    }
+
+    /// A link to an account, with its picture.
+    fn account(&self, a: &Address) -> Html {
+        let mut out = Html::new();
+        let full = hex::encode0x(a);
+        out.fill("<a class=\"who\" href=\"{}/address/{}\" title=\"{}\">", &[&self.base, &full, &full]);
+        out.add(&html::position(a, "seat"));
+        match self.name(a) {
+            Some(n) => out.fill("<span>{}</span></a>", &[&n]),
+            None => out.fill("<span class=\"mono\">{}</span></a>", &[&html::short(a)]),
+        };
+        out
+    }
+}
+
+fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> String {
+    let mut p = Html::new();
+    let name = v.node.chain.lock().unwrap().config.name.clone();
+    p.raw("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
+    p.raw("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+    p.raw("<meta name=\"color-scheme\" content=\"light dark\">");
+    p.fill("<title>{} – Yin</title>", &[title]);
+    p.raw("<link rel=\"icon\" href=\"/ui/mark.svg\"><link rel=\"stylesheet\" href=\"/ui/style.css\">");
+    p.raw("<script src=\"/ui/live.js\" defer></script></head><body><header class=\"top\"><div class=\"in\">");
+    p.fill("<a class=\"brand\" href=\"{}/\">", &[&v.base]).raw(MARK);
+    p.raw("Yin</a>");
+    if name != "mainnet" {
+        p.fill("<span class=\"net\">{} network</span>", &[&name]);
+    }
+    p.raw("<nav>");
+    let first = path.split('/').nth(1).unwrap_or("");
+    let here = match first {
+        "block" => "blocks",
+        other => other,
+    };
+    let mut link = |to: &str, label: &str| {
+        let current = if here == to { "page" } else { "false" };
+        p.fill("<a href=\"{}/{}\" aria-current=\"{}\">{}</a>", &[&v.base, to, current, label]);
+    };
+    if v.owner {
+        link("node", "My node");
+        link("accounts", "Accounts");
+        link("mining", "Mining");
+        link("staking", "Staking");
+        link("network", "Network");
+    }
+    link("", "Explorer");
+    if !v.owner {
+        link("blocks", "Blocks");
+    }
+    link("validators", "Validators");
+    link("consensus", "Consensus");
+    p.fill("</nav><form class=\"find\" action=\"{}/search\" role=\"search\">", &[&v.base]);
+    p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction or address\" autocomplete=\"off\" ");
+    p.raw("spellcheck=\"false\"></form></div></header><main>");
+    for (field, class) in [("done", "good"), ("problem", "bad")] {
+        if !said.get(field).is_empty() {
+            p.fill("<p class=\"said {}\" role=\"status\">{}</p>", &[class, said.get(field)]);
+        }
+    }
+    p.add(main);
+    p.raw("</main><footer><div class=\"in\">");
+    p.fill("<span>{}</span><a href=\"/openrpc.json\">JSON-RPC methods</a>", &[crate::rpc::VERSION]);
+    p.raw("</div></footer></body></html>");
+    p.show()
+}
+
+/// Half a black stone and half a white one.
+const MARK: &str = "<svg class=\"mark\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"7\" \
+    fill=\"#dfae55\"/><circle cx=\"16\" cy=\"16\" r=\"11\" fill=\"#fbfaf6\"/><path d=\"M16 5a11 11 0 0 0 0 22z\" \
+    fill=\"#15150f\"/></svg>";
+
+fn found(kind: &'static str, body: String) -> Reply {
+    Reply { status: "200 OK", kind, location: None, body }
+}
+
+fn go(to: String) -> Reply {
+    Reply { status: "303 See Other", kind: "text/plain", location: Some(to), body: String::new() }
+}
+
+/// Splits the owner's prefix off a path. None if the secret is wrong.
+fn owner_path<'p>(node: &Node, path: &'p str) -> Option<(String, &'p str)> {
+    let secret = node.setup.control.as_ref()?;
+    let rest = path.strip_prefix("/ui/")?;
+    let (given, _) = rest.split_once('/').unwrap_or((rest, ""));
+    // Comparing hashes tells nothing about how much of a guess was right.
+    let hash = |s: &str| crate::crypto::keccak::keccak256(s.as_bytes());
+    if hash(given) != hash(secret) {
+        return None;
+    }
+    let base = format!("/ui/{}", secret);
+    Some((base, &path[4 + given.len()..]))
+}
+
+fn view<'a>(node: &'a Arc<Node>, base: String, owner: bool) -> View<'a> {
+    let mut own = Vec::new();
+    if owner {
+        for a in node.accounts.lock().unwrap().iter() {
+            own.push((a.signer.account(), a.name.clone()));
+        }
+    }
+    View { node, base, owner, now: chain::now(), own }
+}
+
+/// Answers a GET request.
+pub fn get(node: &Arc<Node>, target: &str) -> Reply {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    match path {
+        "/ui/style.css" => return found("text/css; charset=utf-8", format!("{}{}", CSS, NODE_CSS)),
+        "/ui/live.js" => return found("text/javascript; charset=utf-8", String::from(SCRIPT)),
+        "/ui/mark.svg" => {
+            return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
+        }
+        _ => {}
+    }
+    let (base, path, owner) = match owner_path(node, path) {
+        Some((base, "")) => return go(format!("{}/node", base)),
+        Some((base, rest)) => (base, rest, true),
+        None => (String::new(), path, false),
+    };
+    let v = view(node, base, owner);
+    let fields = Fields::read(query);
+    if path == "/search" {
+        if let Some(to) = explorer::search(&v, fields.get("q")) {
+            return go(format!("{}{}", v.base, to));
+        }
+    }
+    let page = match if owner { control::page(&v, path, &fields) } else { None } {
+        Some(p) => Some(p),
+        None => explorer::page(&v, path, &fields),
+    };
+    match page {
+        Some((title, main)) => found("text/html; charset=utf-8", layout(&v, &title, path, &main, &fields)),
+        None => {
+            let mut main = Html::new();
+            main.raw("<section class=\"band\"><h1>Nothing here</h1>");
+            main.raw("<p>This node knows no such block, transaction, address or page. If it is new, ");
+            main.raw("the node may not have it yet.</p></section>");
+            let body = layout(&v, "Nothing here", path, &main, &fields);
+            Reply { status: "404 Not Found", kind: "text/html; charset=utf-8", location: None, body }
+        }
+    }
+}
+
+/// Answers a form. Only the owner has any.
+pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
+    let (base, path) = match owner_path(node, path) {
+        Some(p) => p,
+        None => {
+            return Reply {
+                status: "403 Forbidden",
+                kind: "text/plain; charset=utf-8",
+                location: None,
+                body: String::from("Open the address that the node printed when it started."),
+            };
+        }
+    };
+    let fields = Fields::read(&String::from_utf8_lossy(body));
+    let v = view(node, base, true);
+    match control::act(&v, path, &fields) {
+        control::Done::Page(title, main) => {
+            found("text/html; charset=utf-8", layout(&v, &title, path, &main, &Fields(Vec::new())))
+        }
+        control::Done::Go(to, what) => go(format!("{}{}?done={}", v.base, to, encode(&what))),
+        control::Done::Failed(to, why) => go(format!("{}{}?problem={}", v.base, to, encode(&why))),
+    }
+}
