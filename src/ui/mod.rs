@@ -10,6 +10,7 @@
 mod control;
 mod explorer;
 mod time;
+mod validating;
 
 use crate::account::Address;
 use crate::html::{self, Html};

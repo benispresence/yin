@@ -22,13 +22,13 @@ use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::Env;
 use crate::pool::Pool;
 use crate::schedule;
-use crate::stake::{self, Finality, Validator, EPOCH, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
+use crate::stake::{self, Finality, Set, Validator, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
 use crate::state::{Account, Address, State, World};
 use crate::timestake;
 use crate::trie::{list_root, H256};
 use crate::tx::Tx;
 use crate::u256::U256;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -57,7 +57,10 @@ pub struct Entry {
     /// The difficulty of the latest proof of work.
     pub work: U256,
     pub finality: Finality,
-    pub validators: Arc<Vec<Validator>>,
+    /// The validators after it.
+    pub set: Arc<Set>,
+    /// The new coins that it made for its miner, or for all validators.
+    pub reward: U256,
     pub receipts: Vec<Receipt>,
 }
 
@@ -85,8 +88,10 @@ pub struct Chain {
     /// The highest justified checkpoint of any known block.
     pub justified: Checkpoint,
     pub pool: Pool,
-    votes: Vec<Vote>,
-    seen_votes: HashMap<(u32, u64), Vote>,
+    /// Votes that no block has yet, by their epochs and validators.
+    votes: BTreeMap<(u64, u32), Vote>,
+    /// The latest votes of each validator, to notice when two break a rule.
+    seen_votes: HashMap<u32, Vec<Vote>>,
     seen_headers: HashMap<(H256, u64, u64), (Header, Vec<u8>)>,
     evidence: Vec<Evidence>,
     file: Option<File>,
@@ -98,7 +103,10 @@ struct Ran {
     world: World,
     receipts: Vec<Receipt>,
     finality: Finality,
-    validators: Vec<Validator>,
+    set: Arc<Set>,
+    reward: U256,
+    /// If the block is a checkpoint, what the votes for it can earn.
+    pot: Option<U256>,
 }
 
 /// The difficulty after a block that took `elapsed` seconds. It moves in
@@ -157,6 +165,7 @@ impl Chain {
             requests: Payload::default().hash(),
         };
         let hash = header.hash();
+        let set = Arc::new(Set::read(world.get(&STAKING)));
         let block = Block { header, txs: Vec::new(), payload: Payload::default(), seal: Vec::new() };
         let entry = Entry {
             size: block.encode().len(),
@@ -164,8 +173,9 @@ impl Chain {
             hash,
             total_difficulty: U256::from_u64(config.difficulty),
             work: U256::from_u64(config.difficulty),
-            finality: Finality::genesis(hash),
-            validators: Arc::new(stake::read_validators(world.get(&STAKING))),
+            finality: Finality::genesis(hash, set.clone()),
+            set,
+            reward: U256::ZERO,
             receipts: Vec::new(),
         };
         let mut chain = Chain {
@@ -175,10 +185,10 @@ impl Chain {
             worlds: HashMap::new(),
             canonical: vec![hash],
             tx_index: HashMap::new(),
-            finalized: Checkpoint { number: 0, hash },
-            justified: Checkpoint { number: 0, hash },
+            finalized: Checkpoint { epoch: 0, number: 0, hash },
+            justified: Checkpoint { epoch: 0, number: 0, hash },
             pool: Pool::default(),
-            votes: Vec::new(),
+            votes: BTreeMap::new(),
             seen_votes: HashMap::new(),
             seen_headers: HashMap::new(),
             evidence: Vec::new(),
@@ -304,7 +314,7 @@ impl Chain {
     /// for as long as nobody has, miners make every block.
     pub fn is_stake_height(&self, parent: &Entry) -> bool {
         let height = parent.block.header.number + 1;
-        schedule::is_stake(height, self.config.transition) && !stake::active(&parent.validators, height).is_empty()
+        schedule::is_stake(height, self.config.transition) && !parent.set.is_empty()
     }
 
     /// Who may make a block after `parent` at a given time.
@@ -315,8 +325,7 @@ impl Chain {
             // Round r starts r + 1 slots after the parent.
             let round = (since / self.config.slot).checked_sub(1)?;
             let seed = self.ancestor(&parent.hash, height.saturating_sub(LOOKBACK))?;
-            let set = stake::active(&parent.validators, height);
-            let proposer = stake::proposer(&set, &seed, height, round)?.clone();
+            let proposer = parent.set.proposer(&seed, height, round)?.clone();
             return Some(Turn::Stake { round, proposer, difficulty: parent.work.shr(round).max(U256::ONE) });
         }
         if since == 0 {
@@ -389,51 +398,78 @@ impl Chain {
         Ok(())
     }
 
+    /// The contract of the validators after a block.
+    fn staking(&self, e: &Entry) -> Option<&Account> {
+        self.worlds.get(&e.hash)?.get(&STAKING)
+    }
+
     /// Whether a vote may go in the block after `parent`.
-    fn check_vote(&self, v: &Vote, parent: &Entry, finality: &Finality, set: &[Validator], trusted: bool) -> bool {
-        let voter = match set.iter().find(|x| x.index == v.validator) {
+    fn check_vote(&self, v: &Vote, parent: &Entry, finality: &Finality, trusted: bool) -> bool {
+        let voter = match finality.voter(v) {
             Some(x) => x,
             None => return false,
         };
+        // It may have been slashed since the checkpoint.
+        let free = || self.staking(parent).and_then(|s| stake::validator(s, v.validator)).is_some_and(|x| x.slashed == 0);
         finality.accepts(v)
-            && self.ancestor(&parent.hash, v.target.number) == Some(v.target.hash)
-            && (trusted || stake::verify_signature(&voter.key_hash, &v.message(self.config.chain_id), &v.signature))
+            && free()
+            && (trusted || stake::verify_signature(voter, &v.message(self.config.chain_id), &v.signature))
+    }
+
+    /// The validator that a block after `parent` can slash for some evidence.
+    /// The block may have ended the time in which that was possible.
+    fn guilty(&self, e: &Evidence, parent: &Entry, state: &mut State) -> Option<Validator> {
+        let v = stake::convict(e, self.staking(parent), self.config.chain_id)?;
+        stake::current(state, v.index).filter(|v| v.slashed == 0 && v.risk > 0)
     }
 
     /// Applies what comes after the transactions, and fills in the header.
+    /// `changed` are the validators whose part began or ended with this block.
     fn finish(
         &self,
         mut header: Header,
         payload: &Payload,
         parent: &Entry,
-        mut state: State,
-        receipts: Vec<Receipt>,
+        ran: (State, Vec<Receipt>, Vec<u32>),
         trusted: bool,
     ) -> Result<Ran, &'static str> {
+        let (mut state, receipts, mut changed) = ran;
         let mut finality = parent.finality.clone();
-        let set = stake::active(&parent.validators, header.number);
         for v in &payload.votes {
-            if !self.check_vote(v, parent, &finality, &set, trusted) {
+            if !self.check_vote(v, parent, &finality, trusted) {
                 return Err("invalid vote");
             }
-            finality.count(v, &set);
+            let earned = finality.count(v);
+            stake::pay_vote(&mut state, v, earned, &header.coinbase);
         }
-        let mut slashed: Vec<u32> = Vec::new();
         let used = receipts.last().map_or(0, |r| r.cumulative_gas);
         let mut burned = header.base_fee.wmul(U256::from_u64(used));
+        let today = timestake::today(&mut state);
         for e in &payload.evidence {
-            let v = stake::convict(e, &parent.validators, self.config.chain_id).ok_or("invalid evidence")?;
-            // A block may also hold the exit or the end of this validator.
-            let now = state.sload(&STAKING, &stake::validator_slot(v.index, 1));
-            if slashed.contains(&v.index) || now != v.stake {
-                return Err("evidence against a validator with no stake");
-            }
-            stake::slash(&mut state, &v);
-            burned = burned.wadd(v.stake);
-            slashed.push(v.index);
+            let v = self.guilty(e, parent, &mut state).ok_or("invalid evidence")?;
+            burned = burned.wadd(stake::slash(&mut state, &v, today));
+            changed.push(v.index);
         }
-        state.credit(&header.coinbase, self.config.reward);
-        timestake::count_supply(&mut state, self.config.reward, burned);
+        let set = if changed.is_empty() {
+            parent.set.clone()
+        } else {
+            Arc::new(parent.set.updated(&changed, &mut state))
+        };
+        let mut reward = timestake::block_reward(&mut state, &self.config, header.number, header.timestamp);
+        if header.is_stake() {
+            // All validators share it, once they have voted.
+            reward = timestake::stakers_part(&mut state, reward, set.units);
+            stake::earn(&mut state, reward);
+        } else {
+            state.credit(&header.coinbase, reward);
+        }
+        let mut pot = None;
+        if header.number == finality.next {
+            let (amount, left) = stake::close_epoch(&mut state, finality.latest().epoch + 1);
+            burned = burned.wadd(left);
+            pot = Some(amount);
+        }
+        timestake::count_supply(&mut state, reward, burned);
         let world = state.commit();
         header.state_root = world.root();
         header.gas_used = used;
@@ -443,8 +479,7 @@ impl Chain {
         }
         let encoded: Vec<Vec<u8>> = receipts.iter().map(|r| r.encode()).collect();
         header.receipt_root = list_root(&encoded);
-        let validators = stake::read_validators(world.get(&STAKING));
-        Ok(Ran { header, world, receipts, finality, validators })
+        Ok(Ran { header, world, receipts, finality, set, reward, pot })
     }
 
     /// Checks a block and adds it. Returns whether it is the new head.
@@ -470,7 +505,7 @@ impl Chain {
         let h = &block.header;
         let env = self.env(&parent, h.coinbase, h.timestamp, h.gas_limit);
         let mut state = State::new(world);
-        timestake::open_day(&mut state, &self.config, h.timestamp);
+        let changed = timestake::open_day(&mut state, h.timestamp);
         let mut receipts: Vec<Receipt> = Vec::new();
         let mut used = 0;
         for tx in &block.txs {
@@ -480,7 +515,7 @@ impl Chain {
             receipts.push(receipt(tx, done, used));
         }
         let ran = self
-            .finish(h.clone(), &block.payload, &parent, state, receipts, trusted)
+            .finish(h.clone(), &block.payload, &parent, (state, receipts, changed), trusted)
             .map_err(Refused::Invalid)?;
         if ran.header != *h {
             return Err(Refused::Invalid(if ran.header.state_root != h.state_root {
@@ -489,14 +524,19 @@ impl Chain {
                 "invalid gas used, receipt root or bloom"
             }));
         }
+        let mut finality = ran.finality;
+        if let Some(pot) = ran.pot {
+            finality.close(h.number, hash, ran.set.clone(), pot);
+        }
         let total_difficulty = parent.total_difficulty.wadd(h.difficulty);
         let entry = Arc::new(Entry {
             work: if h.is_stake() { parent.work } else { h.difficulty },
             size: encoded.len(),
             hash,
             total_difficulty,
-            finality: ran.finality,
-            validators: Arc::new(ran.validators),
+            finality,
+            set: ran.set,
+            reward: ran.reward,
             receipts: ran.receipts,
             block,
         });
@@ -509,7 +549,7 @@ impl Chain {
         }
         self.entries.insert(hash, entry.clone());
         self.worlds.insert(hash, ran.world);
-        if entry.finality.justified.number > self.justified.number {
+        if entry.finality.justified.epoch > self.justified.epoch {
             self.justified = entry.finality.justified;
         }
         let head = self.head();
@@ -565,7 +605,7 @@ impl Chain {
             }
         }
         let height = entry.block.header.number;
-        if entry.finality.finalized.number > self.finalized.number {
+        if entry.finality.finalized.epoch > self.finalized.epoch {
             self.finalized = entry.finality.finalized;
         }
         let world = self.worlds[&entry.hash].clone();
@@ -574,13 +614,15 @@ impl Chain {
             let account = world.get(&tx.sender).cloned().unwrap_or_else(Account::empty);
             crate::evm::frames::check_sender(tx, &account, time).is_ok()
         });
-        self.votes.retain(|v| entry.finality.accepts(v));
-        let floor = self.finalized.number;
-        self.seen_votes.retain(|(_, target), _| *target + 8 * EPOCH > floor);
+        self.votes.retain(|_, v| entry.finality.accepts(v));
+        let floor = self.finalized.epoch;
+        for list in self.seen_votes.values_mut() {
+            list.retain(|v| v.target.epoch + 8 > floor);
+        }
+        self.seen_votes.retain(|_, list| !list.is_empty());
         self.seen_headers.retain(|(_, number, _), _| *number + 1024 > height);
-        let validators = entry.validators.clone();
         let chain_id = self.config.chain_id;
-        self.evidence.retain(|e| stake::convict(e, &validators, chain_id).is_some());
+        self.evidence.retain(|e| stake::convict(e, world.get(&STAKING), chain_id).is_some());
         if !self.archive && height > KEPT_STATES && height % 64 == 0 {
             let entries = &self.entries;
             self.worlds.retain(|h, _| entries[h].block.header.number + KEPT_STATES > height);
@@ -634,7 +676,7 @@ impl Chain {
     fn note_evidence(&mut self, e: Evidence) {
         if self.evidence.len() < 64
             && !self.evidence.contains(&e)
-            && stake::convict(&e, &self.head().validators, self.config.chain_id).is_some()
+            && stake::convict(&e, self.head_world().get(&STAKING), self.config.chain_id).is_some()
         {
             self.evidence.push(e);
         }
@@ -644,64 +686,51 @@ impl Chain {
     /// new, in which case it is worth passing on.
     pub fn add_vote(&mut self, vote: Vote) -> bool {
         let head = self.head();
-        if self.votes.contains(&vote) {
+        let key = (vote.target.epoch, vote.validator);
+        if self.votes.get(&key) == Some(&vote) {
             return false;
         }
-        if self.seen_votes.get(&(vote.validator, vote.target.number)) == Some(&vote) {
-            // It came before the block that lets it count. No need to check
-            // the signature again.
-            let useful = self.votes.len() < 1024 && head.finality.accepts(&vote);
-            if useful {
-                self.votes.push(vote);
+        // A vote can come before the block that lets it count. When it comes
+        // again, there is no need to check the signature again.
+        if !self.seen_votes.get(&vote.validator).is_some_and(|list| list.contains(&vote)) {
+            let voter = match head.finality.voter(&vote).or_else(|| head.set.get(vote.validator)) {
+                Some(v) => v,
+                None => return false,
+            };
+            let far = vote.target.epoch > head.finality.latest().epoch + 2;
+            if far || !stake::verify_signature(voter, &vote.message(self.config.chain_id), &vote.signature) {
+                return false;
             }
-            return useful;
-        }
-        let set = stake::active(&head.validators, head.block.header.number + 1);
-        let voter = match set.iter().find(|v| v.index == vote.validator) {
-            Some(v) => v,
-            None => return false,
-        };
-        let far = vote.target.number > head.block.header.number + EPOCH;
-        if far || !stake::verify_signature(&voter.key_hash, &vote.message(self.config.chain_id), &vote.signature) {
-            return false;
-        }
-        let mut rivals = Vec::new();
-        for (key, other) in &self.seen_votes {
-            if key.0 == vote.validator && stake::conflict(other, &vote) {
-                rivals.push(other.clone());
+            let earlier = self.seen_votes.entry(vote.validator).or_default();
+            let rivals: Vec<Vote> = earlier.iter().filter(|other| stake::conflict(other, &vote)).cloned().collect();
+            if earlier.len() < 64 {
+                earlier.push(vote.clone());
+            }
+            for other in rivals {
+                self.note_evidence(Evidence::Votes(Box::new(other), Box::new(vote.clone())));
             }
         }
-        for other in rivals {
-            self.note_evidence(Evidence::Votes(Box::new(other), Box::new(vote.clone())));
+        let room = self.votes.len() < 1024 + 2 * head.set.len() && !self.votes.contains_key(&key);
+        let useful = room && head.finality.accepts(&vote);
+        if useful {
+            self.votes.insert(key, vote);
         }
-        self.seen_votes.insert((vote.validator, vote.target.number), vote.clone());
-        if self.votes.len() < 1024 && head.finality.accepts(&vote) {
-            self.votes.push(vote);
-            return true;
-        }
-        false
+        useful
     }
 
     pub fn pending_votes(&self) -> Vec<Vote> {
-        self.votes.clone()
+        self.votes.values().cloned().collect()
     }
 
     pub fn evidence_count(&self) -> usize {
         self.evidence.len()
     }
 
-    /// The vote that a validator should sign now: from the justified
-    /// checkpoint to the latest one.
+    /// The vote that a validator should sign now. A few blocks on top of the
+    /// checkpoint make it unlikely that a fork replaces it.
     pub fn ballot(&self, validator: u32) -> Option<Vote> {
         let head = self.head();
-        let f = &head.finality;
-        // A few blocks on top make it unlikely that a fork replaces the target.
-        let number = head.block.header.number.saturating_sub(VOTE_DEPTH) / EPOCH * EPOCH;
-        if number <= f.justified.number {
-            return None;
-        }
-        let target = Checkpoint { number, hash: self.ancestor(&head.hash, number)? };
-        Some(Vote { validator, source: f.justified, target, signature: Vec::new() })
+        head.finality.ballot(validator, head.block.header.number, VOTE_DEPTH)
     }
 
     /// Makes a block after the head, without its seal, from the pool.
@@ -718,23 +747,22 @@ impl Chain {
         };
         let env = self.env(&parent, coinbase, timestamp, p.gas_limit);
         let mut state = State::new(self.worlds.get(&parent.hash)?.clone());
-        timestake::open_day(&mut state, &self.config, timestamp);
+        let changed = timestake::open_day(&mut state, timestamp);
         let (txs, receipts) = self.pick(&mut state, &env);
 
-        let set = stake::active(&parent.validators, env.number);
         let mut finality = parent.finality.clone();
         let mut payload = Payload::default();
-        for v in &self.votes {
-            if payload.votes.len() < MAX_VOTES && self.check_vote(v, &parent, &finality, &set, true) {
-                finality.count(v, &set);
+        // The latest checkpoint matters most.
+        for v in self.votes.values().rev() {
+            if payload.votes.len() < MAX_VOTES && self.check_vote(v, &parent, &finality, true) {
+                finality.count(v);
                 payload.votes.push(v.clone());
             }
         }
         let mut guilty = Vec::new();
         for e in &self.evidence {
-            if let Some(v) = stake::convict(e, &parent.validators, self.config.chain_id) {
-                let now = state.sload(&STAKING, &stake::validator_slot(v.index, 1));
-                if payload.evidence.len() < MAX_EVIDENCE && !guilty.contains(&v.index) && now == v.stake {
+            if let Some(v) = self.guilty(e, &parent, &mut state) {
+                if payload.evidence.len() < MAX_EVIDENCE && !guilty.contains(&v.index) {
                     guilty.push(v.index);
                     payload.evidence.push(e.clone());
                 }
@@ -761,7 +789,7 @@ impl Chain {
             base_fee: env.base_fee,
             requests: payload.hash(),
         };
-        let ran = self.finish(header, &payload, &parent, state, receipts, true).ok()?;
+        let ran = self.finish(header, &payload, &parent, (state, receipts, changed), true).ok()?;
         Some(Block { header: ran.header, txs, payload, seal: Vec::new() })
     }
 

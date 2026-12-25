@@ -176,6 +176,19 @@ try {
   await until(async () => /2 YIN for 3.641 days/.test(await text()), "the stake in the list");
   await keep("stakes");
   check(true, "the phone starts a time stake");
+  await press("one");
+  await press("lend");
+  await fill("join", { validator: "2", bond: "" });
+  await shows("all of it is burned");
+  await keep("lend");
+  await press("sign");
+  await until(async () => (await rpc("yin_bonds", me))[0]?.validator === "0x2", "the bond");
+  await press("go", "stakes");
+  await until(async () => /validator 2/.test(await text()), "the validator in the list");
+  await press("one");
+  await shows("Bond");
+  await keep("one");
+  check(true, "and lends it to a validator");
 
   // Android may stop an app at any time.
   shell("am", "force-stop", "yin.wallet");
@@ -185,7 +198,7 @@ try {
   await keep("unlock");
   check(true, "a wallet that Android stopped is locked");
   await fill("unlock", { password });
-  await shows("Started a time stake", 40);
+  await shows("Lent a time stake", 40);
   check(true, "the password opens it, and nothing is lost");
   const fits = await run(() => document.documentElement.scrollWidth <= innerWidth);
   check(fits, "nothing scrolls sideways");

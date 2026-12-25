@@ -44,6 +44,7 @@ mod ui;
 mod wallet;
 mod wide;
 
+use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::keys::Signer;
 use crate::node::{Owned, Running};
@@ -64,7 +65,8 @@ yin - the client of the Yin blockchain
     --threads N                     mine with N threads (default 1 with --mine)
     --dag                           use the full Ethash dataset (over 1 GB) for faster mining
     --validator KEYFILE             propose and vote with this key (can be repeated)
-    --fees ADDRESS                  where a validator's rewards go (default: the --mine address)
+    --fees ADDRESS                  where the tips of a validator's blocks go (default: the --mine
+                                    address)
     --account KEYFILE               let programs on this computer spend from this key's account
                                     with eth_sendTransaction (can be repeated)
     --rpc HOST:PORT                 JSON-RPC (default 127.0.0.1:8545)
@@ -85,7 +87,9 @@ yin - the client of the Yin blockchain
   yin key restore FILE [--account N]
                                     make the key file of an account of the wallet app, from the
                                     recovery phrase on standard input (N counts from 1)
-  yin key show FILE                 show its address, its hash for staking and what it has left
+  yin key show FILE [--operator ADDRESS]
+                                    show its address, what it has left, and the hash with which
+                                    this account can register it as a validator's key
   yin send --key FILE --to ADDRESS [--value WEI] [--data HEX] [--gas N] [--rpc URL]
                                     send coins or call a contract
   yin send --key FILE --create HEX [--value WEI] [--gas N] [--rpc URL]
@@ -306,22 +310,28 @@ fn run(mut o: Options) -> Result<(), String> {
     Ok(())
 }
 
-fn show_key(signer: &Signer) {
+/// `operator` is the account that is to register the key as a validator's.
+fn show_key(signer: &Signer, operator: Address) {
     println!("address     {}", hex::encode0x(&signer.account()));
     println!("public key  {}", hex::encode0x(&signer.public()));
-    println!("key hash    {}", hex::encode0x(&signer.key_hash()));
+    println!("key hash    {} for operator {}", hex::encode0x(&signer.key_hash(&operator)), hex::encode0x(&operator));
     println!("signatures  {} left", signer.remaining());
 }
 
 fn key(mut o: Options) -> Result<(), String> {
     let validator = o.flag("--validator");
     let number = o.number("--account", 1)?;
+    let operator = match o.value("--operator")? {
+        Some(a) => Some(hex::address(&a).ok_or("--operator needs an address")?),
+        None => None,
+    };
+    let show = |signer: &Signer| show_key(signer, operator.unwrap_or(signer.account()));
     let command: Vec<&str> = o.args.iter().map(|a| a.as_str()).collect();
     match command[..] {
         ["new", path] => {
             let seed = keys::random().map_err(|e| format!("no randomness: {}", e))?;
             let profile = if validator { Profile::Automated } else { Profile::Standard };
-            show_key(&Signer::create(path, seed, profile)?);
+            show(&Signer::create(path, seed, profile)?);
             println!("Keep one copy in use only: the file counts signatures, and two copies would lose count.");
             Ok(())
         }
@@ -330,11 +340,11 @@ fn key(mut o: Options) -> Result<(), String> {
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut words).map_err(|e| format!("no words: {}", e))?;
             let entropy = phrase::decode(&words)?;
             let index = number.checked_sub(1).and_then(|i| u32::try_from(i).ok()).ok_or("accounts count from 1")?;
-            show_key(&Signer::create(path, phrase::seed(&entropy, index), Profile::Standard)?);
+            show(&Signer::create(path, phrase::seed(&entropy, index), Profile::Standard)?);
             Ok(())
         }
         ["show", path] => {
-            show_key(&Signer::open(path)?);
+            show(&Signer::open(path)?);
             Ok(())
         }
         _ => Err(String::from(USAGE)),

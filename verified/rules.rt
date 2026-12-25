@@ -1,8 +1,19 @@
 //! The rules that keep the chain's promises, as functions of plain numbers.
 //! `verified/` holds these functions with their contracts, and the proofs.
 
-/// The blocks between two checkpoints.
+/// The least number of blocks between two checkpoints.
 pub const EPOCH: u64 = 32;
+/// The most votes of a block.
+pub const MAX_VOTES: u64 = 64;
+
+/// The blocks from a checkpoint to the next one, by the number of validators.
+/// There is room for every vote twice.
+#[total]
+pub fn epoch_blocks(validators: u64) -> u64
+    ensures { result ≡ specs.epoch_blocks validators }
+{
+    EPOCH * (validators / (EPOCH * MAX_VOTES / 2) + 1)
+}
 
 /// Whether `votes` is at least two thirds of `all`, without rounding.
 #[total]
@@ -12,17 +23,18 @@ pub fn two_thirds(votes: u128, all: u128) -> bool
     votes >= all - all / 3
 }
 
-/// Whether a vote from `source` to `target` makes its source final: only if
-/// the target is the very next checkpoint.
+/// Whether a vote from epoch `source` to epoch `target` makes its source final:
+/// only if the target is the very next checkpoint.
 #[total]
 pub fn finalizes(source: u64, target: u64) -> bool
-    ensures { (result ≡ true) ↔ (target ≡ source + 32) }
+    ensures { (result ≡ true) ↔ (target ≡ source + 1) }
 {
-    target > source && target - source == EPOCH
+    target > source && target - source == 1
 }
 
-/// Whether one validator may be slashed for two votes: they have different
-/// targets at one height, or one surrounds the other.
+/// Whether one validator may be slashed for two votes, by the epochs of their
+/// checkpoints: they have different targets for one epoch, or one surrounds the
+/// other.
 #[total]
 pub fn votes_clash(source: u64, target: u64, other_source: u64, other_target: u64, same_target: bool) -> bool
     ensures { (result ≡ true) ↔ specs.Clash source target other_source other_target same_target }
@@ -106,11 +118,25 @@ pub fn weight(days: u64) -> u64
     }
 }
 
-/// The reward of all time stakes for one day: 3.69% of the supply for each 364
-/// days, as in HEX. The product can't overflow, as it is made in two parts.
+/// The most that a day can make for the time stakes, by all coins that there
+/// are at its beginning. The blocks of the day can make twice as much. So a day
+/// adds at most 99 millionths, and 366 days at most 3.69%. The product can't
+/// overflow, as it is made in two parts.
 #[total]
-pub fn day_reward(supply: u128) -> u128
-    ensures { result ≡ specs.day_reward supply }
+pub fn day_part(supply: u128) -> u128
+    ensures { result ≡ specs.day_part supply }
 {
-    supply / 100_448_995 * 10_000 + supply % 100_448_995 * 10_000 / 100_448_995
+    supply / 1_000_000 * 33 + supply % 1_000_000 * 33 / 1_000_000
+}
+
+/// What a block of the launch makes on top: `first` for the first ones, and less
+/// with each block, until the transition is over.
+#[total]
+pub fn launch(height: u64, transition: u64, first: u64) -> u128
+    ensures { result ≡ specs.launch height transition first }
+{
+    if height >= transition {
+        return 0;
+    }
+    first as u128 * (transition - height) as u128 / transition as u128
 }

@@ -4,8 +4,11 @@ Yin is an Ethereum fork with a hybrid consensus. It starts with 100% proof of wo
 year, to an even split: half of the blocks from miners and half from stakers. Every account and every validator uses a
 post-quantum key. There is no other kind.
 
-Coins can also be [staked for time](docs/TIME_STAKING.md), from 1 to 5555 days, with no computer to run. Longer pays
-better.
+Coins can be [staked for time](docs/TIME_STAKING.md), from 1 to 5555 days, with no computer to run. Longer pays better. Such a
+stake is an NFT, and with a bond on top it can also [validate](docs/CONSENSUS.md#validating) and earn from blocks.
+
+All new coins together, for mining, validating and time stakes, are [at most 3.69% a year](docs/CONSENSUS.md#new-coins) once
+the first year is over.
 
 One program, `yin`, is the whole node: execution, consensus, miner, validator, JSON-RPC, a block explorer, and pages to
 control it all in a browser. A [wallet](docs/WALLET.md) comes with it, as a browser extension and as an Android app.
@@ -113,15 +116,29 @@ always fail.
 ```sh
 yin run --mine 0xYOU --threads 8 --dag       # mine with the CPU; 0xYOU must be from `yin key`
 yin run --mine 0xYOU --threads 0             # serve eth_getWork to an Ethash miner
+```
 
-yin key new validator.key --validator        # takes some minutes
-cast send --unlocked --from 0xYOU 0x0000000000000000000000000000000000000946 'stake(bytes32)' KEY_HASH --value 32ether
+A validator needs a time stake of 364 days or more, and a bond of a quarter of its amount, at least 32 YIN. The easiest way is
+the page "Validating" of your node. On the command line:
+
+```sh
+TIME=0x0000000000000000000000000000000000000947
+STAKING=0x0000000000000000000000000000000000000946
+yin key new validator.key --validator                   # takes some minutes
+yin key show validator.key --operator 0xYOU             # prints the key hash for this account
+cast send --unlocked --from 0xYOU $TIME 'stakeStart(uint256)' 5555 --value 1000ether
+cast rpc yin_timeStakes 0xYOU                           # prints the stake's ID
+cast send --unlocked --from 0xYOU $STAKING 'register(bytes32,uint256,uint256)' KEY_HASH FEE_BPS ID --value 250ether
 yin run --validator validator.key --fees 0xYOU
 ```
 
-A validator starts 128 blocks after its deposit. `requestExit` and `withdraw` in
-[YinStaking.sol](contracts/YinStaking.sol) return the stake after about a week. Signing two blocks for one turn, or two
-conflicting votes, burns all of it, so never run one key on two machines.
+It begins two days later. Without a computer that is always on, lend the stake to somebody else's validator with
+`join(uint256,uint256)`: its number, and your stake's ID. `claim` pays out what the stake has earned from blocks, `leave` stops,
+and `withdraw` returns the bond seven days after that.
+
+> **Signing two blocks for one turn, or two conflicting votes, burns every bond behind the validator,** the lent ones too. So
+> never run one key on two machines. The time stakes themselves can't be burned.
+
 [docs/CONSENSUS.md](docs/CONSENSUS.md) explains the rules.
 
 ## Stake for time
@@ -136,8 +153,8 @@ cast rpc yin_timeStakes 0xYOU
 cast send --unlocked --from 0xYOU $TIME 'stakeEnd(uint256)' ID
 ```
 
-> **Ending a stake early costs a penalty that can take part of your coins.** So does forgetting it: from 14 days after its
-> end, it loses a 700th of its value each day.
+> **Ending a stake early costs a penalty that can take part of your coins.** One that has validated can't end early at all. And
+> don't forget it: from 14 days after its end, it loses a 700th of its value each day.
 
 One long stake never gets less than the same coins staked short again and again. That is proved, under the assumptions in
 [docs/TIME_STAKING.md](docs/TIME_STAKING.md), which also has all the rules.
@@ -155,7 +172,9 @@ One long stake never gets less than the same coins staked short again and again.
   are refused. Everything else passes Ethereum's Osaka state tests: 18,167 pass, and all 1,350 failures are in these.
 - **The whole chain is in memory,** and a restart executes every block again. That is fine for a test network and not
   for years of blocks. There is no snapshot sync.
-- **At most 128 validators are active,** those with the most stake, since post-quantum votes can't be aggregated yet.
+- **More validators make finality slower.** Post-quantum votes can't be merged into one yet, so blocks carry them all. Up to
+  1,023 validators, a block is final in under 20 minutes, and with 100,000 it takes about a day.
+- **Only bonds can be burned,** a quarter of what is staked. That is kinder to stakers, and makes an attack cheaper.
 - **Peers have to be named** with `--peer`. There are no bootstrap nodes.
 - **No WebSocket,** so `eth_subscribe` is missing. Polling and filters work. So are the `debug_` and `trace_` methods.
 - **The consensus is new.** It joins two well-known designs. The proofs cover its schedule and its finality, but not how
@@ -169,10 +188,11 @@ These are my defaults, in [src/config.rs](src/config.rs). Each change makes anot
 | | Default |
 |---|---|
 | Chain ID | 946, which was free on chainid.network in December 2026 |
-| Genesis | 2027-01-01 00:00 UTC. No block can be mined before it |
+| Genesis | 2027-03-01 00:00 UTC. No block can be mined before it |
 | Block time | 12 seconds |
-| Reward | 2 YIN for each block, mined or staked, without an end; base fees are burned |
-| Time staking | Up to 3.69% of all coins for each 364 days, new, and less when few stake |
+| New coins | At most 3.69% a year: a third each for miners, validators and time stakes, once half of the blocks are staked. Base fees are burned |
+| Launch | On top in the first year: 4 YIN for each block, falling evenly to 0. That is at most 5.26 million YIN |
+| Bond | A quarter of the time stake, and at least 32 YIN to run a validator |
 | Premine | None |
 | First difficulty | 2^24 hashes, about 1.4 MH/s at 12 seconds |
 
@@ -186,6 +206,7 @@ scripts/prove.sh wallet         # the proof of the wallet
 tests/network.sh                # three nodes that have to agree, in about a minute
 tests/tools.sh                  # Foundry, time stakes, key files, and what must be refused
 tests/pages.sh                  # the explorer, and controls that only the owner can use
+tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
 tests/extension.mjs             # the browser extension, in a real Chrome
 tests/android.mjs               # the Android app, on an emulator or a phone

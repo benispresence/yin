@@ -6,7 +6,6 @@
 //! has moved, and stops.
 
 use crate::block::Vote;
-use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::json;
 use crate::trie::H256;
@@ -25,7 +24,7 @@ pub struct Signer {
     used: u64,
     /// The count that the file has.
     saved: u64,
-    /// The source and target of the latest vote.
+    /// The epochs of the source and target of the latest vote.
     voted: (u64, u64),
     /// The height and round of the latest proposal.
     proposed: (u64, u64),
@@ -117,7 +116,8 @@ impl Signer {
             path: Some(String::from(path)),
             used: field("used")?,
             saved: field("used")?,
-            voted: (field("votedSource")?, field("votedTarget")?),
+            // Older files have the heights of votes that no longer count.
+            voted: (field("sourceEpoch").unwrap_or(0), field("targetEpoch").unwrap_or(0)),
             proposed: (field("proposedHeight")?, field("proposedRound")?),
             seed,
             account,
@@ -144,8 +144,8 @@ impl Signer {
             ("account", json::data(&self.account)),
             ("seed", json::data(&self.seed)),
             ("used", json::quantity(self.used)),
-            ("votedSource", json::quantity(self.voted.0)),
-            ("votedTarget", json::quantity(self.voted.1)),
+            ("sourceEpoch", json::quantity(self.voted.0)),
+            ("targetEpoch", json::quantity(self.voted.1)),
             ("proposedHeight", json::quantity(self.proposed.0)),
             ("proposedRound", json::quantity(self.proposed.1)),
         ]);
@@ -180,8 +180,9 @@ impl Signer {
         self.save()
     }
 
-    pub fn key_hash(&self) -> H256 {
-        keccak256(&self.key.public())
+    /// What stands for this key in the contract of the validators.
+    pub fn key_hash(&self, operator: &Address) -> H256 {
+        stake::key_hash(&self.key.public(), operator)
     }
 
     pub fn remaining(&self) -> u64 {
@@ -214,19 +215,18 @@ impl Signer {
 
     /// Signs a vote, unless it could conflict with an earlier one.
     pub fn sign_vote(&mut self, mut vote: Vote, chain_id: u64) -> Option<Result<Vote, String>> {
-        if !rules::may_vote(self.voted.0, self.voted.1, vote.source.number, vote.target.number) {
+        if !rules::may_vote(self.voted.0, self.voted.1, vote.source.epoch, vote.target.epoch) {
             return None;
         }
-        self.voted = (vote.source.number, vote.target.number);
+        self.voted = (vote.source.epoch, vote.target.epoch);
         Some(self.sign_with_key(&vote.message(chain_id)).map(|s| {
             vote.signature = s;
             vote
         }))
     }
 
-    /// This key's place among the validators that may act at `height`.
-    pub fn index(&self, all: &[stake::Validator], height: u64) -> Option<u32> {
-        let own = self.key_hash();
-        stake::active(all, height).iter().find(|v| v.key_hash == own).map(|v| v.index)
+    /// The validator that this key signs for.
+    pub fn index(&self, set: &stake::Set) -> Option<u32> {
+        set.find(&self.key.public()).map(|v| v.index)
     }
 }

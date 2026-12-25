@@ -25,25 +25,83 @@ difficulty bomb. Only proof-of-work blocks change it.
 ## Proof of stake
 
 - **Turns.** Round r of a height starts 12(r + 1) seconds after the parent. Each round has one proposer, drawn with a
-  chance in proportion to stake. The seed is the hash of the block 64 heights before.
+  chance in proportion to the bonds. The seed is the hash of the block 64 heights before.
 - **Weight.** A proof-of-stake block counts as much total difficulty as the latest proof of work, halved for each round
   that was missed. After 64 missed rounds, miners may fill the height.
-- **Votes.** Every 32nd block is a checkpoint. Validators vote from the latest justified checkpoint to the latest one.
-  The rule is Casper FFG, as in Ethereum's proof of stake: two thirds of the stake justify the target, and a checkpoint is
-  final once the very next one is justified directly from it. With all validators online, a block is final after 2 to 3
-  checkpoints.
+- **Votes.** Every 32nd block is a checkpoint, or fewer with [many validators](#no-limit-on-validators). Validators vote from
+  the latest justified checkpoint to the latest one. The rule is Casper FFG, as in Ethereum's proof of stake: two thirds of
+  the bonds justify the target, and a checkpoint is final once the very next one is justified directly from it. With all
+  validators online, a block is final after 2 to 3 checkpoints. Votes count checkpoints by their epochs.
 - **Fork choice.** The greatest total difficulty among the chains that hold the highest justified checkpoint. A node
   never leaves a finalized block.
-- **Slashing.** Two blocks for one turn, two votes for different targets at one height, or a vote that surrounds
-  another burn the whole stake. Any block can carry the evidence.
+- **Slashing.** Two blocks for one turn, two votes for different targets of one epoch, or a vote that surrounds another
+  burn all bonds behind the validator. Any block can carry the evidence.
 
 The header commits to the votes and the evidence through `requestsHash`. `extraData` starts with 1 for proof of work and
 2 for proof of stake. In a proof-of-stake header, `nonce` is the round and `mixHash` the proposer's index.
 
-## Time staking
+## Validating
 
-Staking for time has no part in making blocks or in finality. It is part of consensus in another way: the first block of
-each day ends the day before, which makes coins. [TIME_STAKING.md](TIME_STAKING.md) has the rules.
+It takes a [time stake](TIME_STAKING.md) of 364 days or more, and a bond on top.
+
+| | |
+|---|---|
+| The bond | At least a quarter of the staked amount, and at least 32 YIN for whoever runs the validator |
+| What it decides | Votes and turns. So nobody has more say than they can lose |
+| What the time stake decides | The pay, by its shares. The same amount for 5555 days gets 2.5 times as much as for 364 |
+| Lending | Anyone can put their time stake and bond behind somebody else's validator, for a fee that its operator sets once and can never change |
+| If the validator breaks a rule | All bonds behind it are burned, the lent ones too. The time stakes stay whole, but the operator's own can never validate again |
+| Beginning and leaving | Two days each |
+| The bond comes back | Seven days after leaving, so a late proof can still burn it |
+
+When the operator leaves, the validator closes for everybody behind it.
+
+**The pay** of the staked blocks is collected from one checkpoint to the next, and then goes to the validators whose votes for
+that checkpoint get into blocks, by their shares. An eighth of each vote's pay is for whoever makes the block that carries it,
+so that votes aren't left out. A vote has four checkpoints of time. What nobody voted for is burned: missing work lowers
+one's own pay and raises nobody else's. Proposers also get the tips of their blocks.
+
+The rules are in [YinStaking.sol](../contracts/YinStaking.sol), at `0x…0946`.
+
+## No limit on validators
+
+There can be any number of validators. Ethereum merges the votes of many into one signature, but no such method for
+post-quantum signatures is ready. So each vote stays by itself, about 7 KB, and a block has places for 64, or 440 KB. With more
+than 1,023 validators, checkpoints move apart: 32 blocks for every 1,024 validators or part of that. That way each vote
+always has room twice, which is proved.
+
+The price is time and space. A block is final after 2 to 3 checkpoints, so the wait grows with the validators:
+
+| Validators | Blocks between checkpoints | Final after about |
+|---|---|---|
+| up to 1,023 | 32 | 13 to 19 minutes |
+| 5,000 | 160 | 1 to 1.6 hours |
+| 100,000 | 3,136 | 21 to 31 hours |
+
+A test runs 1,100 validators until a checkpoint is final. More than that is not tried out.
+
+## New coins
+
+A day makes at most 99 millionths of all coins that there were at its beginning. In 366 days, that is at most 3.69%, for
+everything together:
+
+| | Of all coins, a day | A year | Once half of the blocks are staked, that is for |
+|---|---|---|---|
+| Blocks | 66 millionths | 2.4% | Miners and validators, half each |
+| Time stakes | 33 millionths | 1.2% | Everybody with a time stake, validating or not |
+
+- **Miners** get the pay of their blocks in full. The pot of a day is spread over its blocks, so faster blocks pay less each.
+- **Validators and time stakes** get less than their part, by the square root of how many shares they have of all that there
+  could be. [TIME_STAKING.md](TIME_STAKING.md#the-rules) has the table. The rest is never made.
+- **Burning** lowers the sum further: base fees, half of all penalties, bonds, and pay for missing votes.
+
+**The launch is the exception.** Yin starts without any coins, and 3.69% of nothing is nothing. So in the first year, each
+mined or staked block makes some more: 4 YIN at first, and evenly less with every block, down to 0 at block 2,628,000. That is
+at most 5.26 million YIN in all, and after it, the cap holds without exception.
+
+[`a_year_makes_at_most`](../verified/proofs/Coins.antt) proves the 3.69% for any chain of days that keep to the two limits.
+`a_year_stays_below_the_cap` runs a year with nearly all coins staked, and the node's tests compare the count of all coins
+with all balances after every block.
 
 ## Why not 3SF-mini
 
@@ -65,8 +123,11 @@ design, which has other rules around it.
 ## What to look at in an audit
 
 - A miner can throw away a block to change the lottery's seed 64 blocks later. That costs the block's reward.
-- The set of validators can change between a vote and its inclusion. The 128-block delays limit this, but the finality
-  proof is about one fixed set.
+- The set of validators changes from day to day. Each checkpoint keeps the set that it began with, but the finality proof is
+  about one fixed set.
+- An attacker risks only bonds, a quarter of what is staked. If whole stakes could burn, breaking finality would cost four
+  times as much.
+- Lending can gather many bonds behind few keys.
 - With few validators, finality rests on few keys. In the first weeks, treat it as an addition to proof of work.
 - Early on, the hash rate is small, and anyone who rents more can reorganize blocks that are not final.
 - A node that was offline for a long time should compare a recent block hash with someone it trusts.

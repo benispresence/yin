@@ -78,7 +78,52 @@ press("go", "stakes");
 out = press("unstake", "7");
 out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", [stake]);
 check(out.view.html.includes("5 YIN less than you staked") && out.view.html.includes('data-do="sign"'), "ending early warns");
-press("go", "home");
+// Validating with a time stake: lending it, what it earns, leaving, and the bond
+const quote = (rpc, ...more) => reply(rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x1", "0x6001", ...more);
+const staking = "0x" + "946".padStart(40, "0");
+const own = (bonds, more = {}) => {
+  out = press("go", "stakes");
+  return reply(out.rpc, "0x3b2", "0x8", hex(9e18), history, [{ ...stake, ...more }], bonds).view.html;
+};
+const called = () => JSON.parse(out.rpc.body)[1].params[0];
+own([]);
+check(press("one", "7").view.html.includes('data-do="lend"'), "a long stake can be lent");
+press("lend", "7");
+check(press("join", "", { validator: "3", bond: "1.2" }).view.html.includes("at least 1.25 YIN"), "the bond is a quarter");
+out = press("join", "", { validator: "3", bond: "" });
+check(called().to === staking && called().value === hex(125e16) && called().data === "0x79e66b46" + "3".padStart(64, "0") + "7".padStart(64, "0"), "the call that lends it");
+const validator = { index: "0x3", operator: other, keyHash: "0x" + "33".repeat(32), feeBps: "0x1f4", bond: hex(1e21), shares: hex(3e21), untilDay: "0xffffffffff", slashedDay: null, active: true };
+out = quote(out.rpc, [stake], [validator]);
+check(["Number 3 of", "active", "5% of what", "all of it is burned", 'data-do="sign"'].every((t) => out.view.html.includes(t)), "what lending means");
+const bond = { id: "0x7", validator: "0x3", operator: other, own: false, feeBps: "0x1f4", bond: hex(125e16), shares: hex(6e18), earned: hex(25e15), firstDay: "0x3", lastDay: "0x16d", lastTime: hex(1831507200), freeDay: "0x174", freeTime: hex(1832112000), state: "active" };
+let html = own([bond], { lockedUntilDay: "0x174" });
+check(html.includes("Validates with validator 3. +0.025 YIN") && !html.includes('data-do="unstake"'), "a stake that validates can't end early");
+html = press("one", "7").view.html;
+check(html.includes('data-do="claim"') && html.includes('data-do="leave"') && !html.includes('data-do="give"') && !html.includes('data-do="lend"'), "what it can do");
+for (const [name, state, selector, shown] of [
+  ["claim", "active", "0x379607f5", "+0.025 YIN"],
+  ["leave", "active", "0x67dfd4c9", "stops in two days"],
+  ["withdraw", "free", "0x2e1a7d4d", "+1.275 YIN"],
+  ["withdraw", "burned", "0x2e1a7d4d", "burned"],
+]) {
+  own([{ ...bond, state }], { lockedUntilDay: "0x174" });
+  check(press("one", "7").view.html.includes(`data-do="${name}"`), `the button to ${name}`);
+  out = press(name, "7");
+  check(called().to === staking && called().data === selector + "7".padStart(64, "0"), `the call to ${name}`);
+  out = quote(out.rpc, [{ ...bond, state }]);
+  check(out.view.html.includes(shown) && out.view.html.includes('data-do="sign"'), `what it means to ${name}`);
+}
+own([]);
+press("give", "7");
+check(press("hand", "", { to: me }).view.html.includes("your own address"), "nobody gives a stake to themselves");
+out = press("hand", "", { to: other });
+check(called().data === "0x23b872dd" + [me, other, "7"].map((x) => x.replace("0x", "").padStart(64, "0")).join(""), "the call that gives it away");
+out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x0", "0x", [stake]);
+check(["owns the coins", other, "never sent anything"].every((t) => out.view.html.includes(t)), "giving it away warns, and names who gets it");
+out = press("go", "home");
+const did = (to, name) => ({ hash: "0x" + "44".repeat(32), blockNumber: "0x6", timestamp: hex(now - 9), from: me, to, value: "0x0", nonce: "0x3", status: "0x1", hasData: true, function: name, transfers: [] });
+html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(staking, "0x379607f5"), did(staking.replace("946", "947"), "0x23b872dd")], next: null }).view.html;
+check(html.includes("Collected from blocks") && html.includes("Gave a time stake away"), "the history names them");
 press("account");
 check(tell({ type: "later", name: "account" }).save.accounts.length === 2, "a second account");
 press("lock");
@@ -112,6 +157,20 @@ check(reply(out.rpc, "0x" + "22".repeat(32)).answer.result.startsWith("0x"), "th
 out = tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to: "0x" + "947".padStart(40, "0"), value: hex(1e18), data: "0x675592ba" + "15b3".padStart(64, "0") }] } });
 out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", null, null, terms);
 check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's time stake is explained");
+// Websites can also want to lend it, take it, or begin a validator with it.
+const want2 = (to, data, value = "0x0") => tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to, value, data }] } });
+const w32 = (x) => x.replace("0x", "").padStart(64, "0");
+const time = staking.replace("946", "947");
+out = quote(want2(staking, "0x79e66b46" + w32("3") + w32("7"), hex(125e16)).rpc, null, null, [stake], [validator]);
+check(out.view.html.includes("all of it is burned"), "a website's lending is explained");
+out = quote(want2(time, "0xb88d4fde" + w32(me) + w32(other) + w32("7") + w32("80") + w32("0")).rpc, null, null, [stake]);
+check(out.view.html.includes("owns the coins") && out.view.html.includes(other), "a website that takes a stake is explained");
+out = quote(want2(time, "0x095ea7b3" + w32(other) + w32("7")).rpc, null, null);
+check(out.view.html.includes("time stake number 7"), "a website that may take a stake later is explained");
+out = quote(want2(staking, "0xc2d6b020" + "33".repeat(32) + w32("0") + w32("7"), hex(32e18)).rpc, null, null);
+check(out.view.html.includes("Only sign this if the key is yours"), "a website's validator is explained");
+// Numbers that don't fit must not stop it either.
+for (const [to, data] of [[time, "0x23b872dd" + "ff".repeat(96)], [staking, "0x79e66b46" + "ff".repeat(64)], [time, "0x675592ba" + "ff".repeat(32)], [time, "0x23b872dd" + "00".repeat(33)]]) quote(want2(to, data).rpc, null, null);
 // What nobody should send must not stop the wallet.
 for (const junk of [{}, { type: "http", id: 99, body: "[" }, { type: "do", name: "sign" }, { type: "provider" }, { type: "later", name: "first" }]) tell(junk);
 

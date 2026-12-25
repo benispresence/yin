@@ -7,6 +7,7 @@ use crate::evm::THREAD_STACK;
 use crate::keys::Signer;
 use crate::p2p::{self, Peer};
 use crate::rpc::Filter;
+use crate::stake::Set;
 use crate::state::Address;
 use crate::trie::H256;
 use crate::tx::Tx;
@@ -36,11 +37,13 @@ pub struct Running {
     pub signer: Signer,
     pub name: String,
     latest: Option<Vote>,
+    /// The validators among which this one was last looked for, and its index.
+    found: (Arc<Set>, Option<u32>),
 }
 
 impl Running {
     pub fn new(name: &str, signer: Signer) -> Running {
-        Running { signer, name: String::from(name), latest: None }
+        Running { signer, name: String::from(name), latest: None, found: (Arc::new(Set::default()), None) }
     }
 }
 
@@ -377,12 +380,15 @@ pub fn validate(node: Arc<Node>, extra: Vec<u8>) {
         let time = now();
         let repeat = time >= repeat_at;
         let coinbase = *node.fees.lock().unwrap();
-        for Running { signer, latest, .. } in node.validators.lock().unwrap().iter_mut() {
+        for Running { signer, latest, found, .. } in node.validators.lock().unwrap().iter_mut() {
             let chain = node.chain.lock().unwrap();
             let chain_id = chain.config.chain_id;
             let head = chain.head();
             let height = head.block.header.number + 1;
-            let index = match signer.index(&head.validators, height) {
+            if !Arc::ptr_eq(&found.0, &head.set) {
+                *found = (head.set.clone(), signer.index(&head.set));
+            }
+            let index = match found.1 {
                 Some(x) => x,
                 None => continue,
             };

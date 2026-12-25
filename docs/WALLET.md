@@ -55,9 +55,19 @@ which accounts are yours. It can't spend, and it can't change what you signed.
 
 ## Time stakes
 
-The tab "Stakes" shows what each stake has earned, and starts and ends them. Before you sign, the wallet asks the node what
-the stake would get, and says until when the coins are locked and what ending early costs. A website that asks for a time
-stake gets the same explanation. [TIME_STAKING.md](TIME_STAKING.md) has the rules.
+The tab "Stakes" shows what each stake has earned, and starts and ends them. "Open" shows one of them, with all that you can do
+with it:
+
+- **Lend it to a validator,** if it is for 364 days or more. You need the validator's number and a bond of a quarter of the
+  stake. If the validator breaks a rule, that bond is burned.
+- **Collect** what it has earned from blocks, **stop validating,** and **take the bond back** seven days later.
+- **Give it away.** Whoever gets it owns the coins in it.
+
+Running a validator of your own needs a node, so that is on the [node's page](CONSENSUS.md#validating) "Validating".
+
+Before you sign, the wallet asks the node what the transaction does, and says until when coins are locked, what ending early
+costs, and what can burn. Websites that ask for any of this get the same explanations. [TIME_STAKING.md](TIME_STAKING.md) has
+the rules.
 
 ## Websites
 

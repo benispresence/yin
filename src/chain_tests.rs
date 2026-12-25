@@ -4,19 +4,19 @@ use crate::block::{Block, Checkpoint, Evidence, Vote};
 use crate::chain::{Chain, Refused, Turn};
 use crate::config::{dev_account_seed, dev_seed, Config, COIN, YEAR};
 use crate::crypto::keccak::keccak256;
-use crate::crypto::leansphincs::{Profile, SIGNATURE_SIZE};
+use crate::crypto::leansphincs::{PrivateKey, Profile, SIGNATURE_SIZE};
 use crate::evm::frames::{check_public, check_sender};
 use crate::evm::interpreter::create_address;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::{Env, EXPIRY_VERIFIER, LEANSPHINCS_VERIFIER};
 use crate::keys::{sign_tx, Signer};
 use crate::rlp;
-use crate::stake::{self, Finality, Validator, EPOCH, STAKING};
+use crate::stake::{self, Finality, Set, Validator, STAKING};
 use crate::state::{Account, Address, State, World};
 use crate::timestake::{self, Totals, TIME};
 use crate::tx::{Frame, Tx, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
-use crate::{ethash, hex, rules, schedule, wallet};
+use crate::{ethash, hex, rules, schedule, shares, wallet};
 use std::sync::Arc;
 
 fn big(v: u64) -> U256 {
@@ -113,7 +113,15 @@ impl Net {
         // No block makes or loses a coin that the chain doesn't count.
         let mut coins = U256::ZERO;
         self.chain.head_world().accounts.each(|a| coins = coins.wadd(a.balance));
-        assert_eq!(self.time().supply, coins, "at block {}", self.chain.head().block.header.number);
+        let n = self.chain.head().block.header.number;
+        assert_eq!(self.time().supply, coins, "at block {}", n);
+        // Nor makes the chain more than 99 millionths a day, but for its launch.
+        let t = self.chain.config.transition;
+        let launch = (1..=n.min(t)).fold(0, |sum, h| sum + rules::launch(h, t, self.chain.config.launch));
+        let first = Totals::read(self.chain.config.genesis_world().get(&TIME)).unwrap().supply;
+        let made = coins.wsub(first).to_u128().filter(|m| *m < 1 << 100).unwrap_or(0).saturating_sub(launch);
+        let all = first.to_u128().unwrap() as f64 + launch as f64;
+        assert!(made as f64 <= all * (1.000_099f64.powi(self.time().today as i32) - 1.0), "at block {}", n);
         done
     }
 
@@ -243,18 +251,26 @@ fn a_double_vote_burns_the_stake() {
         let mut rogue = Signer::from_seed(dev_seed(2), Profile::Standard);
         let vote = Vote {
             validator: 2,
-            source: Checkpoint { number: 0, hash: zero },
-            target: Checkpoint { number: 32, hash: [7; 32] },
+            source: Checkpoint { epoch: 0, number: 0, hash: zero },
+            target: Checkpoint { epoch: 1, number: 32, hash: [7; 32] },
             signature: Vec::new(),
         };
-        assert_eq!(net.staked(), COIN.wmul(big(128)));
+        assert_eq!(net.chain.head().set.bond, COIN.wmul(big(4000)).to_u128().unwrap());
         assert_eq!(net.chain.evidence_count(), 0);
         net.chain.add_vote(rogue.sign_vote(vote, id).unwrap().unwrap());
         assert_eq!(net.chain.evidence_count(), 1);
+        let before = net.staked();
         net.run(1);
-        assert_eq!(net.chain.head().block.payload.evidence.len(), 1);
-        assert_eq!(net.staked(), COIN.wmul(big(96)));
-        assert!(net.chain.head().validators.iter().all(|v| v.index != 2));
+        let head = net.chain.head();
+        assert_eq!(head.block.payload.evidence.len(), 1);
+        assert_eq!(net.staked(), before.wadd(if head.block.header.is_stake() { head.reward } else { U256::ZERO }).wsub(COIN.wmul(big(1000))));
+        assert_eq!(head.set.bond, COIN.wmul(big(3000)).to_u128().unwrap());
+        assert!(head.set.get(2).is_none() && head.set.len() == 3);
+        let v = stake::validator(net.chain.head_world().get(&STAKING).unwrap(), 2).unwrap();
+        assert_eq!((v.bond, v.risk, v.slashed), (0, 0, net.time().today));
+        // Its time stake isn't touched.
+        let s = timestake::stake(net.chain.head_world().get(&TIME).unwrap(), 3).unwrap();
+        assert_eq!(s.amount, COIN.wmul(big(4000)));
         assert_eq!(net.chain.evidence_count(), 0);
         // The three that are left still finalize.
         net.signers[2] = Signer::from_seed(dev_seed(9), Profile::Standard);
@@ -279,8 +295,9 @@ fn a_double_proposal_burns_the_stake() {
         assert_eq!(net.add(first.clone()), Ok(true));
         assert_eq!(net.add(second.clone()), Ok(false));
         assert_eq!(net.chain.evidence_count(), 1);
+        let bond = net.chain.head().set.bond;
         net.run(1);
-        assert_eq!(net.staked(), COIN.wmul(big(96)));
+        assert_eq!(net.chain.head().set.bond, bond / 4 * 3);
         // The same block twice proves nothing.
         let e = Evidence::Headers(
             Box::new(first.header.clone()),
@@ -288,8 +305,9 @@ fn a_double_proposal_burns_the_stake() {
             Box::new(first.header.clone()),
             first.seal,
         );
-        let all = net.chain.at(1).unwrap().validators.clone();
-        assert!(stake::convict(&e, &all, net.chain.config.chain_id).is_none());
+        let hash = net.chain.at(1).unwrap().hash;
+        let staking = net.chain.world(&hash).unwrap().get(&STAKING);
+        assert!(stake::convict(&e, staking, net.chain.config.chain_id).is_none());
     });
 }
 
@@ -297,16 +315,17 @@ fn a_double_proposal_burns_the_stake() {
 fn which_votes_conflict() {
     let vote = |s: u64, t: u64, h: u8| Vote {
         validator: 1,
-        source: Checkpoint { number: s, hash: [0; 32] },
-        target: Checkpoint { number: t, hash: [h; 32] },
+        // Their heights say nothing: checkpoints can be further apart elsewhere.
+        source: Checkpoint { epoch: s, number: 900 - s, hash: [0; 32] },
+        target: Checkpoint { epoch: t, number: 700 - t, hash: [h; 32] },
         signature: Vec::new(),
     };
-    assert!(stake::conflict(&vote(0, 64, 1), &vote(0, 64, 2)));
-    assert!(stake::conflict(&vote(0, 128, 1), &vote(32, 96, 1)));
-    assert!(stake::conflict(&vote(32, 96, 1), &vote(0, 128, 1)));
-    assert!(!stake::conflict(&vote(0, 64, 1), &vote(0, 64, 1)));
-    assert!(!stake::conflict(&vote(0, 32, 1), &vote(32, 64, 1)));
-    assert!(!stake::conflict(&vote(0, 64, 1), &vote(0, 96, 1)));
+    assert!(stake::conflict(&vote(0, 2, 1), &vote(0, 2, 2)));
+    assert!(stake::conflict(&vote(0, 4, 1), &vote(1, 3, 1)));
+    assert!(stake::conflict(&vote(1, 3, 1), &vote(0, 4, 1)));
+    assert!(!stake::conflict(&vote(0, 2, 1), &vote(0, 2, 1)));
+    assert!(!stake::conflict(&vote(0, 1, 1), &vote(1, 2, 1)));
+    assert!(!stake::conflict(&vote(0, 2, 1), &vote(0, 3, 1)));
 }
 
 #[test]
@@ -758,83 +777,15 @@ fn the_full_dataset_agrees_with_the_cache() {
 
 // Staking
 
+fn coins(n: u64) -> U256 {
+    COIN.wmul(big(n))
+}
+
 /// A call from an account, as a wallet signs it.
 fn call(key: &mut Signer, chain_id: u64, nonce: u64, to: Address, value: U256, input: Vec<u8>) -> Tx {
-    let frames = wallet::call(&key.public(), Some(to), value, input, 300_000);
+    let frames = wallet::call(&key.public(), Some(to), value, input, 1_000_000);
     let mut tx = wallet::build(chain_id, key.account(), nonce, big(1), big(100_000_000_000), frames);
     sign_tx(&mut tx, &mut [key]).unwrap()
-}
-
-/// The call data of a function with up to one argument.
-fn call_data(signature: &str, argument: Option<U256>) -> Vec<u8> {
-    let mut out = crate::crypto::keccak::keccak256(signature.as_bytes())[..4].to_vec();
-    if let Some(a) = argument {
-        out.extend_from_slice(&a.to_be());
-    }
-    out
-}
-
-#[test]
-fn a_validator_joins_and_leaves() {
-    deep(|| {
-        // Without validators, miners make every block.
-        let chain = Chain::new(Config::dev(1, 12, 0), true);
-        let mut net = Net { chain, signers: vec![Signer::from_seed([3; 32], Profile::Standard)] };
-        net.run(5);
-        assert!((1..=5).all(|n| !net.chain.at(n).unwrap().block.header.is_stake()));
-
-        let (mut mine, mut other) = (key(ME), key(PAYER));
-        let id = net.chain.config.chain_id;
-        let me = owner(ME);
-        let key_hash = U256::from_be(&net.signers[0].key_hash());
-        let stake = COIN.wmul(big(40));
-        let join = call(&mut mine, id, 0, STAKING, stake, call_data("stake(bytes32)", Some(key_hash)));
-        assert_eq!(join.sender, me);
-        net.chain.submit(join).unwrap();
-        net.run(1);
-        assert!(net.chain.head().receipts[0].success);
-        let v = net.chain.head().validators[0].clone();
-        assert_eq!((v.index, v.owner, v.stake, v.activation, v.exit), (0, me, stake, 6 + 128, 0));
-        assert_eq!(U256::from_be(&v.key_hash), key_hash);
-
-        net.run(127);
-        assert!((1..=133).all(|n| !net.chain.at(n).unwrap().block.header.is_stake()));
-        net.run(100);
-        assert!((134..=233).all(|n| net.chain.at(n).unwrap().block.header.is_stake() == schedule::is_stake(n, 1)));
-        assert!(net.chain.finalized.number >= 160);
-
-        // Only the owner may ask to leave.
-        let leave = call_data("requestExit(uint256)", Some(U256::ZERO));
-        net.chain.submit(call(&mut other, id, 0, STAKING, U256::ZERO, leave.clone())).unwrap();
-        net.chain.submit(call(&mut mine, id, 1, STAKING, U256::ZERO, leave)).unwrap();
-        net.run(1);
-        let e = net.chain.head();
-        for (tx, r) in e.block.txs.iter().zip(e.receipts.iter()) {
-            assert_eq!(r.success, tx.sender == me);
-        }
-        assert_eq!(e.validators[0].exit, 234 + 128);
-        net.run(140);
-        let after = net.chain.at(363).unwrap();
-        assert!(!after.block.header.is_stake() && !net.chain.at(364).unwrap().block.header.is_stake());
-
-        // The stake comes back about a week later, and only once.
-        let mut withdraw =
-            |n| call(&mut mine, id, n, STAKING, U256::ZERO, call_data("withdraw(uint256)", Some(U256::ZERO)));
-        let head = net.chain.head();
-        let mut env = net.chain.env(&head, [0; 20], head.block.header.timestamp + 12, 30_000_000);
-        let mut state = State::new(net.chain.head_world().clone());
-        env.number = 362 + 50400 - 1;
-        assert!(!execute(&mut state, &env, &withdraw(2), Checks::Full).unwrap().success);
-        env.number += 1;
-        let before = state.balance(&me);
-        let done = execute(&mut state, &env, &withdraw(3), Checks::Full).unwrap();
-        assert!(done.success);
-        let paid = done.gas_price.wmul(big(done.gas_used));
-        assert_eq!(state.balance(&me), before.wadd(stake).wsub(paid));
-        assert_eq!(state.balance(&STAKING), U256::ZERO);
-        assert!(!execute(&mut state, &env, &withdraw(4), Checks::Full).unwrap().success);
-        assert!(stake::read_validators(state.commit().get(&STAKING)).is_empty());
-    });
 }
 
 /// The first block of a day ends the one before, whoever makes it, and no
@@ -842,7 +793,7 @@ fn a_validator_joins_and_leaves() {
 #[test]
 fn blocks_end_the_days_of_time_stakes() {
     deep(|| {
-        let mut net = Net::new(4);
+        let mut net = Net { chain: Chain::new(Config::dev(4, 12, 0), true), signers: Vec::new() };
         assert_eq!(net.chain.config.day, 60);
         let id = net.chain.config.chain_id;
         let (mut mine, me) = (key(ME), owner(ME));
@@ -853,37 +804,37 @@ fn blocks_end_the_days_of_time_stakes() {
             nonce += 1;
         };
 
-        // Blocks come every 12 s, so block 5 is the first of day 1.
-        send(&mut net, TIME, COIN.wmul(big(5000)), timestake::call("stakeStart(uint256)", 3));
-        send(&mut net, TIME, COIN.wmul(big(5000)), timestake::call("stakeStart(uint256)", 200));
+        // Day 1 begins with block 1, and blocks come every 12 s. So block 6 is
+        // the first of day 2.
+        send(&mut net, TIME, coins(5000), timestake::call("stakeStart(uint256)", 3));
+        send(&mut net, TIME, coins(5000), timestake::call("stakeStart(uint256)", 200));
         // Nobody can give the contract coins that belong to no stake.
         send(&mut net, TIME, COIN, Vec::new());
         net.run(1);
         let done: Vec<bool> = net.chain.head().receipts.iter().map(|r| r.success).collect();
         assert_eq!(done, [true, true, false]);
-        net.run(3);
+        net.run(4);
         let t = net.time();
-        assert_eq!((t.today, t.active, t.locked), (0, U256::ZERO, COIN.wmul(big(10_000))));
+        assert_eq!((t.today, t.active, t.locked), (1, U256::ZERO, coins(10_000)));
         assert_eq!(balance(net.chain.head_world(), &TIME), t.locked);
         net.run(1);
         let t = net.time();
-        assert_eq!((t.today, t.pending), (1, U256::ZERO));
+        assert_eq!((t.today, t.pending), (2, U256::ZERO));
         assert!(!t.active.is_zero());
-        // Day 1 pays when day 2 begins, and not before.
+        // Day 2 pays when day 3 begins, and not before.
         net.run(4);
         assert_eq!(balance(net.chain.head_world(), &TIME), t.locked);
-        let supply = net.time().supply;
+        let most = net.time().part;
         net.run(1);
-        assert_eq!(net.time().today, 2);
+        assert_eq!(net.time().today, 3);
         let paid = balance(net.chain.head_world(), &TIME).wsub(t.locked);
-        let most = U256::from_u128(rules::day_reward(supply.to_u128().unwrap()));
         assert!(!paid.is_zero() && paid < most);
 
         // A gap of several days in one block. The stake of 3 days is over at
-        // the beginning of day 4.
+        // the beginning of day 5.
         let block = net.make(1, 12 * 5 * 2);
         assert_eq!(net.add(block), Ok(true));
-        assert_eq!(net.time().today, 4);
+        assert_eq!(net.time().today, 5);
         send(&mut net, TIME, U256::ZERO, timestake::call("stakeEnd(uint256)", 1));
         // The one of 200 days ends early, and costs a penalty.
         send(&mut net, TIME, U256::ZERO, timestake::call("stakeEnd(uint256)", 2));
@@ -892,11 +843,11 @@ fn blocks_end_the_days_of_time_stakes() {
         assert!(net.chain.head().receipts.iter().all(|r| r.success));
         let t = net.time();
         assert!(t.active.is_zero() && t.locked.is_zero() && !t.pool.is_zero());
-        assert!(t.supply <= before.supply.wadd(net.chain.config.reward));
+        assert!(t.supply <= before.supply.wadd(net.chain.head().reward));
         net.run(5);
         // Half of the penalty is burned by now, and half waits for stakers.
         let t = net.time();
-        assert_eq!(t.today, 5);
+        assert_eq!(t.today, 6);
         assert!(balance(net.chain.head_world(), &TIME).wsub(t.pool) < big(1000));
 
         // Coins that go down with a contract are counted too.
@@ -906,8 +857,404 @@ fn blocks_end_the_days_of_time_stakes() {
         let before = net.time().supply;
         net.run(1);
         assert!(net.chain.head().receipts[0].success);
-        assert!(net.time().supply < before.wadd(net.chain.config.reward).wsub(COIN));
+        assert!(net.time().supply < before.wadd(net.chain.head().reward).wsub(COIN));
         assert!(balance(net.chain.head_world(), &me) < had);
+    });
+}
+
+/// What a contract answers in the block after the head.
+fn ask(net: &Net, to: Address, function: &str, words: &[U256]) -> Vec<U256> {
+    let head = net.chain.head();
+    let time = head.block.header.timestamp + 1;
+    let mut state = State::new(net.chain.head_world().clone());
+    timestake::open_day(&mut state, time);
+    let mut tx = crate::rpc::a_call([0; 20], Some(to), U256::ZERO, timestake::call_with(function, words));
+    tx.gas = 2_000_000;
+    let done = execute(&mut state, &net.chain.env(&head, [0; 20], time, 30_000_000), &tx, Checks::Simulate).unwrap();
+    assert!(done.success, "{}: {:?}", function, done.error);
+    done.output.chunks(32).map(U256::from_be).collect()
+}
+
+/// Accounts of a development network that send calls.
+struct Crowd {
+    keys: Vec<Signer>,
+    nonces: Vec<u64>,
+}
+
+impl Crowd {
+    fn new() -> Crowd {
+        Crowd { keys: (0..5).map(key).collect(), nonces: vec![0; 5] }
+    }
+
+    /// Sends some calls in one block, and returns which ones succeeded.
+    fn send(&mut self, net: &mut Net, calls: Vec<(usize, Address, U256, Vec<u8>)>) -> Vec<bool> {
+        let id = net.chain.config.chain_id;
+        let mut hashes = Vec::new();
+        for (who, to, value, data) in calls {
+            let tx = call(&mut self.keys[who], id, self.nonces[who], to, value, data);
+            self.nonces[who] += 1;
+            hashes.push(net.chain.submit(tx).unwrap().hash);
+        }
+        net.run(1);
+        let find = |h: &[u8; 32]| net.chain.find_tx(h).map(|(e, i)| e.receipts[i].success).unwrap();
+        hashes.iter().map(find).collect()
+    }
+}
+
+/// The contract of the validators has the bonds, what was earned, what votes
+/// can still earn, and no more than some dust.
+fn audit_bonds(net: &Net) {
+    let staking = net.chain.head_world().get(&STAKING).unwrap();
+    let mut owed = (0..5).fold(U256::ZERO, |sum, n| sum.wadd(staking.slot(&big(n))));
+    let mut behind = 0;
+    for i in 0..5 {
+        for p in stake::positions_of(staking, &owner(i), 100) {
+            owed = owed.wadd(ask(net, STAKING, "earned(uint256)", &[big(p.id)])[0]);
+            if ask(net, STAKING, "bondState(uint256)", &[big(p.id)])[0].is_zero() {
+                owed = owed.wadd(p.bond);
+                let v = stake::validator(staking, p.validator).unwrap();
+                behind += if v.risk > 0 { p.bond.to_u128().unwrap() } else { 0 };
+            }
+        }
+    }
+    let dust = staking.balance.checked_sub(owed).expect("the contract has what it owes");
+    assert!(dust < big(1_000_000_000), "{} wei are nobody's", dust.to_dec());
+    let all = stake::validators(staking, 0, 100);
+    assert!(all.iter().fold(0, |sum, v| sum + v.risk) <= behind);
+    let active: Vec<Validator> = all.into_iter().filter(|v| v.bond > 0).collect();
+    let set = &net.chain.head().set;
+    assert_eq!(active.iter().map(|v| (v.index, v.bond, v.units)).collect::<Vec<_>>(), set.list.iter().map(|v| (v.index, v.bond, v.units)).collect::<Vec<_>>());
+    assert_eq!((set.bond, set.units), active.iter().fold((0, U256::ZERO), |s, v| (s.0 + v.bond, s.1.wadd(v.units))));
+}
+
+/// Runs to the first block of a day.
+fn run_to_day(net: &mut Net, day: u64) {
+    while net.time().today < day {
+        net.run(1);
+    }
+}
+
+fn staked_blocks(net: &Net, from: u64, to: u64) -> usize {
+    (from..=to).filter(|n| net.chain.at(*n).unwrap().block.header.is_stake()).count()
+}
+
+const REGISTER: &str = "register(bytes32,uint256,uint256)";
+const JOIN: &str = "join(uint256,uint256)";
+
+#[test]
+fn a_time_stake_validates() {
+    deep(|| {
+        // Without validators, miners make every block.
+        let chain = Chain::new(Config::dev(1, 12, 0), true);
+        let mut net = Net { chain, signers: vec![Signer::from_seed([3; 32], Profile::Standard)] };
+        let mut crowd = Crowd::new();
+        let start = |days: u64| timestake::call("stakeStart(uint256)", days);
+        let of = timestake::call_with;
+        let (me, lender) = (owner(0), owner(1));
+        let none = U256::ZERO;
+        assert_eq!(crowd.send(&mut net, vec![(0, TIME, coins(400), start(400)), (1, TIME, coins(4000), start(5555))]), [true; 2]);
+        assert_eq!(crowd.send(&mut net, vec![(2, TIME, coins(400), start(363)), (0, TIME, coins(100), start(364))]), [true; 2]);
+        let stakes = |net: &Net, a: &Address| timestake::stakes_of(net.chain.head_world().get(&TIME).unwrap(), a, 9);
+        let mine = stakes(&net, &me)[0].id;
+        let lent = stakes(&net, &lender)[0].id;
+        let short = stakes(&net, &owner(2))[0].id;
+        let small = stakes(&net, &me)[1].id;
+
+        let hash = U256::from_be(&net.signers[0].key_hash(&me));
+        let register = |fee: u64, id: u64| of(REGISTER, &[hash, big(fee), big(id)]);
+        let bond = coins(100);
+        assert_eq!(stake::MIN_BOND, coins(32));
+        // The bond must be a quarter and at least 32, the stake 364 days long
+        // and one's own, and the fee at most 100%.
+        assert_eq!(
+            crowd.send(&mut net, vec![
+                (0, STAKING, bond.wsub(U256::ONE), register(1000, mine)),
+                (0, STAKING, coins(31), register(1000, small)),
+                (0, STAKING, bond, register(10_001, mine)),
+                (0, STAKING, bond, of(REGISTER, &[none, none, big(mine)])),
+                (1, STAKING, bond, register(1000, mine)),
+                (2, STAKING, bond, register(1000, short)),
+                (1, STAKING, coins(1000), of(JOIN, &[none, big(lent)])),
+            ]),
+            [false; 7]
+        );
+        let day = net.time().today;
+        assert_eq!(crowd.send(&mut net, vec![(0, STAKING, bond, register(1000, mine))]), [true]);
+        assert_eq!(
+            crowd.send(&mut net, vec![
+                (0, STAKING, bond, register(1000, mine)),
+                (1, STAKING, coins(999), of(JOIN, &[none, big(lent)])),
+                (1, STAKING, coins(1000), of(JOIN, &[none, big(lent)])),
+                // From now on, none of the two can end early or change hands.
+                (0, TIME, none, timestake::call("stakeEnd(uint256)", mine)),
+                (1, TIME, none, of("transferFrom(address,address,uint256)", &[U256::from_address(&lender), U256::from_address(&me), big(lent)])),
+                (1, STAKING, none, timestake::call("leave(uint256)", mine)),
+                (1, STAKING, none, timestake::call("withdraw(uint256)", lent)),
+            ]),
+            [false, false, true, false, false, false, false]
+        );
+        assert_eq!(net.time().today, day, "all of that was on one day");
+        audit_bonds(&net);
+
+        // Both begin two days later, and until then miners make all blocks.
+        run_to_day(&mut net, day + 2);
+        let begun = net.chain.head().block.header.number;
+        assert_eq!(staked_blocks(&net, 1, begun), 0);
+        let set = net.chain.head().set.clone();
+        assert_eq!((set.len(), set.bond), (1, coins(1100).to_u128().unwrap()));
+        let (a, b) = (shares::units(coins(400), 400), shares::units(coins(4000), 5555));
+        assert!(set.units <= a.wadd(b) && set.units > a.wadd(b).wmul(big(999)).div(big(1000)));
+        net.run(150);
+        let head = net.chain.head().block.header.number;
+        assert_eq!(staked_blocks(&net, begun + 1, head), (begun + 1..=head).filter(|n| schedule::is_stake(*n, 1)).count());
+        assert!(net.chain.finalized.number > begun);
+        audit_bonds(&net);
+
+        // Rewards go by shares, after a tenth for the operator.
+        let earned = |net: &Net, id: u64| ask(net, STAKING, "earned(uint256)", &[big(id)])[0];
+        let (e, f) = (earned(&net, mine), earned(&net, lent));
+        assert!(!e.is_zero() && !f.is_zero());
+        let own = f.wmul(stakes(&net, &me)[0].units).div(stakes(&net, &lender)[0].units);
+        let fees = own.wadd(f).div(big(9));
+        assert!(e.wsub(own.wadd(fees)).wadd(big(1_000_000_000)) < big(2_000_000_000));
+        let had = balance(net.chain.head_world(), &lender);
+        assert_eq!(crowd.send(&mut net, vec![(1, STAKING, none, timestake::call("claim(uint256)", lent))]), [true]);
+        let got = balance(net.chain.head_world(), &lender).wsub(had);
+        assert!(got <= f.wadd(net.chain.head().reward) && got.wadd(COIN.div(big(100))) > f);
+        audit_bonds(&net);
+
+        // The lender leaves: it counts for two more days, and the bond stays
+        // for another seven.
+        let leave = |id: u64| timestake::call("leave(uint256)", id);
+        let withdraw = |id: u64| timestake::call("withdraw(uint256)", id);
+        let day = net.time().today;
+        assert_eq!(crowd.send(&mut net, vec![(1, STAKING, none, leave(lent)), (1, STAKING, none, leave(lent))]), [true, false]);
+        let last = net.time().today + 2;
+        assert!(last - day <= 3);
+        run_to_day(&mut net, last - 1);
+        assert_eq!(net.chain.head().set.bond, coins(1100).to_u128().unwrap());
+        run_to_day(&mut net, last);
+        assert_eq!(net.chain.head().set.bond, coins(100).to_u128().unwrap());
+        let final_pay = earned(&net, lent);
+        run_to_day(&mut net, last + 6);
+        assert_eq!(earned(&net, lent), final_pay);
+        audit_bonds(&net);
+        assert_eq!(crowd.send(&mut net, vec![(1, STAKING, none, withdraw(lent))]), [false]);
+        run_to_day(&mut net, last + 7);
+        let had = balance(net.chain.head_world(), &lender);
+        let give = of("transferFrom(address,address,uint256)", &[U256::from_address(&lender), U256::from_address(&owner(3)), big(lent)]);
+        assert_eq!(
+            crowd.send(&mut net, vec![
+                (1, TIME, none, give.clone()),
+                (1, STAKING, none, withdraw(lent)),
+                (1, STAKING, none, withdraw(lent)),
+                (1, TIME, none, timestake::call("stakeEnd(uint256)", lent)),
+                (1, TIME, none, give),
+            ]),
+            // The new owner can't end it early either.
+            [false, true, false, false, true]
+        );
+        let got = balance(net.chain.head_world(), &lender).wsub(had);
+        assert!(got > coins(1000).wadd(final_pay).wsub(COIN.div(big(10))) && got <= coins(1000).wadd(final_pay));
+        assert_eq!(crowd.send(&mut net, vec![(3, TIME, none, timestake::call("stakeEnd(uint256)", lent))]), [false]);
+        // But the stake can validate again.
+        assert_eq!(crowd.send(&mut net, vec![(3, STAKING, coins(1000), of(JOIN, &[none, big(lent)]))]), [true]);
+        let again = net.time().today + 2;
+        run_to_day(&mut net, again);
+        assert_eq!(net.chain.head().set.bond, coins(1100).to_u128().unwrap());
+
+        // When the operator leaves, the validator closes for all, and miners
+        // make every block again.
+        assert_eq!(crowd.send(&mut net, vec![(0, STAKING, none, leave(mine))]), [true]);
+        let last = net.time().today + 2;
+        assert_eq!(crowd.send(&mut net, vec![(3, STAKING, none, leave(lent)), (0, STAKING, bond, of(JOIN, &[none, big(small)]))]), [false; 2]);
+        run_to_day(&mut net, last);
+        assert!(net.chain.head().set.is_empty());
+        audit_bonds(&net);
+        let closed = net.chain.head().block.header.number;
+        run_to_day(&mut net, last + 7);
+        assert_eq!(staked_blocks(&net, closed + 1, net.chain.head().block.header.number), 0);
+        assert_eq!(crowd.send(&mut net, vec![(0, STAKING, none, withdraw(mine)), (3, STAKING, none, withdraw(lent))]), [true; 2]);
+        // What nobody voted for is burned four checkpoints later.
+        net.run(170);
+        audit_bonds(&net);
+        assert!(balance(net.chain.head_world(), &STAKING) < big(1_000_000_000));
+    });
+}
+
+#[test]
+fn lenders_share_the_slashing() {
+    deep(|| {
+        let mut net = Net::new(1);
+        let mut crowd = Crowd::new();
+        let of = timestake::call_with;
+        let none = U256::ZERO;
+        // Genesis gave account 2 the time stake 3 behind validator 2.
+        assert_eq!(crowd.send(&mut net, vec![(4, TIME, coins(400), timestake::call("stakeStart(uint256)", 364))]), [true]);
+        let lent = 5;
+        assert_eq!(crowd.send(&mut net, vec![(4, STAKING, coins(100), of(JOIN, &[big(2), big(lent)]))]), [true]);
+        let first = net.time().today + 2;
+        run_to_day(&mut net, first);
+        net.run(60);
+        audit_bonds(&net);
+        assert_eq!(net.chain.head().set.get(2).unwrap().bond, coins(1100).to_u128().unwrap());
+
+        // Validator 2 votes for another block than the others see.
+        let latest = net.chain.head().finality.latest();
+        let vote = Vote {
+            validator: 2,
+            source: Checkpoint { epoch: 0, number: 0, hash: net.chain.genesis_hash() },
+            target: Checkpoint { hash: [7; 32], ..latest },
+            signature: Vec::new(),
+        };
+        let mut rogue = Signer::from_seed(dev_seed(2), Profile::Standard);
+        let id = net.chain.config.chain_id;
+        if net.chain.ballot(2).is_some_and(|b| b.target != latest) {
+            net.run(5);
+        }
+        let earned = |net: &Net, id: u64| ask(net, STAKING, "earned(uint256)", &[big(id)])[0];
+        net.chain.add_vote(rogue.sign_vote(vote, id).unwrap().unwrap());
+        assert_eq!(net.chain.evidence_count(), 1);
+        let supply = net.time().supply;
+        let had = earned(&net, lent);
+        assert!(!had.is_zero());
+        net.run(1);
+        assert_eq!(net.chain.head().block.payload.evidence.len(), 1);
+        assert!(net.time().supply < supply.wsub(coins(1100)).wadd(coins(600)));
+        audit_bonds(&net);
+        for id in [3, lent] {
+            assert_eq!(ask(&net, STAKING, "bondState(uint256)", &[big(id)]), [U256::ONE, none]);
+        }
+        // Nobody can join it any more. What both earned before is still theirs,
+        // and so are the time stakes.
+        let withdraw = |id: u64| timestake::call("withdraw(uint256)", id);
+        let had = balance(net.chain.head_world(), &owner(4));
+        let rest = earned(&net, lent);
+        assert_eq!(
+            crowd.send(&mut net, vec![(2, STAKING, none, withdraw(3)), (4, STAKING, none, withdraw(lent))]),
+            [true; 2]
+        );
+        let got = balance(net.chain.head_world(), &owner(4)).wadd(COIN.div(big(100))).wsub(had);
+        assert!(got > rest && got < rest.wadd(COIN));
+        audit_bonds(&net);
+        let hash = U256::from_be(&rogue.key_hash(&owner(2)));
+        assert_eq!(
+            crowd.send(&mut net, vec![
+                (2, STAKING, coins(1000), of(REGISTER, &[hash, none, big(3)])),
+                (2, STAKING, coins(1000), of(JOIN, &[big(1), big(3)])),
+                (4, STAKING, coins(100), of(JOIN, &[big(2), big(lent)])),
+                // The lender did nothing wrong, and can go to somebody else.
+                (4, STAKING, coins(100), of(JOIN, &[big(1), big(lent)])),
+                (4, TIME, none, timestake::call("stakeEnd(uint256)", lent)),
+            ]),
+            [false, false, false, true, false]
+        );
+        let t = timestake::stake(net.chain.head_world().get(&TIME).unwrap(), 3).unwrap();
+        assert_eq!(t.state(net.time().today), "active");
+        net.run(80);
+        audit_bonds(&net);
+        assert!(net.chain.finalized.number > 90);
+    });
+}
+
+/// With nearly all coins staked for the longest time, a year makes almost, but
+/// never quite, 3.69% more coins. That is also so when blocks come too fast.
+#[test]
+fn a_year_stays_below_the_cap() {
+    let year = |fast: bool| {
+        move || {
+            let mut config = Config::dev(1, 30, 4);
+            config.launch = 0;
+            config.alloc.iter_mut().for_each(|a| a.1 = coins(1000));
+            config.genesis_stake = coins(1_000_000);
+            let mut net = Net { chain: Chain::new(config, true), signers: Net::new(1).signers };
+            let first = net.time().supply;
+            let mut blocks = 0;
+            while net.time().today < 367 {
+                let stake = net.chain.is_stake_height(&net.chain.head());
+                let block = net.make(1, if fast && !stake { 1 } else { 30 });
+                // Each block checks the whole supply, so this skips it.
+                let trusted = !stake;
+                assert_eq!(net.chain.import(block, trusted), Ok(true));
+                net.vote();
+                blocks += 1;
+            }
+            let made = net.time().supply.wsub(first).wmul(big(1_000_000)).div(first).sat_u64();
+            println!("{} blocks in 366 days made {} millionths", blocks, made);
+            assert!(made <= 36_900);
+            // A tenth less than the cap, as a fifth of the coins are bonds.
+            assert!(made > 32_000);
+            audit_bonds(&net);
+        }
+    };
+    std::thread::scope(|s| {
+        for fast in [false, true] {
+            std::thread::Builder::new().stack_size(crate::evm::THREAD_STACK).spawn_scoped(s, year(fast)).unwrap();
+        }
+    });
+}
+
+/// More validators than one epoch of 32 blocks has places for: checkpoints move
+/// apart, and all of them vote, earn and finalize.
+#[test]
+fn there_is_no_limit_on_validators() {
+    deep(|| {
+        const MANY: usize = 1100;
+        // One key for all of them. They differ by their numbers.
+        let private = PrivateKey::generate(&[5; 32], Profile::Standard, 4);
+        let mut config = Config::dev(1, 12, 0);
+        config.genesis_stake = coins(200);
+        for i in 0..MANY {
+            let operator = owner(i % 5);
+            config.validators.push((operator, stake::key_hash(&private.public(), &operator)));
+        }
+        let mut chain = Chain::new(config, true);
+        let set = chain.head().set.clone();
+        assert_eq!((set.len(), set.bond), (MANY, coins(50 * MANY as u64).to_u128().unwrap()));
+        let id = chain.config.chain_id;
+        let sign = |message: &[u8; 40]| {
+            let mut out = private.public().to_vec();
+            out.extend_from_slice(&private.sign(message).unwrap());
+            out
+        };
+        let mut most = 0;
+        for _ in 0..64 * 2 + 25 {
+            let head = chain.head();
+            let time = head.block.header.timestamp + 12;
+            let mut block = chain.build([1; 20], time, b"test").unwrap();
+            if block.header.is_stake() {
+                block.seal = sign(&chain.seal_message(&block));
+            }
+            most = most.max(block.payload.votes.len());
+            let trusted = !block.header.is_stake();
+            assert_eq!(chain.import(block, trusted), Ok(true));
+            // Everybody votes as soon as they can.
+            if chain.head().block.header.number % 64 == 4 {
+                let ballots: Vec<Vote> = (0..MANY as u32).filter_map(|i| chain.ballot(i)).collect();
+                let signed: Vec<Vote> = std::thread::scope(|s| {
+                    let work: Vec<_> = ballots
+                        .chunks(MANY.div_ceil(6))
+                        .map(|part| {
+                            let vote = |v: &Vote| Vote { signature: sign(&v.message(id)), ..v.clone() };
+                            s.spawn(move || part.iter().map(vote).collect::<Vec<Vote>>())
+                        })
+                        .collect();
+                    work.into_iter().flat_map(|w| w.join().unwrap()).collect()
+                });
+                for v in signed {
+                    assert!(chain.add_vote(v));
+                }
+            }
+        }
+        let f = &chain.head().finality;
+        assert_eq!((f.latest().epoch, f.latest().number, f.next), (2, 128, 192));
+        assert_eq!((f.justified.epoch, f.finalized.epoch), (2, 1));
+        assert_eq!(most, stake::MAX_VOTES);
+        assert_eq!(chain.pending_votes().len(), 0, "every vote has found its place");
+        // All of them have earned the same.
+        let staking = chain.head_world().get(&STAKING).unwrap();
+        let all = stake::validators(staking, 0, MANY as u32);
+        assert!(!all[0].per_unit.is_zero() && all.iter().all(|v| v.per_unit == all[0].per_unit));
     });
 }
 
@@ -916,23 +1263,31 @@ fn blocks_end_the_days_of_time_stakes() {
 /// for them and an honest validator's key signs them all.
 #[test]
 fn forks_do_not_both_finalize() {
-    let set: Vec<Validator> = (0..3)
-        .map(|i| Validator { index: i, owner: [0; 20], activation: 0, exit: 0, stake: big(32), key_hash: [0; 32] })
-        .collect();
+    let set = Arc::new({
+        let config = Config::dev(1, 12, 3);
+        Set::read(config.genesis_world().get(&STAKING))
+    });
+    let step = rules::epoch_blocks(3);
     // The forks share the checkpoints up to epoch 2.
     let point = |fork: u8, epoch: u64| Checkpoint {
-        number: epoch * EPOCH,
+        epoch,
+        number: epoch * step,
         hash: if epoch == 0 { [0; 32] } else { [10 * epoch as u8 + if epoch > 2 { fork } else { 0 }; 32] },
     };
-    let mut forks = [Finality::genesis([0; 32]), Finality::genesis([0; 32])];
+    let mut forks = [Finality::genesis([0; 32], set.clone()), Finality::genesis([0; 32], set.clone())];
     let mut votes: Vec<Vote> = Vec::new();
     // The fork, the source and the target, in the order of signing.
     for (fork, s, t) in [(1, 0, 1), (2, 0, 1), (1, 1, 2), (1, 1, 7), (2, 1, 9), (1, 7, 10), (2, 9, 12)] {
-        for v in &set {
+        let f = &mut forks[fork as usize - 1];
+        while f.latest().epoch < t {
+            let next = point(fork, f.latest().epoch + 1);
+            f.close(next.number, next.hash, set.clone(), U256::ZERO);
+        }
+        for v in &set.list {
             let vote = Vote { validator: v.index, source: point(fork, s), target: point(fork, t), signature: Vec::new() };
-            let f = &mut forks[fork as usize - 1];
             if f.accepts(&vote) {
-                f.count(&vote, &set);
+                f.count(&vote);
+                assert!(!f.accepts(&vote));
             }
             votes.push(vote);
         }
@@ -940,5 +1295,5 @@ fn forks_do_not_both_finalize() {
     assert!(!votes.iter().any(|a| votes.iter().any(|b| stake::conflict(a, b))));
     // Both justified their own checkpoints, but only what they share is final.
     assert_eq!([forks[0].justified, forks[1].justified], [point(1, 10), point(2, 12)]);
-    assert_eq!([forks[0].finalized, forks[1].finalized], [point(1, 1), Checkpoint { number: 0, hash: [0; 32] }]);
+    assert_eq!([forks[0].finalized, forks[1].finalized], [point(1, 1), point(2, 0)]);
 }

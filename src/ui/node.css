@@ -72,6 +72,8 @@ td details { margin: 0; }
 .inline { display: inline; }
 .small { min-height: 44px; margin: 0; padding: 6px 16px; }
 .peers li { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.acts form { display: inline-block; margin: 0 8px 4px 0; }
+form + .warn { margin-top: 16px; }
 .steps { counter-reset: step; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; }
 .said { max-width: none; margin: 0; padding: 14px max(20px, 3vw); background: var(--panel); font-weight: 600; }
 

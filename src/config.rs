@@ -3,7 +3,7 @@
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::predeploys;
-use crate::stake::{validator_slot, STAKING};
+use crate::stake::{self, STAKING};
 use crate::state::{Account, Address, World};
 use crate::u256::U256;
 use crate::{hex, timestake};
@@ -28,11 +28,16 @@ pub struct Config {
     pub base_fee: u64,
     pub difficulty: u64,
     pub min_difficulty: u64,
-    /// What the maker of a block earns, besides tips.
-    pub reward: U256,
+    /// What the first blocks make on top of the yearly budget, in wei. It falls
+    /// with each block, and ends with the transition. Without it, a network
+    /// without a premine would never have any coins.
+    pub launch: u64,
     pub alloc: Vec<(Address, U256)>,
-    /// Validators that genesis registers: the owner and the key's hash.
+    /// Validators that genesis registers: the operator, and the hash of its key
+    /// as in `stake::key_hash`. Each one has a time stake for the longest time.
     pub validators: Vec<(Address, [u8; 32])>,
+    /// The amount of each of these time stakes. A quarter comes on top as bond.
+    pub genesis_stake: U256,
 }
 
 /// One year of blocks at 12 seconds each.
@@ -54,7 +59,7 @@ impl Config {
         Config {
             name: String::from("mainnet"),
             chain_id: 946,
-            genesis_time: 1_798_761_600, // 2027-01-01T00:00:00Z
+            genesis_time: 1_803_859_200, // 2027-03-01T00:00:00Z
             slot: 12,
             day: 86_400,
             transition: YEAR,
@@ -62,9 +67,10 @@ impl Config {
             base_fee: 1_000_000_000,
             difficulty: 1 << 24,
             min_difficulty: 1 << 17,
-            reward: COIN.wmul(U256::from_u64(2)),
+            launch: 4_000_000_000_000_000_000,
             alloc: Vec::new(),
             validators: Vec::new(),
+            genesis_stake: U256::ZERO,
         }
     }
 
@@ -75,7 +81,8 @@ impl Config {
         let mut registered = Vec::new();
         for i in 0..validators {
             let key = PrivateKey::generate(&dev_seed(i), Profile::Standard, 4);
-            registered.push((accounts[i % accounts.len()], keccak256(&key.public())));
+            let operator = accounts[i % accounts.len()];
+            registered.push((operator, stake::key_hash(&key.public(), &operator)));
         }
         Config {
             name: String::from("dev"),
@@ -88,10 +95,16 @@ impl Config {
             base_fee: 1_000_000_000,
             difficulty: 64,
             min_difficulty: 16,
-            reward: COIN.wmul(U256::from_u64(2)),
+            launch: 4_000_000_000_000_000_000,
             alloc: accounts.iter().map(|a| (*a, COIN.wmul(U256::from_u64(1_000_000)))).collect(),
             validators: registered,
+            genesis_stake: COIN.wmul(U256::from_u64(4000)),
         }
+    }
+
+    /// The bond of each validator that genesis registers.
+    pub fn genesis_bond(&self) -> U256 {
+        self.genesis_stake.div(U256::from_u64(stake::BOND_PART))
     }
 
     pub fn genesis_world(&self) -> World {
@@ -102,32 +115,28 @@ impl Config {
             world.put(a, account);
         }
         let coins = self.alloc.iter().fold(U256::ZERO, |sum, a| sum.wadd(a.1));
+        let stakes = self.genesis_stake.wmul(U256::from_u64(self.validators.len() as u64));
+        let (staking, bonds) = stake::genesis(self);
+        let time = timestake::genesis(self, coins.wadd(stakes).wadd(bonds));
+        let none = Vec::new();
         let mut deploy = |at: Address, code: &str| {
             let code = hex::decode(code).expect("a predeploy's code is hexadecimal");
             let mut account = Account::empty();
             account.nonce = 1;
             account.code_hash = keccak256(&code);
             account.code = Arc::new(code);
-            if at == STAKING {
-                let stake = COIN.wmul(U256::from_u64(32));
-                let mut put = |slot: U256, v: U256| account.storage.insert(&keccak256(&slot.to_be()), v);
-                for (i, (owner, key_hash)) in self.validators.iter().enumerate() {
-                    put(validator_slot(i as u32, 0), U256::from_address(owner));
-                    put(validator_slot(i as u32, 1), stake);
-                    put(validator_slot(i as u32, 2), U256::from_be(key_hash));
-                }
-                if !self.validators.is_empty() {
-                    let n = U256::from_u64(self.validators.len() as u64);
-                    put(U256::ZERO, n);
-                    account.balance = stake.wmul(n);
-                }
-            }
-            if at == timestake::TIME {
-                let staked = COIN.wmul(U256::from_u64(32 * self.validators.len() as u64));
-                for (slot, v) in timestake::genesis(self, coins.wadd(staked)) {
-                    if !v.is_zero() {
-                        account.storage.insert(&keccak256(&slot.to_be()), v);
-                    }
+            let slots = if at == STAKING {
+                account.balance = bonds;
+                &staking
+            } else if at == timestake::TIME {
+                account.balance = stakes;
+                &time
+            } else {
+                &none
+            };
+            for (slot, v) in slots {
+                if !v.is_zero() {
+                    account.storage.insert(&keccak256(&slot.to_be()), *v);
                 }
             }
             world.put(&at, account);

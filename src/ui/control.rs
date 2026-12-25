@@ -1,14 +1,13 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, time, Fields, Page, View};
+use super::{explorer, time, validating, Fields, Page, View};
 use crate::account::Address;
-use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
 use crate::keys::{self, Signer};
 use crate::node::{self, spawn, Node, Owned, Running};
 use crate::u256::U256;
-use crate::{hex, json, rpc, settings, stake};
+use crate::{hex, json, rpc, settings};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +28,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         "/send" => (String::from("Send"), send_form(v, q.get("from"))),
         "/deploy" => (String::from("Deploy a contract"), deploy_form(v, q.get("from"))),
         "/mining" => (String::from("Mining"), mining(v)),
-        "/staking" => (String::from("Validating"), staking(v)),
+        "/staking" => (String::from("Validating"), validating::page(v)),
         "/network" => (String::from("Network"), network(v)),
         _ => return None,
     })
@@ -133,7 +132,7 @@ fn overview(v: &View) -> Html {
         n => format!("In {} stakes", n),
     });
     card("staking", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
-        if running == 0 { String::from("Stake 32 YIN or more") } else { String::from("Validators on this node") }
+        if running == 0 { String::from("Earn more with a time stake") } else { String::from("Validators on this node") }
     });
     card("network", "Peers", count(peers as u64), {
         if peers == 0 { String::from("Name another node to join it") } else { String::from("Connected nodes") }
@@ -551,100 +550,7 @@ fn stop_mining(v: &View) -> Result<String, String> {
     Ok(String::from("Mining is off."))
 }
 
-// Staking
-
-fn staking(v: &View) -> Html {
-    let list = held(v);
-    let head = v.node.chain.lock().unwrap().head();
-    let next = head.block.header.number + 1;
-    let active = stake::active(&head.validators, next);
-    let keys: Vec<(String, [u8; 32], u64)> =
-        v.node.validators.lock().unwrap().iter().map(|r| (r.name.clone(), r.signer.key_hash(), r.signer.remaining())).collect();
-    let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Validating</h1>");
-    out.raw("<p class=\"lead\">A validator locks 32 YIN or more, then makes and votes on blocks with a key of its own. ");
-    out.fill("To earn without that, there is <a href=\"{}/time\">time staking</a>. ", &[&v.base]);
-    out.fill("See <a href=\"{}/validators\">all validators</a>.</p>", &[&v.base]);
-    if !keys.is_empty() {
-        out.raw("<div class=\"scroll\" data-live=\"keys\"><table><thead><tr><th>Key</th><th>State</th>");
-        out.raw("<th class=\"n\">Stake</th><th class=\"n\">Signatures left</th><th></th></tr></thead><tbody>");
-        for (name, hash, left) in &keys {
-            let entry = head.validators.iter().find(|x| x.key_hash == *hash);
-            let state = match entry {
-                None => String::from("Has no stake yet"),
-                Some(x) if x.exit != 0 && x.exit > next => format!("Leaves at block {}", count(x.exit)),
-                Some(x) if x.exit != 0 => String::from("Left. Its stake is below."),
-                Some(x) if x.activation > next => format!("Starts at block {}", count(x.activation)),
-                Some(x) if active.contains(x) => format!("Active as validator {}", x.index),
-                Some(_) => String::from("Waits: 128 others have more stake"),
-            };
-            let amount = entry.map_or(String::from("0"), |x| about(x.stake, 18, 2));
-            out.fill("<tr><td>{}</td><td>{}</td><td class=\"n\">{} YIN</td>", &[name, &state, &amount]);
-            out.fill("<td class=\"n\">{}</td><td>", &[&count(*left)]);
-            out.add(&button(v, "/staking/remove", "key", &hex::encode0x(hash), "Stop", "plain small")).raw("</td></tr>");
-        }
-        out.raw("</tbody></table></div>");
-    }
-    let mine: Vec<&stake::Validator> =
-        head.validators.iter().filter(|x| list.iter().any(|h| h.account == x.owner)).collect();
-    if !mine.is_empty() {
-        out.raw("<h2>Your stakes</h2><div class=\"scroll\" data-live=\"stakes\"><table><thead><tr><th>Validator</th>");
-        out.raw("<th>Owner</th><th class=\"n\">Stake</th><th></th></tr></thead><tbody>");
-        for x in &mine {
-            out.fill("<tr><td>{}</td><td>", &[&count(x.index as u64)]).add(&v.account(&x.owner));
-            out.fill("</td><td class=\"n\">{} YIN</td><td>", &[&about(x.stake, 18, 2)]);
-            let index = format!("{}", x.index);
-            // YinStaking.sol's delay before a stake can be taken back.
-            let free = x.exit + 50_400;
-            if x.exit == 0 {
-                out.add(&button(v, "/staking/exit", "index", &index, "Leave", "plain small"));
-            } else if next > free {
-                out.add(&button(v, "/staking/withdraw", "index", &index, "Take the stake back", "small"));
-            } else {
-                out.fill("Can be taken back from block {}", &[&count(free)]);
-            }
-            out.raw("</td></tr>");
-        }
-        out.raw("</tbody></table></div>");
-    }
-    out.raw("<ol class=\"steps\"><li><h2>Make a validator key</h2>");
-    form(&mut out, v, "/staking/key");
-    out.raw("<label for=\"kname\">Name</label><input id=\"kname\" name=\"name\" placeholder=\"validator\" maxlength=\"40\" ");
-    out.raw("autocomplete=\"off\"><label for=\"size\">How many signatures it can make</label><select id=\"size\" ");
-    out.raw("name=\"size\"><option value=\"large\">33 981 680, for years. Takes minutes to make</option>");
-    out.raw("<option value=\"small\">130 687, to try it out. Takes a second</option></select>");
-    out.raw("<button>Make key</button></form><details><summary>Open a key file instead</summary>");
-    form(&mut out, v, "/staking/open");
-    out.raw("<label for=\"vfile\">Path of the file on this computer</label><input id=\"vfile\" name=\"file\" ");
-    out.raw("autocomplete=\"off\" spellcheck=\"false\"><button>Open key</button></form>");
-    out.raw("<p class=\"warn\">Never run one validator key in two places. It would sign two blocks for one turn, and that ");
-    out.raw("burns its whole stake.</p></details></li><li><h2>Stake</h2>");
-    let unstaked: Vec<&(String, [u8; 32], u64)> =
-        keys.iter().filter(|k| !head.validators.iter().any(|x| x.key_hash == k.1)).collect();
-    if unstaked.is_empty() || list.is_empty() {
-        out.raw("<p class=\"dim\">This needs a validator key without a stake, and an account with at least 32 YIN.</p>");
-    } else {
-        form(&mut out, v, "/staking/stake");
-        choose(&mut out, "from", "From", &list, "");
-        out.raw("<label for=\"key\">For the key</label><select id=\"key\" name=\"key\">");
-        for (name, hash, _) in &unstaked {
-            out.fill("<option value=\"{}\">{}</option>", &[&hex::encode0x(hash), name]);
-        }
-        out.raw("</select><label for=\"amount\">Amount in YIN</label><input id=\"amount\" name=\"amount\" value=\"32\" ");
-        out.raw("inputmode=\"decimal\" autocomplete=\"off\"><button>Review</button></form>");
-    }
-    out.raw("<p class=\"dim\">The validator starts 128 blocks later. After it leaves, the stake stays locked for about a week.");
-    out.raw("</p></li><li><h2>Choose where rewards go</h2>");
-    let fees = hex::encode0x(&*v.node.fees.lock().unwrap());
-    form(&mut out, v, "/staking/fees");
-    if list.is_empty() {
-        out.raw("<label for=\"to\">Address</label><input id=\"to\" name=\"to\" autocomplete=\"off\" spellcheck=\"false\">");
-    } else {
-        choose(&mut out, "to", "Rewards go to", &list, &fees);
-    }
-    out.raw("<button>Save</button></form></li></ol></section>");
-    out
-}
+// Validating
 
 fn add_validator(node: &Node, name: &str, signer: Signer) -> Result<String, String> {
     let mut running = node.validators.lock().unwrap();
@@ -679,56 +585,18 @@ fn validator_key(v: &View, q: &Fields) -> Result<String, String> {
     Ok(String::from("Making the key. It takes some minutes, and then shows up here."))
 }
 
-/// The first bytes of a call to a function, and one word.
-fn call_data(function: &str, word: &[u8; 32]) -> Vec<u8> {
-    let mut out = keccak256(function.as_bytes())[..4].to_vec();
-    out.extend_from_slice(word);
-    out
-}
-
-fn deposit(v: &View, q: &Fields) -> Result<Done, String> {
-    let key = hex::hash(q.get("key")).ok_or("Which key?")?;
-    let value = amount(q)?;
-    if value < crate::config::COIN.wmul(U256::from_u64(32)) {
-        return Err(String::from("A validator needs at least 32 YIN."));
-    }
-    let call = rpc::a_call(sender(q)?, Some(stake::STAKING), value, call_data("stake(bytes32)", &key));
-    if q.get("sure") == "yes" {
-        return Ok(Done::Go("/staking", sent(&rpc::spend(v.node, call)?)));
-    }
-    let fields = ["from", "key", "amount"].map(|n| (n, q.get(n)));
-    review(v, "Stake this?", "/staking/stake", &call, &fields)
-}
-
-/// Calls the staking contract as the owner of a stake.
-fn on_stake(v: &View, q: &Fields, function: &'static str) -> Result<Done, String> {
-    let index = q.number("index").ok_or("Which validator?")?;
-    let head = v.node.chain.lock().unwrap().head();
-    let owner = head.validators.iter().find(|x| x.index as u64 == index).ok_or("There is no such validator.")?.owner;
-    let word = U256::from_u64(index).to_be();
-    let call = rpc::a_call(owner, Some(stake::STAKING), U256::ZERO, call_data(function, &word));
-    if q.get("sure") == "yes" {
-        return Ok(Done::Go("/staking", sent(&rpc::spend(v.node, call)?)));
-    }
-    let index = [("index", q.get("index"))];
-    if function == "withdraw(uint256)" {
-        return review(v, "Take the stake back?", "/staking/withdraw", &call, &index);
-    }
-    review(v, "Stop staking?", "/staking/exit", &call, &index)
-}
-
 fn remove_validator(v: &View, q: &Fields) -> Result<String, String> {
-    let hash = hex::hash(q.get("key")).ok_or("Which key?")?;
-    v.node.validators.lock().unwrap().retain(|r| r.signer.key_hash() != hash);
+    let public = hex::decode(q.get("key")).ok_or("Which key?")?;
+    v.node.validators.lock().unwrap().retain(|r| r.signer.public()[..] != public[..]);
     remember(v.node);
-    Ok(String::from("The key no longer runs here. Its file is still there, and its stake is unchanged."))
+    Ok(String::from("The key no longer runs here. Its file is still there, and its bonds are unchanged."))
 }
 
 fn set_fees(v: &View, q: &Fields) -> Result<String, String> {
     let to = hex::address(q.get("to")).ok_or("Which address?")?;
     *v.node.fees.lock().unwrap() = to;
     remember(v.node);
-    Ok(String::from("Rewards of staked blocks go there from now on."))
+    Ok(String::from("Tips of your staked blocks go there from now on."))
 }
 
 // Network
@@ -824,13 +692,16 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/staking/open" => {
             told("/staking", Signer::open(q.get("file")).and_then(|s| add_validator(v.node, &file_name(q.get("file")), s)))
         }
-        "/staking/stake" => shown("/staking", deposit(v, q)),
-        "/staking/exit" => shown("/staking", on_stake(v, q, "requestExit(uint256)")),
-        "/staking/withdraw" => shown("/staking", on_stake(v, q, "withdraw(uint256)")),
+        "/staking/begin" => shown("/staking", validating::begin(v, q)),
+        "/staking/lend" => shown("/staking", validating::lend(v, q)),
+        "/staking/claim" => shown("/staking", validating::collect(v, q)),
+        "/staking/leave" => shown("/staking", validating::leave(v, q)),
+        "/staking/withdraw" => shown("/staking", validating::withdraw(v, q)),
         "/staking/remove" => told("/staking", remove_validator(v, q)),
         "/staking/fees" => told("/staking", set_fees(v, q)),
         "/time/start" => shown("/time", time::start(v, q)),
         "/time/end" => shown("/time", time::end(v, q)),
+        "/time/give" => shown("/time", time::give(v, q)),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

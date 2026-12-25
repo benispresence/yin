@@ -45,8 +45,9 @@ impl Dice {
 /// The contract and some people, without blocks around them.
 struct Market {
     state: State,
-    config: Config,
     env: Env,
+    /// When day 0 would have begun.
+    zero: u64,
     day: u64,
     people: Vec<Address>,
 }
@@ -57,7 +58,7 @@ impl Market {
         let env = Env {
             chain_id: config.chain_id,
             number: 1,
-            timestamp: config.genesis_time,
+            timestamp: config.genesis_time + 1000,
             coinbase: [0; 20],
             gas_limit: 30_000_000,
             base_fee: U256::ZERO,
@@ -67,14 +68,19 @@ impl Market {
             ethereum: false,
         };
         let state = State::new(config.genesis_world());
-        Market { state, config, env, day: 0, people: people.iter().map(|p| p.0).collect() }
+        let zero = config.genesis_time + 1000 - 86_400;
+        let mut m = Market { state, env, zero, day: 1, people: people.iter().map(|p| p.0).collect() };
+        // Day 1 begins with the first block, whenever that is.
+        timestake::open_day(&mut m.state, zero + 86_400);
+        assert_eq!((m.totals().today, m.totals().day_zero), (1, zero));
+        m
     }
 
     fn go_to(&mut self, day: u64) {
         self.day = day;
         // Any time of the day will do.
-        self.env.timestamp = self.config.genesis_time + 86_400 * day + 86_399 * (day % 2);
-        timestake::open_day(&mut self.state, &self.config, self.env.timestamp);
+        self.env.timestamp = self.zero + 86_400 * day + 86_399 * (day % 2);
+        timestake::open_day(&mut self.state, self.env.timestamp);
     }
 
     fn call(&mut self, from: Address, value: U256, data: Vec<u8>) -> Executed {
@@ -221,12 +227,14 @@ fn the_contract_counts_like_the_node() {
             let world = m.world();
             let s = timestake::stake(world.get(&TIME).unwrap(), id).unwrap();
             let units = expected.units_for(amount, days);
-            assert_eq!(s, TimeStake { id, owner: me, first: m.day + 1, days, settled: 0, amount, units });
+            assert_eq!(s, TimeStake { id, owner: me, first: m.day + 1, days, settled: 0, amount, units, locked_until: 0 });
             // A larger stake gets no better price.
             assert!(s.units <= amount.wmul(big(rules::weight(days))));
-            let reserve = shares::reserve(expected.supply, expected.rate);
-            assert_eq!(m.view("reserveUnits()", &[]), [reserve]);
-            assert_eq!(m.view("dailyReward()", &[])[0].wadd(expected.pool), expected.pot());
+            let earning = shares::earned(expected.pot(), expected.active, expected.whole());
+            assert_eq!(m.view("earning()", &[]), [earning]);
+            let part = U256::from_u128(rules::day_part(expected.supply.to_u128().unwrap()));
+            assert_eq!(m.view("dayPart()", &[]), [part]);
+            assert_eq!(m.view("blockPot()", &[]), [part.wmul(big(2))]);
             if round % 3 == 0 {
                 let mine = timestake::stakes_of(world.get(&TIME).unwrap(), &me, 1000);
                 let done = mine.iter().find(|s| s.end() <= m.day).map(|s| s.id);
@@ -277,13 +285,12 @@ fn penalties_are_those_of_hex() {
         let lengths = [1u64, 2, 30, 89, 90, 179, 180, 181, 182, 400, 1000];
         let ids: Vec<u64> = lengths.iter().map(|d| m.start(me, yin(1000), *d)).collect();
         m.start(other, yin(100_000), 5555);
-        for day in 1..1800 {
+        for day in 2..1800 {
             m.go_to(day);
             let sum = m.view("perUnit()", &[])[0];
             paid.push(sum.wsub(before));
             before = sum;
             // The payout of day d is written when day d + 1 begins.
-            let paid = &paid[1..];
             if day % 7 != 0 && day > 200 {
                 continue;
             }
@@ -292,7 +299,7 @@ fn penalties_are_those_of_hex() {
                 let s = timestake::stake(world.get(&TIME).unwrap(), *id).unwrap();
                 let (back, payout, penalty) = m.value(*id);
                 assert_eq!(back.wadd(penalty), s.amount.wadd(payout));
-                match hex_penalty(paid, &s, day) {
+                match hex_penalty(&paid, &s, day) {
                     Some(expected) => assert_eq!((payout, penalty), expected, "{} days on day {}", s.days, day),
                     // On its first day a stake loses what HEX estimates.
                     None => assert!(payout.is_zero() && !penalty.is_zero()),
@@ -338,21 +345,21 @@ fn half_of_a_penalty_burns() {
         let mut m = Market::new(&[(me, yin(100_000)), (other, yin(100_000))]);
         let mine = m.start(me, yin(50_000), 200);
         let theirs = m.start(other, yin(50_000), 200);
-        m.go_to(50);
+        m.go_to(51);
         let (_, payout, penalty) = m.value(mine);
         // After 49 of 200 days, 100 days are lost: more than was earned.
         assert_eq!(penalty, payout.wmul(big(100)).div(big(49)));
         let (supply, earned) = (m.totals().supply, m.value(theirs).1);
         assert!(m.end(me, mine) < yin(50_000));
         assert_eq!(m.totals().pool, penalty.wsub(penalty.shr(1)));
-        m.go_to(51);
-        // The other stake has 55000 of the 75000 shares that count: 20000 are
-        // nobody's. It gets its part of one half, and the other half is gone.
+        m.go_to(52);
+        // The other stake has 9% of all shares that there could be, so it gets
+        // 30% of one half. The other half is gone.
         let t = m.totals();
-        let reward = U256::from_u128(rules::day_reward(supply.to_u128().unwrap()));
+        let reward = U256::from_u128(rules::day_part(supply.to_u128().unwrap()));
         let gained = m.value(theirs).1.wsub(earned);
-        assert!(gained > penalty.shr(1).wmul(big(7)).div(big(10)));
-        assert!(gained <= penalty.shr(1).wadd(reward).wadd(U256::ONE));
+        assert!(gained > penalty.shr(1).wmul(big(30)).div(big(100)));
+        assert!(gained <= penalty.shr(1).wadd(reward).wmul(big(31)).div(big(100)));
         let minted = t.supply.wadd(penalty.shr(1)).wsub(supply);
         assert!(minted <= reward);
         m.audit();
@@ -376,16 +383,16 @@ fn a_lone_staker_does_not_drive_up_the_price() {
         let mut m = Market::new(&[(me, yin(1)), (other, yin(99_999_999))]);
         let mut lone = Roller::new(me, 1);
         let mut rates = Vec::new();
-        for day in 0..=730 {
+        for day in 1..=731 {
             m.go_to(day);
             lone.act(&mut m, 10_000);
-            if day % 365 == 0 {
+            if day % 365 == 1 {
                 rates.push(m.totals().rate.div(big(1_000_000_000)).sat_u64() as f64 / 1e9);
             }
         }
         println!("the share rate after 0, 1 and 2 years: {:?}", rates);
-        // Shares count on every second day, and then pay at most 0.3%.
-        assert!(rates[1] < 1.003f64.powi(183) && rates[2] < 1.003f64.powi(366));
+        // Shares count on every second day, and then pay at most 0.033%.
+        assert!(rates[1] < 1.00033f64.powi(183) && rates[2] < 1.00033f64.powi(366));
         assert!(m.balance(&me).wadd(m.totals().locked) < yin(2));
         assert!(m.try_start(other, yin(1), 1).is_some());
         m.audit();
@@ -508,11 +515,11 @@ fn alone(seed: u64, share: u64, rare: u64, others: u64, whole: u64, each: u64, p
     let mut m = Market::new(&people);
     let mut turns: Vec<Roller> = (0..parts).map(|i| Roller::new(me(i), each)).collect();
     let mut open: Vec<Option<(u64, u64)>> = vec![None; others as usize];
-    let last = whole + 1;
-    for day in 0..=last {
+    let last = whole + 2;
+    for day in 1..=last {
         m.go_to(day);
         for (i, r) in turns.iter_mut().enumerate() {
-            if day >= i as u64 {
+            if day > i as u64 {
                 r.act(&mut m, last);
             }
         }
@@ -573,4 +580,92 @@ fn longer_is_also_the_better_choice() {
     });
     let worst = worst.into_inner().unwrap();
     println!("{} pairs of worlds, the closest: {:?}", worst.len(), worst.iter().max());
+}
+
+/// The yield follows the square root of the shares, against all that there
+/// could be, up to ten times the least.
+#[test]
+fn fewer_shares_earn_more_each() {
+    let pot = yin(1_000_000);
+    let whole = yin(5460);
+    let paid = |thousandths: u64| shares::part(pot, whole.wmul(big(thousandths)).div(big(1000)), whole.wmul(big(thousandths)).div(big(1000)), whole);
+    let close = |v: U256, coins: u64| assert!(v <= yin(coins) && v.wadd(COIN) > yin(coins), "{}", v.to_dec());
+    close(paid(1000), 1_000_000);
+    close(paid(250), 500_000);
+    close(paid(40), 200_000);
+    close(paid(10), 100_000);
+    close(paid(5), 50_000);
+    close(paid(1), 10_000);
+    // Never more than the pot, even if there are more shares than there could be.
+    assert!(paid(1500) <= pot && paid(1_000_000) <= pot);
+    assert_eq!(shares::part(pot, U256::ZERO, U256::ZERO, U256::ZERO), U256::ZERO);
+    // One's own shares lower what each one earns, but never what all of one's own
+    // earn. So a longer stake also gets more from blocks, whatever others have.
+    let mut dice = Dice(5);
+    for _ in 0..20_000 {
+        let mut some = |most: u64| whole.wmul(big(dice.below(most) + 1)).div(big(1_000_000));
+        let (others, less, more) = (some(1_200_000), some(400_000), some(50_000));
+        let earn = |mine: U256| shares::part(pot, mine, others.wadd(mine), whole);
+        assert!(earn(less) <= earn(less.wadd(more)));
+    }
+    for bits in 0..250u64 {
+        let v = U256::ONE.shl(bits).wadd(U256([dice.0, dice.0 >> 7, dice.0 << 3, 0]).shr(255 - bits));
+        dice.below(1);
+        let r = shares::root(v);
+        assert!(r.wmul(r) <= v && r.wadd(U256::ONE).wmul(r.wadd(U256::ONE)) > v);
+    }
+}
+
+/// A time stake is an ERC-721 token: whoever owns it gets what it pays.
+#[test]
+fn a_time_stake_changes_hands() {
+    deep(|| {
+        let (me, other, third) = ([1; 20], [2; 20], [3; 20]);
+        let mut m = Market::new(&[(me, yin(1000)), (other, yin(1000)), (third, yin(1000))]);
+        let word = |a: Address| U256::from_address(&a);
+        let first = m.start(me, yin(100), 30);
+        let second = m.start(me, yin(200), 400);
+        assert_eq!(m.view("ownerOf(uint256)", &[big(second)]), [word(me)]);
+        assert_eq!(m.view("balanceOf(address)", &[word(me)]), [big(2)]);
+        for (id, yes) in [(0x01ffc9a7u64, 1), (0x80ac58cd, 1), (0x5b5e139f, 1), (0xffffffff, 0)] {
+            assert_eq!(m.view("supportsInterface(bytes4)", &[big(id).shl(224)]), [big(yes)]);
+        }
+        let done = m.call(me, U256::ZERO, input("tokenURI(uint256)", &[big(second)]));
+        let uri = crate::json::abi_text(&done.output).unwrap();
+        let json = crate::json::parse(uri.strip_prefix("data:application/json;utf8,").unwrap()).unwrap();
+        assert_eq!(json.get("name").and_then(|v| v.str()), Some("Yin Time Stake %232"));
+        assert!(json.get("image").and_then(|v| v.str()).unwrap().contains(">400 days<"));
+
+        // Only the owner, or somebody that the owner named, can give it away.
+        let give = |from: Address, to: Address, id: u64| input("transferFrom(address,address,uint256)", &[word(from), word(to), big(id)]);
+        assert!(!m.call(other, U256::ZERO, give(me, other, second)).success);
+        assert!(!m.call(me, U256::ZERO, give(other, me, second)).success);
+        assert!(!m.call(me, U256::ZERO, give(me, [0; 20], second)).success);
+        assert!(!m.call(other, U256::ZERO, input("approve(address,uint256)", &[word(other), big(second)])).success);
+        assert!(m.call(me, U256::ZERO, input("approve(address,uint256)", &[word(other), big(second)])).success);
+        assert_eq!(m.view("getApproved(uint256)", &[big(second)]), [word(other)]);
+        let done = m.call(other, U256::ZERO, give(me, third, second));
+        assert!(done.success);
+        assert_eq!(done.logs[0].topics.len(), 4);
+        // That was good for one time.
+        assert_eq!(m.view("getApproved(uint256)", &[big(second)]), [U256::ZERO]);
+        assert!(!m.call(other, U256::ZERO, give(third, other, second)).success);
+        m.audit();
+        assert!(m.call(third, U256::ZERO, input("setApprovalForAll(address,bool)", &[word(me), big(1)])).success);
+        assert!(m.call(me, U256::ZERO, give(third, other, second)).success);
+        assert_eq!(m.view("stakeIds(address,uint256,uint256)", &[word(me), big(0), big(9)]), [big(32), big(1), big(first)]);
+        assert_eq!(m.view("stakeIds(address,uint256,uint256)", &[word(other), big(0), big(9)]), [big(32), big(1), big(second)]);
+        // A contract without the receiving function can't get it by mistake.
+        let safe = input("safeTransferFrom(address,address,uint256)", &[word(other), word(TIME), big(second)]);
+        assert!(!m.call(other, U256::ZERO, safe).success);
+
+        m.go_to(500);
+        m.audit();
+        assert!(!m.call(me, U256::ZERO, input("stakeEnd(uint256)", &[big(second)])).success);
+        assert!(m.end(other, second) > U256::ZERO);
+        // Nobody but the contract of the validators can lock one.
+        assert!(!m.call(me, U256::ZERO, input("lock(uint256,address)", &[big(first), word(me)])).success);
+        assert!(!m.call(me, U256::ZERO, input("unlock(uint256,uint256)", &[big(first), big(1)])).success);
+        m.audit();
+    });
 }

@@ -2,7 +2,7 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, MAX_DAYS, TIME};
+use crate::account::{address_of, Address, MAX_DAYS, STAKING, TIME};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::html::{self, parse_units};
@@ -30,6 +30,10 @@ pub enum Screen {
     /// The account's time stakes, and starting one.
     Stakes,
     Stake,
+    /// One time stake, lending it to a validator, and giving it away.
+    One(u64),
+    Lend(u64),
+    Give(u64),
     Send,
     Review,
     Receive,
@@ -77,6 +81,32 @@ pub struct Quote {
     pub time: Option<TimeNote>,
 }
 
+/// A time stake of the account that validates, or did until its bond is back.
+#[derive(Clone)]
+pub struct Bond {
+    pub id: u64,
+    pub validator: u64,
+    /// The account runs this validator itself.
+    pub own: bool,
+    pub fee: u64,
+    pub bond: U256,
+    pub earned: U256,
+    /// "waiting", "active", "closing", "free" or "burned".
+    pub state: String,
+    pub last_time: u64,
+    pub free_time: u64,
+}
+
+/// A validator that a time stake could be lent to.
+#[derive(Clone)]
+pub struct Validator {
+    pub index: u64,
+    pub operator: Address,
+    pub fee: u64,
+    pub bond: U256,
+    pub state: String,
+}
+
 /// A time stake of the account.
 #[derive(Clone)]
 pub struct Stake {
@@ -91,29 +121,67 @@ pub struct Stake {
     pub penalty: U256,
     /// What ending it pays now.
     pub value: U256,
+    /// It has validated, so it can't end early.
+    pub locked: bool,
 }
 
 /// What the node says about a transaction that starts or ends a time stake.
 pub enum TimeNote {
     Start { days: u64, end: u64, shares: U256, bonus: u64, daily: U256, lost: u64 },
     End(Stake),
+    /// Lending it to a validator.
+    Join(Stake, Option<Validator>),
+    /// What it earns from blocks, or its bond.
+    Leave(Bond),
+    Claim(Bond),
+    Withdraw(Bond),
+    Give(Stake, Address),
 }
 
 /// What a transaction does with a time stake.
 pub enum TimeCall {
     Start(u64),
     End(u64),
+    /// The validator, and the time stake.
+    Join(u64, u64),
+    Leave(u64),
+    Claim(u64),
+    Withdraw(u64),
+    /// From whom, to whom, and the time stake.
+    Give(Address, Address, u64),
 }
 
 impl Draft {
+    /// Who gets what this sends. For tokens and time stakes, that isn't whom
+    /// the transaction calls.
+    pub fn recipient(&self) -> Option<Address> {
+        match (&self.token, self.time_call()) {
+            (Some(t), _) => Some(t.2),
+            (None, Some(TimeCall::Give(_, to, _))) => Some(to),
+            _ => self.to,
+        }
+    }
+
     pub fn time_call(&self) -> Option<TimeCall> {
-        if self.to != Some(TIME) || self.data.len() != 36 {
+        let at = self.to.filter(|a| *a == TIME || *a == STAKING)?;
+        if self.data.len() < 36 || self.data.len() % 32 != 4 {
             return None;
         }
-        let v = U256::from_be(&self.data[4..]).to_u64()?;
-        match [self.data[0], self.data[1], self.data[2], self.data[3]] {
-            STAKE_START => Some(TimeCall::Start(v)),
-            STAKE_END => Some(TimeCall::End(v)),
+        let words: Vec<U256> = self.data[4..].chunks(32).map(U256::from_be).collect();
+        let selector = [self.data[0], self.data[1], self.data[2], self.data[3]];
+        // An address has no more than 160 bits.
+        let party = |w: &U256| if w.bits() <= 160 { Some(w.to_address()) } else { None };
+        match (at == TIME, selector, words.as_slice()) {
+            (true, STAKE_START, [v]) => Some(TimeCall::Start(v.to_u64()?)),
+            (true, STAKE_END, [v]) => Some(TimeCall::End(v.to_u64()?)),
+            // The safe one may carry data for the recipient.
+            (true, GIVE, [from, to, id]) | (true, GIVE_SAFELY | GIVE_WITH_DATA, [from, to, id, ..]) => {
+                Some(TimeCall::Give(party(from)?, party(to)?, id.to_u64()?))
+            }
+            (false, JOIN, [validator, id]) => Some(TimeCall::Join(validator.to_u64()?, id.to_u64()?)),
+            (false, LEAVE, [id]) => Some(TimeCall::Leave(id.to_u64()?)),
+            (false, CLAIM, [id]) => Some(TimeCall::Claim(id.to_u64()?)),
+            (false, WITHDRAW, [id]) => Some(TimeCall::Withdraw(id.to_u64()?)),
             _ => None,
         }
     }
@@ -145,6 +213,7 @@ pub struct Seen {
     pub items: Vec<Item>,
     pub tokens: Vec<(Address, U256)>,
     pub stakes: Vec<Stake>,
+    pub bonds: Vec<Bond>,
     pub problem: Option<String>,
 }
 
@@ -207,11 +276,31 @@ pub const APPROVE_ALL: [u8; 4] = [0xa2, 0x2c, 0xb4, 0x65];
 /// stakeStart(uint256) and stakeEnd(uint256) of the contract for time stakes.
 pub const STAKE_START: [u8; 4] = [0x67, 0x55, 0x92, 0xba];
 pub const STAKE_END: [u8; 4] = [0xab, 0xd8, 0xa9, 0x00];
+/// transferFrom(address,address,uint256), which gives a time stake away.
+pub const GIVE: [u8; 4] = [0x23, 0xb8, 0x72, 0xdd];
+/// Both kinds of safeTransferFrom, which websites use.
+pub const GIVE_SAFELY: [u8; 4] = [0x42, 0x84, 0x2e, 0x0e];
+pub const GIVE_WITH_DATA: [u8; 4] = [0xb8, 0x8d, 0x4f, 0xde];
+/// register(bytes32,uint256,uint256), which the node's own page is for.
+pub const REGISTER: [u8; 4] = [0xc2, 0xd6, 0xb0, 0x20];
+/// join(uint256,uint256), leave(uint256), claim(uint256) and withdraw(uint256)
+/// of the contract of the validators.
+pub const JOIN: [u8; 4] = [0x79, 0xe6, 0x6b, 0x46];
+pub const LEAVE: [u8; 4] = [0x67, 0xdf, 0xd4, 0xc9];
+pub const CLAIM: [u8; 4] = [0x37, 0x96, 0x07, 0xf5];
+pub const WITHDRAW: [u8; 4] = [0x2e, 0x1a, 0x7d, 0x4d];
+/// The shortest time stake that can validate, in days.
+pub const LEAST_DAYS: u64 = 364;
 const BALANCE_OF: [u8; 4] = [0x70, 0xa0, 0x82, 0x31];
 const SYMBOL: [u8; 4] = [0x95, 0xd8, 0x9b, 0x41];
 const DECIMALS: [u8; 4] = [0x31, 0x3c, 0xe5, 0x67];
 
 const TOO_LITTLE: &str = "The account has too little YIN for the amount and the fee.";
+
+/// A quarter of the staked amount, rounded up, as contracts/YinStaking.sol asks.
+pub fn least_bond(amount: U256) -> U256 {
+    amount.wadd(U256::from_u64(3)).div(U256::from_u64(4))
+}
 
 fn eth_call(to: &Address, input: Vec<u8>) -> (String, Json) {
     call("eth_call", vec![object(vec![("to", data(to)), ("data", data(&input))]), text("latest")])
@@ -228,11 +317,52 @@ fn read_stake(v: &Json) -> Option<Stake> {
         payout: n("payout")?,
         penalty: n("penalty")?,
         value: n("value")?,
+        locked: v.get("lockedUntilDay").is_some_and(|d| !d.is_null()),
     })
+}
+
+fn read_bond(v: &Json) -> Option<Bond> {
+    let n = |name: &str| v.get(name).and_then(|x| x.u256());
+    Some(Bond {
+        id: n("id")?.to_u64()?,
+        validator: n("validator")?.to_u64()?,
+        own: v.get("own") == Some(&Json::Bool(true)),
+        fee: n("feeBps")?.to_u64()?,
+        bond: n("bond")?,
+        earned: n("earned")?,
+        state: String::from(field(v, "state")),
+        last_time: n("lastTime")?.to_u64()?,
+        free_time: n("freeTime")?.to_u64()?,
+    })
+}
+
+fn read_bonds(v: &Json) -> Vec<Bond> {
+    v.array().unwrap_or(&[]).iter().filter_map(read_bond).collect()
 }
 
 fn read_stakes(v: &Json) -> Vec<Stake> {
     v.array().unwrap_or(&[]).iter().filter_map(read_stake).collect()
+}
+
+fn stake_of(list: &Json, id: u64) -> Option<Stake> {
+    read_stakes(list).into_iter().find(|s| s.id == id)
+}
+
+fn bond_of(list: &Json, id: u64) -> Option<Bond> {
+    read_bonds(list).into_iter().find(|b| b.id == id)
+}
+
+fn read_validator(v: &Json) -> Option<Validator> {
+    let n = |name: &str| v.get(name).and_then(|x| x.u256());
+    let slashed = v.get("slashedDay").is_some_and(|d| !d.is_null());
+    let active = v.get("active") == Some(&Json::Bool(true));
+    Some(Validator {
+        index: n("index")?.to_u64()?,
+        operator: hex::address(field(v, "operator"))?,
+        fee: n("feeBps")?.to_u64()?,
+        bond: n("bond")?,
+        state: String::from(if slashed { "slashed" } else if active { "active" } else { "not active" }),
+    })
 }
 
 fn read_time_quote(v: &Json, days: u64) -> Option<TimeNote> {
@@ -432,7 +562,7 @@ impl App {
                 self.store = Store::read(event.get("store").unwrap_or(&Json::Null));
                 draw = matches!(
                     self.screen,
-                    Screen::Home | Screen::Tokens | Screen::Stakes | Screen::Accounts | Screen::Sites
+                    Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) | Screen::Accounts | Screen::Sites
                 );
             }
             // Another window of the wallet locked or unlocked it.
@@ -497,7 +627,7 @@ impl App {
     /// Asks for what a screen shows.
     fn enter(&mut self) {
         match self.screen {
-            Screen::Home | Screen::Tokens | Screen::Stakes => self.refresh(),
+            Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) => self.refresh(),
             Screen::Review if self.ask.is_some() && self.draft.is_none() => self.read_ask(),
             Screen::Watch => {
                 let token = self.ask.as_ref().and_then(|a| a.params.first()).and_then(|p| p.get("options"));
@@ -665,10 +795,33 @@ impl App {
             "send" => self.on_send(&f),
             "stake" => self.on_stake(&f),
             "unstake" => {
-                if let Some(s) = value.parse::<u64>().ok().filter(|id| self.seen.stakes.iter().any(|s| s.id == *id)) {
-                    self.call_time(U256::ZERO, STAKE_END, s);
+                if let Some(s) = self.held(value) {
+                    self.call_stake(TIME, U256::ZERO, STAKE_END, &[U256::from_u64(s)]);
                 }
             }
+            "one" | "lend" | "give" => {
+                if let Some(s) = self.held(value) {
+                    self.draft = None;
+                    self.fields = Vec::new();
+                    self.go(match name {
+                        "one" => Screen::One(s),
+                        "lend" => Screen::Lend(s),
+                        _ => Screen::Give(s),
+                    });
+                }
+            }
+            "claim" | "leave" | "withdraw" => {
+                if let Some(s) = self.held(value) {
+                    let function = match name {
+                        "claim" => CLAIM,
+                        "leave" => LEAVE,
+                        _ => WITHDRAW,
+                    };
+                    self.call_stake(STAKING, U256::ZERO, function, &[U256::from_u64(s)]);
+                }
+            }
+            "join" => self.on_join(&f),
+            "hand" => self.on_hand(&f),
             "sign" => {
                 let ready = self.draft.as_ref().is_some_and(|d| d.quote.is_some() && d.problem.is_none());
                 if ready && self.screen == Screen::Review {
@@ -959,6 +1112,7 @@ impl App {
         }
         // Last, since a node without time staking has no answer.
         calls.push(call("yin_timeStakes", vec![data(&me)]));
+        calls.push(call("yin_bonds", vec![data(&me)]));
         let chain = self.store.net().chain;
         self.ask_net(Purpose::Refresh(me, chain), calls);
     }
@@ -1065,6 +1219,10 @@ impl App {
                     Some(Ok(list)) => read_stakes(list),
                     _ => Vec::new(),
                 };
+                self.seen.bonds = match answers.get(5 + held.len()) {
+                    Some(Ok(list)) => read_bonds(list),
+                    _ => Vec::new(),
+                };
                 self.seen.tokens = held;
             }
             Purpose::Token(a) => {
@@ -1166,8 +1324,20 @@ impl App {
                 amount: format!("{}{} YIN", if value.is_zero() { "" } else { sign }, html::about(value, 18, 5)),
                 ok,
             };
-            if out && to == Some(TIME) {
-                item.what = String::from(if value.is_zero() { "Ended a time stake" } else { "Started a time stake" });
+            if out && (to == Some(TIME) || to == Some(STAKING)) {
+                let function = t.get("function").and_then(|f| f.bytes()).and_then(|b| <[u8; 4]>::try_from(b).ok());
+                let what = match (to == Some(TIME), function) {
+                    (true, Some(STAKE_START)) => "Started a time stake",
+                    (true, Some(STAKE_END)) => "Ended a time stake",
+                    (true, Some(GIVE | GIVE_SAFELY | GIVE_WITH_DATA)) => "Gave a time stake away",
+                    (false, Some(REGISTER)) => "Began a validator",
+                    (false, Some(JOIN)) => "Lent a time stake",
+                    (false, Some(LEAVE)) => "Stopped validating",
+                    (false, Some(CLAIM)) => "Collected from blocks",
+                    (false, Some(WITHDRAW)) => "Took a bond back",
+                    _ => "Called a contract",
+                };
+                item.what = String::from(what);
             }
             // A known token's transfer says more than the call behind it.
             for m in t.get("transfers").and_then(|t| t.array()).unwrap_or(&[]) {
@@ -1248,15 +1418,56 @@ impl App {
             None => return self.say(false, "A time stake is for 1 to 5555 full days."),
         };
         match parse_units(&f("amount"), 18).filter(|v| !v.is_zero()) {
-            Some(v) => self.call_time(v, STAKE_START, days),
+            Some(v) => self.call_stake(TIME, v, STAKE_START, &[U256::from_u64(days)]),
             None => self.say(false, "The amount must be a number such as 1.5, with up to 18 decimal places."),
         }
     }
 
-    /// Prepares a call to the contract for time stakes.
-    fn call_time(&mut self, value: U256, function: [u8; 4], number: u64) {
-        let data = input(function, &[U256::from_u64(number)]);
-        self.draft = Some(Draft { to: Some(TIME), value, data, token: None, all: false, quote: None, problem: None });
+    /// The number of a time stake that the account has.
+    fn held(&self, value: &str) -> Option<u64> {
+        value.parse::<u64>().ok().filter(|id| self.seen.stakes.iter().any(|s| s.id == *id))
+    }
+
+    fn on_join(&mut self, f: &impl Fn(&str) -> String) {
+        let id = match self.screen {
+            Screen::Lend(id) => id,
+            _ => return,
+        };
+        self.fields = ["validator", "bond"].map(|n| (String::from(n), f(n))).to_vec();
+        let least = match self.seen.stakes.iter().find(|s| s.id == id) {
+            Some(s) => least_bond(s.amount),
+            None => return,
+        };
+        let validator = match f("validator").parse::<u32>() {
+            Ok(v) => U256::from_u64(v as u64),
+            Err(_) => return self.say(false, "Which validator? Its number is in the list of validators."),
+        };
+        let bond = if f("bond").is_empty() { Some(least) } else { parse_units(&f("bond"), 18) };
+        match bond.filter(|b| *b >= least) {
+            Some(b) => self.call_stake(STAKING, b, JOIN, &[validator, U256::from_u64(id)]),
+            None => self.say(false, &format!("The bond must be at least {} YIN.", html::units(least, 18))),
+        }
+    }
+
+    fn on_hand(&mut self, f: &impl Fn(&str) -> String) {
+        let id = match self.screen {
+            Screen::Give(id) => id,
+            _ => return,
+        };
+        self.fields = vec![(String::from("to"), f("to"))];
+        match (hex::address(&f("to")), self.me()) {
+            (Some(to), Some(me)) if to != me => {
+                self.call_stake(TIME, U256::ZERO, GIVE, &[U256::from_address(&me), U256::from_address(&to), U256::from_u64(id)]);
+            }
+            (Some(_), _) => self.say(false, "This is your own address."),
+            (None, _) => self.say(false, "An address has 0x and 40 hexadecimal digits."),
+        }
+    }
+
+    /// Prepares a call to one of the two contracts for staking.
+    fn call_stake(&mut self, to: Address, value: U256, function: [u8; 4], words: &[U256]) {
+        let data = input(function, words);
+        self.draft = Some(Draft { to: Some(to), value, data, token: None, all: false, quote: None, problem: None });
         self.ask_quote();
         self.screen = Screen::Review;
     }
@@ -1310,8 +1521,7 @@ impl App {
         calls.push(call("eth_gasPrice", Vec::new()));
         calls.push(call("eth_getTransactionCount", vec![data(&me), text("pending")]));
         calls.push(call("eth_getBalance", vec![data(&me), text("latest")]));
-        // Who gets it: for a token, that isn't whom the transaction calls.
-        let who = d.token.as_ref().map_or(to, |t| t.2);
+        let who = d.recipient().unwrap_or(to);
         calls.push(call("eth_getTransactionCount", vec![data(&who), text("latest")]));
         calls.push(call("eth_getCode", vec![data(&who), text("latest")]));
         if self.ask.is_some() && !d.data.is_empty() {
@@ -1323,7 +1533,14 @@ impl App {
             Some(TimeCall::Start(days)) => {
                 calls.push(call("yin_quoteTimeStake", vec![Json::String(d.value.to_hex()), quantity(days)]));
             }
-            Some(TimeCall::End(_)) => calls.push(call("yin_timeStakes", vec![data(&me)])),
+            Some(TimeCall::End(_) | TimeCall::Give(..)) => calls.push(call("yin_timeStakes", vec![data(&me)])),
+            Some(TimeCall::Join(validator, _)) => {
+                calls.push(call("yin_timeStakes", vec![data(&me)]));
+                calls.push(call("yin_validators", vec![quantity(validator), quantity(1)]));
+            }
+            Some(TimeCall::Leave(_) | TimeCall::Claim(_) | TimeCall::Withdraw(_)) => {
+                calls.push(call("yin_bonds", vec![data(&me)]));
+            }
             None => {}
         }
         self.waiting.retain(|w| !matches!(w.1, Purpose::Quote));
@@ -1372,7 +1589,17 @@ impl App {
         let told = answers.last().and_then(|a| a.as_ref().ok());
         let time = match (d.time_call(), told) {
             (Some(TimeCall::Start(days)), Some(v)) => read_time_quote(v, days),
-            (Some(TimeCall::End(id)), Some(v)) => read_stakes(v).into_iter().find(|s| s.id == id).map(TimeNote::End),
+            (Some(TimeCall::End(id)), Some(v)) => stake_of(v, id).map(TimeNote::End),
+            (Some(TimeCall::Give(from, to, id)), Some(v)) if from == me => stake_of(v, id).map(|s| TimeNote::Give(s, to)),
+            (Some(TimeCall::Join(_, id)), _) => {
+                // The validator is last, and the time stakes are before it.
+                let stakes = answers.len().checked_sub(2).and_then(|i| answers[i].as_ref().ok());
+                let validator = told.and_then(|v| v.array()).and_then(|l| l.first()).and_then(read_validator);
+                stakes.and_then(|v| stake_of(v, id)).map(|s| TimeNote::Join(s, validator))
+            }
+            (Some(TimeCall::Leave(id)), Some(v)) => bond_of(v, id).map(TimeNote::Leave),
+            (Some(TimeCall::Claim(id)), Some(v)) => bond_of(v, id).map(TimeNote::Claim),
+            (Some(TimeCall::Withdraw(id)), Some(v)) => bond_of(v, id).map(TimeNote::Withdraw),
             _ => None,
         };
         let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| s.chars().filter(|c| !c.is_control()).take(16).collect());
@@ -1448,7 +1675,13 @@ impl App {
         let what = match (&d.token, d.to) {
             (Some((t, v, _)), _) => format!("−{} {}", html::about(*v, t.decimals as usize, 5), t.symbol),
             (None, None) => String::from("New contract"),
-            (None, Some(TIME)) if d.value.is_zero() => String::from("End of a time stake"),
+            (None, Some(_)) if d.value.is_zero() && d.time_call().is_some() => String::from(match d.time_call() {
+                Some(TimeCall::Give(..)) => "A time stake given away",
+                Some(TimeCall::Leave(_)) => "End of validating",
+                Some(TimeCall::Claim(_)) => "Pay from blocks",
+                Some(TimeCall::Withdraw(_)) => "Bond taken back",
+                _ => "End of a time stake",
+            }),
             (None, Some(_)) => format!("−{} YIN", html::about(d.value, 18, 5)),
         };
         let hash = hex::encode0x(&tx.hash);

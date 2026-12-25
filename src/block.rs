@@ -127,9 +127,12 @@ impl Header {
     }
 }
 
-/// A checkpoint is a block whose height is a multiple of the epoch length.
+/// A block that validators vote about. Its epoch says how many checkpoints its
+/// chain had before it. How many blocks are between two of them depends on the
+/// number of validators, so it can differ between forks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub struct Checkpoint {
+    pub epoch: u64,
     pub number: u64,
     pub hash: H256,
 }
@@ -147,10 +150,11 @@ pub struct Vote {
 impl Vote {
     /// The 40-byte message that the signature covers.
     pub fn message(&self, chain_id: u64) -> [u8; 40] {
-        let mut p = b"yin vote v1".to_vec();
+        let mut p = b"yin vote v2".to_vec();
         p.extend_from_slice(&chain_id.to_be_bytes());
         p.extend_from_slice(&self.validator.to_be_bytes());
         for c in [&self.source, &self.target] {
+            p.extend_from_slice(&c.epoch.to_be_bytes());
             p.extend_from_slice(&c.number.to_be_bytes());
             p.extend_from_slice(&c.hash);
         }
@@ -163,6 +167,7 @@ impl Vote {
         let mut p = Vec::new();
         rlp::put_u64(&mut p, self.validator as u64);
         for c in [&self.source, &self.target] {
+            rlp::put_u64(&mut p, c.epoch);
             rlp::put_u64(&mut p, c.number);
             rlp::put_bytes(&mut p, &c.hash);
         }
@@ -172,14 +177,14 @@ impl Vote {
 
     pub fn decode(item: &Item) -> Option<Vote> {
         let i = item.list()?;
-        if i.len() != 6 {
+        if i.len() != 8 {
             return None;
         }
         Some(Vote {
             validator: u32::try_from(i[0].u64()?).ok()?,
-            source: Checkpoint { number: i[1].u64()?, hash: i[2].array()? },
-            target: Checkpoint { number: i[3].u64()?, hash: i[4].array()? },
-            signature: i[5].bytes()?.to_vec(),
+            source: Checkpoint { epoch: i[1].u64()?, number: i[2].u64()?, hash: i[3].array()? },
+            target: Checkpoint { epoch: i[4].u64()?, number: i[5].u64()?, hash: i[6].array()? },
+            signature: i[7].bytes()?.to_vec(),
         })
     }
 }
@@ -197,7 +202,7 @@ pub fn seal_message(chain_id: u64, header: &H256) -> [u8; 40] {
 /// Proof that a validator broke a rule, which costs it its stake.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Evidence {
-    /// Two votes for different targets at one height, or one around the other.
+    /// Two votes for different targets of one epoch, or one around the other.
     Votes(Box<Vote>, Box<Vote>),
     /// Two headers for one height and round, with the seal of each.
     Headers(Box<Header>, Vec<u8>, Box<Header>, Vec<u8>),

@@ -1,0 +1,44 @@
+-- New coins: how many a year makes at most.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, suc, zero
+from native.Nat use div-mul-le_self, mul-le-mul_left, mul-le-mul_right, le_of_mul-le-mul_left
+from Rattle.yin.specs use day_part
+from std.Path use ◌≡◌
+
+-- Whatever the stakers have, they never get more than the pot. `divisor` is what src/shares.rs
+-- divides by, which is never less than the units.
+pub never_more_than_the_pot : (pot units divisor parts : ℕ) → 0 < divisor → 0 < parts → units ≤ divisor
+    → units * (pot * parts / divisor) ≤ pot * parts
+never_more_than_the_pot pot units divisor parts some whole fewer =
+    let each = pot * parts / divisor in
+    let a : units * each ≤ divisor * each = mul-le-mul_right each fewer in
+    let b : each * divisor ≤ pot * parts = div-mul-le_self (pot * parts) divisor in
+    grind_qf (a, b)
+
+-- The coins at the beginning of each day. A day makes at most one part for the time stakes and two
+-- for its blocks, and burns something.
+mod _ (supply made burned : ℕ → ℕ)
+      (day : (d : ℕ) → supply (suc d) ≡ supply d + made d - burned d)
+      (budget : (d : ℕ) → made d ≤ 3 * day_part (supply d)) where
+
+  a_day : (d : ℕ) → 1000000 * supply (suc d) ≤ 1000099 * supply d
+  a_day d = omega (day d, budget d, div-mul-le_self (supply d * 33) 1000000)
+
+  days : (d n : ℕ) → 1000000 ^ n * supply (d + n) ≤ 1000099 ^ n * supply d
+  days d zero = grind
+  days d (suc n) =
+      let one : 1000000 ^ n * (1000000 * supply (suc (d + n))) ≤ 1000000 ^ n * (1000099 * supply (d + n)) =
+          mul-le-mul_left (1000000 ^ n) (a_day (d + n)) in
+      let more : 1000099 * (1000000 ^ n * supply (d + n)) ≤ 1000099 * (1000099 ^ n * supply d) =
+          mul-le-mul_left 1000099 (days d n) in
+      grind_qf (one, more)
+
+  -- 366 days add at most 3.69% to all coins that there were.
+  pub a_year_makes_at_most : (d : ℕ) → 10000 * supply (d + 366) ≤ 10369 * supply d
+  a_year_makes_at_most d =
+      let all : 1000000 ^ 366 * supply (d + 366) ≤ 1000099 ^ 366 * supply d = days d 366 in
+      let cap : 10000 * 1000099 ^ 366 ≤ 10369 * 1000000 ^ 366 = grind in
+      let some : 0 < 1000000 ^ 366 = grind in
+      let a : 10000 * (1000000 ^ 366 * supply (d + 366)) ≤ 10000 * (1000099 ^ 366 * supply d) =
+          mul-le-mul_left 10000 all in
+      let b : 10000 * 1000099 ^ 366 * supply d ≤ 10369 * 1000000 ^ 366 * supply d = mul-le-mul_right (supply d) cap in
+      le_of_mul-le-mul_left {k = 1000000 ^ 366} (grind_qf (a, b)) some

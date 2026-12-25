@@ -9,7 +9,8 @@ use crate::state::Account;
 use crate::trie::H256;
 use crate::tx::{Tx, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
-use crate::{hex, rpc, schedule, stake};
+use crate::timestake::{self, Totals};
+use crate::{hex, rpc, schedule, shares, stake};
 use std::sync::Arc;
 
 /// The board of recent blocks has 19 columns, as a Go board does.
@@ -31,7 +32,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         ("block", Some(b)) => block(v, b),
         ("tx", Some(h)) => transaction(v, &hex::hash(h)?),
         ("address", Some(a)) => address(v, &hex::address(a)?, q),
-        ("validators", None) => Some(validators(v)),
+        ("validators", None) => Some(validators(v, q)),
         ("time", None) => Some((String::from("Time staking"), time::page(v))),
         ("consensus", None) => Some(consensus(v)),
         ("pending", None) => Some(pending(v)),
@@ -127,7 +128,7 @@ pub fn hero(v: &View) -> Html {
         let e = c.head();
         let n = e.block.header.number;
         let share = schedule::stake_share_ppm(n, c.config.transition);
-        let active = stake::active(&e.validators, n + 1).len();
+        let active = e.set.len();
         let base_fee = next_base_fee(&e.block.header);
         (e, c.finalized.number, share, base_fee, c.pool.len(), active)
     };
@@ -326,7 +327,7 @@ fn block(v: &View, which: &str) -> Page {
     let state = if !canonical {
         "This block is not on the chain: another one won its height."
     } else if h.number <= last_final {
-        "Final: it can't be undone unless a third of the stake is burned."
+        "Final: it can't be undone unless a third of the bonds are burned."
     } else {
         "Not final yet."
     };
@@ -339,9 +340,14 @@ fn block(v: &View, which: &str) -> Page {
     row(&mut out, "How", &plain(&made));
     row(&mut out, "Time", &plain(&format!("{} ({})", date(h.timestamp), ago(h.timestamp, v.now))));
     if h.number > 0 {
-        let reward = v.node.chain.lock().unwrap().config.reward;
-        row(&mut out, "Reward to", &v.account(&h.coinbase));
-        row(&mut out, "Reward", &plain(&format!("{} YIN and the tips", units(reward, 18))));
+        let new = about(e.reward, 18, 6);
+        if h.is_stake() {
+            row(&mut out, "Tips to", &v.account(&h.coinbase));
+            row(&mut out, "New coins", &plain(&format!("{} YIN for all who validate and vote", new)));
+        } else {
+            row(&mut out, "Reward to", &v.account(&h.coinbase));
+            row(&mut out, "New coins", &plain(&format!("{} YIN, and it gets the tips", new)));
+        }
     }
     let used = format!("{} of {}", count(h.gas_used), count(h.gas_limit));
     row(&mut out, "Gas", &plain(&used));
@@ -511,15 +517,11 @@ fn transaction(v: &View, hash: &H256) -> Page {
 }
 
 fn address(v: &View, a: &Address, q: &Fields) -> Page {
-    let (account, found, stakes) = {
+    let (account, found) = {
         let chain = v.node.chain.lock().unwrap();
         let account = chain.head_world().get(a).cloned().unwrap_or_else(Account::empty);
         let found = history::search(&chain, a, q.number("from"), LISTED);
-        let mut stakes = Vec::new();
-        for x in chain.head().validators.iter().filter(|x| x.owner == *a) {
-            stakes.push(x.clone());
-        }
-        (account, found, stakes)
+        (account, found)
     };
     let keyed = crate::evm::is_keyed(&account.code);
     let contract = !account.code.is_empty() && !keyed;
@@ -545,14 +547,15 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
         };
         row(&mut out, "Key", &plain(key));
     }
-    for s in &stakes {
+    for b in rpc::bonds_of(v.node, a).iter().take(20) {
         let mut line = Html::new();
-        line.fill("{} YIN in <a href=\"{}/validators\">validator {}</a>", &[
-            &units(s.stake, 18),
+        line.fill("{} YIN behind <a href=\"{}/validators\">validator {}</a>, for time stake {}", &[
+            &units(b.position.bond, 18),
             &v.base,
-            &count(s.index as u64),
+            &count(b.position.validator as u64),
+            &format!("{}", b.position.id),
         ]);
-        row(&mut out, "Stake", &line);
+        row(&mut out, "Bond", &line);
     }
     for x in rpc::time_stakes_of(v.node, a).iter().take(20) {
         let days = if x.stake.days == 1 { String::from("1 day") } else { format!("{} days", count(x.stake.days)) };
@@ -575,43 +578,56 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     Some((name, out))
 }
 
-fn validators(v: &View) -> (String, Html) {
-    let head = v.node.chain.lock().unwrap().head();
-    let next = head.block.header.number + 1;
-    let active = stake::active(&head.validators, next);
-    let total = stake::total(&active);
+fn validators(v: &View, q: &Fields) -> (String, Html) {
+    const PAGE: u32 = 100;
+    let from = q.number("from").map_or(0, |n| n.min(u32::MAX as u64) as u32);
+    let (head, list, all, today) = {
+        let chain = v.node.chain.lock().unwrap();
+        let world = chain.head_world();
+        let contract = world.get(&stake::STAKING);
+        let list = contract.map_or(Vec::new(), |s| stake::validators(s, from, PAGE));
+        let today = Totals::read(world.get(&timestake::TIME)).map_or(0, |t| t.today);
+        (chain.head(), list, contract.map_or(0, stake::registered), today)
+    };
+    let total = U256::from_u128(head.set.bond);
     let mut out = Html::new();
     out.raw("<section class=\"band\"><h1>Validators</h1>");
-    out.fill("<p class=\"lead\">{} are active, with {} YIN at stake.</p>", &[
-        &count(active.len() as u64),
+    out.fill("<p class=\"lead\">{} are active, with {} YIN in bonds. There is no limit on how many can be.</p>", &[
+        &count(head.set.len() as u64),
         &about(total, 18, 2),
     ]);
-    if head.validators.is_empty() {
-        out.raw("<p>Nobody stakes yet, so miners make every block. ");
-        out.raw("A validator needs at least 32 YIN.</p></section>");
+    if all == 0 {
+        out.raw("<p>Nobody validates yet, so miners make every block. It takes a time stake of 364 days or more, and a ");
+        out.raw("bond of a quarter of it, which is at least 32 YIN.</p></section>");
         return (String::from("Validators"), out);
     }
-    out.raw("<div class=\"scroll\"><table><thead><tr><th class=\"n\">Number</th><th>Owner</th><th class=\"n\">Stake</th>");
-    out.raw("<th class=\"n\">Share</th><th>State</th></tr></thead><tbody>");
-    for x in head.validators.iter() {
-        let on = active.contains(x);
-        let share = if on { x.stake.wmul(U256::from_u64(1_000_000)).div(total).sat_u64() } else { 0 };
-        let state = if on && x.exit == 0 {
-            String::from("Active")
+    out.raw("<div class=\"scroll\"><table><thead><tr><th class=\"n\">Number</th><th>Operator</th><th class=\"n\">Bonds</th>");
+    out.raw("<th class=\"n\">Part of the votes</th><th class=\"n\">Shares</th><th class=\"n\">Fee</th><th>State</th>");
+    out.raw("</tr></thead><tbody>");
+    for x in &list {
+        let on = head.set.get(x.index).is_some();
+        let bond = U256::from_u128(x.bond);
+        let part = if on { bond.wmul(U256::from_u64(1_000_000)).div(total).sat_u64() } else { 0 };
+        let state = if x.slashed != 0 {
+            "Slashed: its bonds are burned"
         } else if on {
-            format!("Leaves at block {}", count(x.exit))
-        } else if x.exit != 0 && x.exit <= next {
-            String::from("Left")
-        } else if x.activation > next {
-            format!("Starts at block {}", count(x.activation))
+            "Active"
+        } else if x.until <= today {
+            "Closed"
         } else {
-            String::from("Waits: 128 others have more stake")
+            "Not active yet"
         };
-        out.fill("<tr><td class=\"n\">{}</td><td>", &[&count(x.index as u64)]).add(&v.account(&x.owner));
-        out.fill("</td><td class=\"n\">{} YIN</td><td class=\"n\">{}</td>", &[&about(x.stake, 18, 2), &percent(share)]);
-        out.fill("<td>{}</td></tr>", &[&state]);
+        out.fill("<tr><td class=\"n\">{}</td><td>", &[&count(x.index as u64)]).add(&v.account(&x.operator));
+        out.fill("</td><td class=\"n\">{} YIN</td><td class=\"n\">{}</td>", &[&about(bond, 18, 2), &percent(part)]);
+        out.fill("<td class=\"n\">{}</td>", &[&about(shares::shares(x.units), 18, 2)]);
+        out.fill("<td class=\"n\">{}%</td><td>{}</td></tr>", &[&units(U256::from_u64(x.fee), 2), state]);
     }
-    out.raw("</tbody></table></div></section>");
+    out.raw("</tbody></table></div>");
+    if all - from.min(all) > PAGE {
+        let next = format!("{}", from + PAGE);
+        out.fill("<p class=\"pager\"><a href=\"{}/validators?from={}\">More</a></p>", &[&v.base, &next]);
+    }
+    out.raw("</section>");
     (String::from("Validators"), out)
 }
 
@@ -658,12 +674,12 @@ fn curve(height: u64, t: u64) -> Html {
 }
 
 fn consensus(v: &View) -> (String, Html) {
-    let (head, t, slot, last_final, justified, active) = {
+    let (head, t, slot, last_final) = {
         let c = v.node.chain.lock().unwrap();
         let e = c.head();
-        let active = stake::active(&e.validators, e.block.header.number + 1).len();
-        (e.clone(), c.config.transition, c.config.slot, c.finalized.number, e.finality.justified.number, active)
+        (e, c.config.transition, c.config.slot, c.finalized.number)
     };
+    let (justified, active) = (head.finality.justified.number, head.set.len());
     let n = head.block.header.number;
     let mut out = Html::new();
     out.raw("<section class=\"band\"><h1>From work to stake</h1><p class=\"lead\">");
@@ -683,7 +699,7 @@ fn consensus(v: &View) -> (String, Html) {
     }
     out.raw("</tbody></table></details><h2>What comes next</h2>");
     if active == 0 {
-        out.raw("<p>Nobody stakes yet. Until someone does, miners make the staked blocks too.</p>");
+        out.raw("<p>Nobody validates yet. Until someone does, miners make the staked blocks too.</p>");
     }
     out.raw("<p class=\"line-of-stones\" data-live=\"next\">");
     for i in 1..=38u64 {
@@ -697,8 +713,10 @@ fn consensus(v: &View) -> (String, Html) {
     row(&mut out, "Validators", &plain(&count(active as u64)));
     row(&mut out, "Time between blocks", &plain(&format!("{} s on average", slot)));
     row(&mut out, "Mining difficulty", &plain(&units(head.work, 0)));
-    out.raw("</dl><p>Validators vote every 32 blocks. A block is final once two thirds of the stake have voted twice in ");
-    out.raw("a row. To undo it, validators with a third of the stake would have to lose all of that.</p></section>");
+    let every = crate::rules::epoch_blocks(active as u64);
+    out.fill("</dl><p>Validators vote every {} blocks, and less often when there are more than 1 023 of them. ", &[&count(every)]);
+    out.raw("A block is final once two thirds of the bonds have voted twice in a row. To undo it, validators with a third ");
+    out.raw("of the bonds would have to lose them.</p></section>");
     (String::from("Consensus"), out)
 }
 

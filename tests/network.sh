@@ -21,7 +21,7 @@ field() { python3 -c "import json,sys; d=json.load(sys.stdin)['result']; print($
 node a 18601 31601 --run-validators 0,1
 node b 18602 31602 --run-validators 2,3 --peer 127.0.0.1:31601 --mine 0x00000000000000000000000000000000000000b2
 sleep 5
-rich=$(call 18601 eth_accounts '[]' | field "d[0]")
+rich=$(call 18601 eth_accounts '[]' | field "d[4]")  # the other four have stakes that validate
 stake=0x675592ba$(printf '%064x' 5555)  # stakeStart(5555)
 call 18601 eth_sendTransaction "[{\"from\":\"$rich\",\"to\":\"0x0000000000000000000000000000000000000947\",\"value\":\"0x3635c9adc5dea00000\",\"data\":\"$stake\"}]" | grep -q '"result"' || { echo "FAIL: no time stake"; exit 1; }
 sleep 30

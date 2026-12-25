@@ -37,16 +37,17 @@ echo "contract: at the address that Foundry predicts, gas $(($(field gasUsed <"$
 
 # Time staking is a contract like any other for Ethereum's tools.
 time=0x0000000000000000000000000000000000000947
+before=$(cast balance $time)
 cast send --unlocked --from "$a" $time 'stakeStart(uint256)' 30 --value 100ether --json >"$dir/r" || fail "stakeStart"
 [ "$(field status <"$dir/r")" = 0x1 ] || fail "stakeStart failed"
 echo "time stake: gas $(($(field gasUsed <"$dir/r")))"
 id=$(cast call $time 'lastId()(uint256)')
-[ "$(cast call $time 'stakeIds(address,uint256,uint256)(uint256[])' "$a" 0 10)" = "[$id]" ] || fail "the stake is not in the list"
+[ "$(cast call $time 'stakeIds(address,uint256,uint256)(uint256[])' "$a" 0 10)" = "[1, $id]" ] || fail "the stake is not in the list"
 cast call $time 'stakeValue(uint256)(uint256,uint256,uint256)' "$id" >/dev/null || fail "stakeValue"
 cast call --from $b $time 'stakeEnd(uint256)' "$id" >/dev/null 2>&1 && fail "somebody else can end a stake"
 cast send --unlocked --from "$a" $time 'stakeEnd(uint256)' "$id" --json >"$dir/r" || fail "stakeEnd"
 [ "$(field status <"$dir/r")" = 0x1 ] || fail "stakeEnd failed"
-[ "$(cast balance $time)" = 0 ] || echo "note: the day changed in between, so a penalty waits in the contract"
+[ "$(cast balance $time)" = "$before" ] || echo "note: the day changed in between, so the contract has rewards or a penalty too"
 
 # A key file of its own: receive, send, deploy, and move to a new key.
 "$yin" key new "$dir/one.key" >"$dir/r"
@@ -62,6 +63,24 @@ grep -q "^contract    0x" "$dir/r" || fail "no contract"
 "$yin" send --rpc $url --key "$dir/two.key" --to $b --value 7 >/dev/null || fail "the new key does not work"
 [ "$(cast balance $b)" = 1000000000000000014 ] || fail "the new key's coins did not arrive"
 echo "key files: sending, deploying and moving to a new key work"
+
+# A time stake is an ERC-721 token, and validates with a bond and a key.
+staking=0x0000000000000000000000000000000000000946
+cast send --unlocked --from "$a" $time 'stakeStart(uint256)' 364 --value 100ether >/dev/null || fail "stakeStart"
+id=$(cast call $time 'lastId()(uint256)')
+[ "$(cast call $time 'ownerOf(uint256)(address)' "$id" | tr A-F a-f)" = "$a" ] || fail "ownerOf"
+cast call $time 'tokenURI(uint256)(string)' "$id" | grep -q "Yin Time Stake" || fail "tokenURI"
+"$yin" key new "$dir/v.key" >/dev/null
+hash=$("$yin" key show "$dir/v.key" --operator "$a" | grep -oE '0x[0-9a-f]{64}' | tail -n 1)
+register=(--unlocked --from "$a" $staking 'register(bytes32,uint256,uint256)' "$hash" 500 "$id")
+cast send "${register[@]}" --value 31ether >/dev/null 2>&1 && fail "a bond of 31 YIN is enough"
+cast send "${register[@]}" --value 32ether --json >"$dir/r" || fail "register"
+echo "validator: gas $(($(field gasUsed <"$dir/r")))"
+[ "$(cast call $staking 'count()(uint256)')" = 5 ] || fail "there is no fifth validator"
+cast rpc yin_validators 0x4 | grep -q "$hash" || fail "the node doesn't know the validator"
+cast send --unlocked --from "$a" $time 'transferFrom(address,address,uint256)' "$a" $b "$id" >/dev/null 2>&1 && fail "a stake can be sold while it validates"
+cast send --unlocked --from "$a" $time 'stakeEnd(uint256)' "$id" >/dev/null 2>&1 && fail "a stake can end early while it validates"
+echo "validating: a time stake begins a validator, and is locked then"
 
 # What must fail: MetaMask's kind of signature, a web page that spends, and an
 # agent that does.

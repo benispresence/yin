@@ -17,13 +17,13 @@ units t n = cond (leb n t) (n * (n + 1)) (t * (t + 1) + 2 * t * (n - t))
 abbrev pub stake_blocks : (t n : ℕ) → ℕ
 stake_blocks t n = cond (eqb t 0) (n / 2) (units t n / (4 * t))
 
--- ---- Votes, by the heights of their sources and targets
+-- ---- Votes, by the epochs of their sources and targets
 
 -- Two thirds of the stake.
 abbrev pub Quorum : (votes all : ℕ) → Type 0
 Quorum votes all = 2 * all ≤ 3 * votes
 
--- Two votes for which one validator can be slashed: they have different targets at one height,
+-- Two votes for which one validator can be slashed: they have different targets for one epoch,
 -- or one surrounds the other.
 abbrev pub Clash : (s t s' t' : ℕ) → Bool → Type 0
 Clash s t s' t' same = ((t ≡ t') × (same ≡ false)) ⊎ ((s < s') × (t' < t)) ⊎ ((s' < s) × (t < t'))
@@ -59,6 +59,18 @@ charge spent refund floor limit = min (max (spent - min refund (spent / 5)) floo
 abbrev pub weight : ℕ → ℕ
 weight days = 1820 + min (days - 1) 3640
 
--- The reward of a day: 3.69% of the supply for each 364 days.
-abbrev pub day_reward : ℕ → ℕ
-day_reward supply = supply * 10000 / 100448995
+-- ---- New coins
+
+-- What a day can make for the time stakes. Its blocks can make twice as much.
+abbrev pub day_part : ℕ → ℕ
+day_part supply = supply * 33 / 1000000
+
+-- What a block of the launch makes on top.
+abbrev pub launch : (height transition first : ℕ) → ℕ
+launch height transition first = cond (leb transition height) 0 (first * (transition - height) / transition)
+
+-- ---- Epochs
+
+-- The blocks from a checkpoint to the next one.
+abbrev pub epoch_blocks : ℕ → ℕ
+epoch_blocks validators = 32 * (validators / 1024 + 1)

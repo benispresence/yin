@@ -14,6 +14,9 @@ pub const LEANSPHINCS_VERIFIER: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 /// The contract that keeps the time stakes: 0x..0947, next to the validators'.
 pub const TIME: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x47];
 
+/// The contract of the validators and their bonds: 0x..0946.
+pub const STAKING: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x46];
+
 /// The longest time stake, in days.
 pub const MAX_DAYS: u64 = 5555;
 

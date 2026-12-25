@@ -123,9 +123,10 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("rpc.discover", &[], "This interface as an OpenRPC document."),
     ("yin_consensus", &["block?"], "The mix of proof of work and proof of stake at a block, and what is final."),
     ("yin_schedule", &["from", "count"], "Which heights are proof of work and which are proof of stake."),
-    ("yin_validators", &["block?"], "The proof-of-stake validators."),
+    ("yin_validators", &["from?", "count?", "block?"], "The proof-of-stake validators, from an index on, at most 1000 at a time."),
+    ("yin_bonds", &["address", "block?"], "An account's time stakes that validate: the validator, the bond, and what they have earned from blocks."),
     ("yin_accountKey", &["address", "block?"], "Which key controls an account."),
-    ("yin_timeStaking", &["block?"], "Staking for time: the day, its reward, all shares, and the price of a share."),
+    ("yin_timeStaking", &["block?"], "Staking for time: the day, what it can make, all shares, the most there could be, and the price of a share."),
     ("yin_timeStakes", &["address", "block?"], "An account's time stakes, and what ending each one would pay now."),
     ("yin_quoteTimeStake", &["amount", "days"], "What a new time stake would get: its shares, its end, and what a day pays if nothing else changes."),
     ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
@@ -449,10 +450,9 @@ fn next_block(node: &Node, which: Option<&Json>) -> Result<(World, Env), Fault> 
     let soonest = entry.block.header.timestamp + 1;
     let time = if chain.head().hash == entry.hash { now().max(soonest) } else { soonest };
     let env = chain.env(&entry, entry.block.header.coinbase, time, entry.block.header.gas_limit);
-    let config = chain.config.clone();
     drop(chain);
     let mut state = State::new(world);
-    timestake::open_day(&mut state, &config, time);
+    timestake::open_day(&mut state, time);
     Ok((state.commit(), env))
 }
 
@@ -683,6 +683,7 @@ fn transactions_of(node: &Node, params: &[Json]) -> Answer {
             ("status", quantity(r.success as u64)),
             ("contractAddress", optional(r.created)),
             ("hasData", Json::Bool(!input.is_empty())),
+            ("function", input.get(..4).map_or(Json::Null, data)),
             ("transfers", Json::Array(moved)),
         ]));
     }
@@ -923,8 +924,9 @@ fn consensus(node: &Node, params: &[Json]) -> Answer {
     while !schedule::is_stake(next, t) {
         next += 1;
     }
-    let active = stake::active(&e.validators, n + 1);
-    let point = |c: &crate::block::Checkpoint| object(vec![("number", quantity(c.number)), ("hash", data(&c.hash))]);
+    let point = |c: &crate::block::Checkpoint| {
+        object(vec![("epoch", quantity(c.epoch)), ("number", quantity(c.number)), ("hash", data(&c.hash))])
+    };
     Ok(object(vec![
         ("block", quantity(n)),
         ("consensus", show_kind(&e.block.header)),
@@ -935,8 +937,11 @@ fn consensus(node: &Node, params: &[Json]) -> Answer {
         ("slotSeconds", quantity(chain.config.slot)),
         ("workDifficulty", big(e.work)),
         ("totalDifficulty", big(e.total_difficulty)),
-        ("activeValidators", quantity(active.len() as u64)),
-        ("activeStake", big(stake::total(&active))),
+        ("reward", big(e.reward)),
+        ("activeValidators", quantity(e.set.len() as u64)),
+        ("activeBond", big(U256::from_u128(e.set.bond))),
+        ("activeShares", big(shares::shares(e.set.units))),
+        ("nextCheckpoint", quantity(e.finality.next)),
         ("justified", point(&e.finality.justified)),
         ("finalized", point(&e.finality.finalized)),
         ("pendingEvidence", quantity(chain.evidence_count() as u64)),
@@ -945,21 +950,25 @@ fn consensus(node: &Node, params: &[Json]) -> Answer {
 }
 
 fn validators(node: &Node, params: &[Json]) -> Answer {
-    let e = need_block(node, arg(params, 0))?;
-    let active = stake::active(&e.validators, e.block.header.number + 1);
-    let mut out = Vec::new();
-    for v in e.validators.iter() {
-        out.push(object(vec![
+    let number = |i: usize| if arg(params, i).is_some() { arg_number(params, i).map(Some) } else { Ok(None) };
+    let (from, most) = (number(0)?.unwrap_or(0), number(1)?.unwrap_or(1000).min(1000));
+    let (e, world) = world_at(node, arg(params, 2))?;
+    let from = u32::try_from(from).map_err(|_| invalid("there are not so many validators"))?;
+    let list = world.get(&stake::STAKING).map_or(Vec::new(), |a| stake::validators(a, from, most as u32));
+    let show = |v: &stake::Validator| {
+        object(vec![
             ("index", quantity(v.index as u64)),
-            ("owner", data(&v.owner)),
+            ("operator", data(&v.operator)),
             ("keyHash", data(&v.key_hash)),
-            ("stake", big(v.stake)),
-            ("activation", quantity(v.activation)),
-            ("exit", if v.exit == 0 { Json::Null } else { quantity(v.exit) }),
-            ("active", Json::Bool(active.contains(v))),
-        ]));
-    }
-    Ok(Json::Array(out))
+            ("feeBps", quantity(v.fee)),
+            ("bond", big(U256::from_u128(v.bond))),
+            ("shares", big(shares::shares(v.units))),
+            ("untilDay", quantity(v.until)),
+            ("slashedDay", if v.slashed == 0 { Json::Null } else { quantity(v.slashed) }),
+            ("active", Json::Bool(e.set.get(v.index).is_some())),
+        ])
+    };
+    Ok(Json::Array(list.iter().map(show).collect()))
 }
 
 fn account_key(node: &Node, params: &[Json]) -> Answer {
@@ -1030,6 +1039,112 @@ pub fn time_stakes_of(node: &Node, owner: &Address) -> Vec<TimeValue> {
     time_values(node, owner, None).map_or(Vec::new(), |v| v.1)
 }
 
+/// A time stake that validates, or that did and still has its bond there.
+pub struct Bond {
+    pub position: stake::Position,
+    pub validator: stake::Validator,
+    pub earned: U256,
+    /// The bond was burned.
+    pub lost: bool,
+    /// The day from which the bond can be taken back.
+    pub free: u64,
+}
+
+impl Bond {
+    /// The first day on which it no longer validates.
+    pub fn last(&self) -> u64 {
+        self.position.last.min(self.validator.until)
+    }
+
+    /// Whether this is the operator's own stake.
+    pub fn is_founder(&self) -> bool {
+        self.validator.founder == self.position.id
+    }
+
+    pub fn state(&self, today: u64) -> &'static str {
+        if self.lost {
+            "burned"
+        } else if self.free <= today {
+            "free"
+        } else if today < self.position.first {
+            "waiting"
+        } else if today < self.last() {
+            "active"
+        } else {
+            "closing"
+        }
+    }
+}
+
+fn bond_values(node: &Node, owner: &Address, which: Option<&Json>) -> Result<(Totals, Vec<Bond>), Fault> {
+    let (totals, world, env) = time_state(node, which)?;
+    let staking = world.get(&stake::STAKING).cloned().unwrap_or_else(Account::empty);
+    let mut out = Vec::new();
+    for position in stake::positions_of(&staking, owner, SHOWN_STAKES) {
+        // The contract's own answers here too.
+        let ask = |function: &str| {
+            let data = timestake::call(function, position.id);
+            let tx = Tx { gas: MAX_TX_GAS, ..a_call([0; 20], Some(stake::STAKING), U256::ZERO, data) };
+            let done = simulate(&tx, &world, &env)?;
+            if done.success { Ok(done.output) } else { Err(failed(&done)) }
+        };
+        let word = |out: &[u8], i: usize| out.get(32 * i..32 * i + 32).map_or(U256::ZERO, U256::from_be);
+        let earned = word(&ask("earned(uint256)")?, 0);
+        let state = ask("bondState(uint256)")?;
+        let validator = match stake::validator(&staking, position.validator) {
+            Some(v) => v,
+            None => continue,
+        };
+        let (lost, free) = (!word(&state, 0).is_zero(), word(&state, 1).sat_u64());
+        out.push(Bond { position, validator, earned, lost, free });
+    }
+    Ok((totals, out))
+}
+
+pub fn bonds_of(node: &Node, owner: &Address) -> Vec<Bond> {
+    bond_values(node, owner, None).map_or(Vec::new(), |v| v.1)
+}
+
+/// What so many new units would get of the blocks of a day by validating, if
+/// nothing else changes, the validator never misses a vote, and there is no fee.
+pub fn validating_payout(node: &Node, t: &Totals, more: U256) -> U256 {
+    let (config, e) = {
+        let chain = node.chain.lock().unwrap();
+        (chain.config.clone(), chain.head())
+    };
+    let next = e.block.header.number + 1;
+    let blocks = U256::from_u64(config.day / config.slot);
+    let launch = U256::from_u128(crate::rules::launch(next, config.transition, config.launch)).wmul(blocks);
+    let all = t.part.wmul(U256::from_u64(2)).wadd(launch);
+    let staked = all.wmul(U256::from_u64(schedule::stake_share_ppm(next, config.transition))).div(U256::from_u64(1_000_000));
+    // An eighth is for whoever puts the votes into blocks.
+    shares::part(staked, more, e.set.units.wadd(more), t.whole()).wmul(U256::from_u64(7)).div(U256::from_u64(8))
+}
+
+fn bonds(node: &Node, params: &[Json]) -> Answer {
+    let (t, list) = bond_values(node, &arg_address(params, 0)?, arg(params, 1))?;
+    let show = |b: &Bond| {
+        let p = &b.position;
+        object(vec![
+            ("id", quantity(p.id)),
+            ("validator", quantity(p.validator as u64)),
+            ("operator", data(&b.validator.operator)),
+            ("own", Json::Bool(b.is_founder())),
+            ("feeBps", quantity(b.validator.fee)),
+            ("bond", big(p.bond)),
+            ("shares", big(shares::shares(p.units))),
+            ("earned", big(b.earned)),
+            ("firstDay", quantity(p.first)),
+            ("lastDay", quantity(b.last())),
+            ("lastTime", quantity(t.time_of(b.last()))),
+            ("freeDay", quantity(b.free)),
+            ("freeTime", quantity(t.time_of(b.free))),
+            ("state", text(b.state(t.today))),
+        ])
+    };
+    Ok(Json::Array(list.iter().map(show).collect()))
+}
+
 fn time_staking(node: &Node, params: &[Json]) -> Answer {
     let (t, ..) = time_state(node, arg(params, 0))?;
     Ok(object(vec![
@@ -1045,7 +1160,8 @@ fn time_staking(node: &Node, params: &[Json]) -> Answer {
         ("shareRate", big(t.rate)),
         ("activeShares", big(shares::shares(t.active))),
         ("pendingShares", big(shares::shares(t.pending))),
-        ("ownerlessShares", big(shares::shares(shares::reserve(t.supply, t.rate)))),
+        ("theoreticalShares", big(shares::shares(t.whole()))),
+        ("blocksDayReward", big(t.part.wmul(U256::from_u64(2)))),
         ("staked", big(t.locked)),
         ("stakesEver", quantity(t.last_id)),
     ]))
@@ -1065,6 +1181,7 @@ fn time_stakes(node: &Node, params: &[Json]) -> Answer {
             ("endDay", quantity(s.end())),
             ("endTime", quantity(t.time_of(s.end()))),
             ("state", text(s.state(t.today))),
+            ("lockedUntilDay", if s.locked_until == 0 { Json::Null } else { quantity(s.locked_until) }),
             ("payout", big(v.payout)),
             ("penalty", big(v.penalty)),
             ("value", big(v.back)),
@@ -1092,6 +1209,8 @@ fn quote_time_stake(node: &Node, params: &[Json]) -> Answer {
         ("endTime", quantity(t.time_of(t.today + 1 + days))),
         ("dayPayout", big(t.day_payout(units))),
         ("penaltyDays", quantity(timestake::penalty_days(days))),
+        ("leastBond", if days < stake::MIN_DAYS { Json::Null } else { big(stake::least_bond(amount, false)) }),
+        ("validatingDayPayout", if days < stake::MIN_DAYS { quantity(0) } else { big(validating_payout(node, &t, units)) }),
     ]))
 }
 
@@ -1346,6 +1465,7 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_consensus" => consensus(node, params)?,
         "yin_schedule" => schedule_of(node, params)?,
         "yin_validators" => validators(node, params)?,
+        "yin_bonds" => bonds(node, params)?,
         "yin_accountKey" => account_key(node, params)?,
         "yin_timeStaking" => time_staking(node, params)?,
         "yin_timeStakes" => time_stakes(node, params)?,

@@ -338,9 +338,10 @@ fn handle(node: &Node, peer: &Peer, kind: u8, item: &Item) -> Option<()> {
                 let height = node.chain.lock().unwrap().head().block.header.number;
                 println!("synced to block {}", height);
             }
-            // A full batch may hold only blocks that are known already, if this
-            // node has seen the peer's fork before.
-            if fresh || list.len() >= BATCH {
+            // A batch may hold only blocks that are known already, if this node
+            // has seen the peer's fork before, and big blocks make it short. So
+            // only an empty one is the end.
+            if last.is_some() {
                 ask_blocks(node, peer, last);
             }
         }

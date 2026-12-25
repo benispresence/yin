@@ -158,7 +158,72 @@ try {
   await press(p, "sign");
   await until(async () => (await stakes()).length === 0, "the end of the stake");
   check(true, "the wallet ends it again");
+  // Another one is lent to a validator, and a third one given away.
+  const start = async (amount, days, count) => {
+    await press(p, "go", "stakes");
+    await press(p, "go", "stake");
+    await fill(p, "stake", { amount, days });
+    await press(p, "sign");
+    await until(async () => (await stakes()).length === count, `${count} time stakes`);
+    await press(p, "go", "stakes");
+    await until(async () => (await p.$$('button[data-do="one"]')).length === count, "the stakes in the list");
+  };
+  await start("4", "400", 1);
+  await start("0.5", "10", 2);
+  const [lent, gift] = (await stakes()).map((s) => String(Number(s.id)));
+  await press(p, "one", gift);
+  await shows(p, "Only a time stake of 364 days or more can validate");
+  check(!(await p.$('button[data-do="lend"]')), "a short stake can't be lent");
+  await press(p, "give", gift);
+  await fill(p, "hand", { to: other });
+  await shows(p, "owns the coins");
+  await keep(p, "give");
+  await press(p, "sign");
+  await until(async () => (await rpc("yin_timeStakes", other)).some((s) => Number(s.id) === Number(gift)), "the other account's new stake");
+  check(true, "a time stake changes hands");
+  await press(p, "go", "stakes");
+  await until(async () => (await p.$$('button[data-do="one"]')).length === 1, "one stake in the list");
+  await press(p, "one", lent);
+  await p.waitForSelector('button[data-do="lend"]');
+  await keep(p, "one");
+  await press(p, "lend", lent);
+  await fill(p, "join", { validator: "1", bond: "0.9" });
+  await shows(p, "at least 1 YIN");
+  await fill(p, "join", { validator: "1", bond: "" });
+  await shows(p, "all of it is burned");
+  await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
+  await keep(p, "lend");
+  await press(p, "sign");
+  const bonds = () => rpc("yin_bonds", me);
+  await until(async () => (await bonds())[0]?.validator === "0x1", "the bond");
+  await press(p, "go", "stakes");
+  await until(async () => /validator 1/.test(await text(p)), "the validator in the list");
+  check(!(await p.$('button[data-do="unstake"]')), "a time stake is lent, and can't end early any more");
+  await keep(p, "lent");
+  // With days of a few seconds, there is time to see it earn.
+  if (Number((await rpc("yin_timeStaking")).daySeconds) <= 10) {
+    await until(async () => { const [b] = await bonds(); return b.state === "active" && BigInt(b.earned) > 0n; }, "pay from blocks", 120);
+    await press(p, "go", "home");
+    await press(p, "go", "stakes");
+    await until(async () => /YIN from blocks/.test(await text(p)), "what it earned");
+    await press(p, "one", lent);
+    await p.waitForSelector('button[data-do="claim"]');
+    await keep(p, "earning");
+    await press(p, "claim", lent);
+    await p.waitForSelector('button[data-do="sign"]:not(:disabled)', { timeout: 10000 });
+    await press(p, "sign");
+    await until(async () => BigInt((await bonds())[0].earned) < 10n ** 17n, "collecting");
+    await press(p, "go", "stakes");
+    await press(p, "one", lent);
+    await press(p, "leave", lent);
+    await shows(p, "stops in two days");
+    await keep(p, "leave");
+    await press(p, "sign");
+    await until(async () => (await bonds())[0].state === "closing", "the end of validating", 40);
+    check(true, "it earns from blocks, and leaves");
+  }
   await press(p, "go", "home");
+  await shows(p, "Lent a time stake");
   await shows(p, "Ended a time stake");
   await until(async () => !(await text(p)).includes("Waiting"), "the activity");
 
@@ -255,7 +320,8 @@ try {
   const saved = await p.evaluate(async () => JSON.stringify(await chrome.storage.local.get()));
   check(!saved.includes(words.slice(0, 3).join(" ")) && !/seed|entropy/.test(saved), "nothing secret is stored openly");
   const count = JSON.parse(saved).store.accounts[0].used;
-  check(Number(count) === 4, "all four signatures are counted");
+  const signed = Number(await rpc("eth_getTransactionCount", me, "latest"));
+  check(signed >= 8 && Number(count) === signed, `all ${signed} signatures are counted`);
 
   // The phrase and the key file
   await press(p, "go", "settings");
@@ -350,7 +416,10 @@ try {
   await press(p, "go", "home");
   await press(p, "go", "accounts");
   await press(p, "select", "0");
-  await until(async () => /^~?23/.test(await p.$eval(".balance", (e) => e.textContent)), "the first account");
+  const left = BigInt(await rpc("eth_getBalance", me, "latest"));
+  const whole = String(left / 10n ** 18n);
+  check(left > 10n ** 19n, `the first account still has more than ${whole} YIN`);
+  await until(async () => (await p.$eval(".balance", (e) => e.textContent)).replace("~", "").startsWith(`${whole}.`), "the first account");
   await press(p, "go", "send");
   await p.waitForSelector("#to");
   await p.evaluate(() => { document.querySelector('[name="all"]').checked = true; });
@@ -359,7 +428,7 @@ try {
   await keep(p, "everything");
   check(!(await text(p)).includes("never sent anything"), "no warning for one's own account");
   await press(p, "sign");
-  await until(async () => BigInt(await rpc("eth_getBalance", mine2, "latest")) > 23n * 10n ** 18n, "everything");
+  await until(async () => BigInt(await rpc("eth_getBalance", mine2, "latest")) > left - 10n ** 17n, "everything");
   check(BigInt(await rpc("eth_getBalance", me, "latest")) < 10n ** 15n, "sending everything leaves only what the fee kept back");
 
   // The small window behind the button

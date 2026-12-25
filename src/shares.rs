@@ -1,6 +1,6 @@
-//! The shares of time stakes, as contracts/YinTimeStaking.sol counts them. The
-//! node and the wallet show with these what a stake would get. The contract
-//! does the same arithmetic itself, and tests compare the two.
+//! The shares of time stakes, as contracts/YinTimeStaking.sol counts them, and
+//! what they earn. The node and the wallet show with these what a stake would
+//! get. The contract does the same arithmetic itself, and tests compare the two.
 
 pub use crate::account::MAX_DAYS;
 use crate::rules;
@@ -11,12 +11,46 @@ pub const WEIGHT_ONE: u64 = 1820;
 /// The unit of the share rate, and its first value.
 pub const RATE_ONE: U256 = U256::from_u64(1_000_000_000_000_000_000);
 
-/// Units that always count and belong to nobody: what a tenth of the supply buys
-/// for one day. Nobody gets their part of the reward. So less is minted when
-/// few stake, and a day never pays more than 0.1% to the shortest stakes and
-/// 0.3% to the longest.
-pub fn reserve(supply: U256, rate: U256) -> U256 {
-    supply.wmul(RATE_ONE).div(U256::from_u64(10)).div(rate).wmul(U256::from_u64(WEIGHT_ONE))
+/// The units that there would be if all coins were staked for the longest time:
+/// the theoretical maximum, against which the yield is measured.
+pub fn whole(supply: U256, rate: U256) -> U256 {
+    units(base(supply, rate), MAX_DAYS)
+}
+
+/// The largest number whose square is at most `v`.
+pub fn root(v: U256) -> U256 {
+    if v.is_zero() {
+        return v;
+    }
+    let mut x = U256::ONE.shl((v.bits() as u64).div_ceil(2));
+    loop {
+        let next = x.wadd(v.div(x)).shr(1);
+        if next >= x {
+            return x;
+        }
+        x = next;
+    }
+}
+
+/// What a pot is divided by, so that each unit gets its part. If all coins were
+/// staked for the longest time, the units would get all of it. With a quarter
+/// of the units they get half of it, so each one gets twice as much: a yield
+/// that falls with the square root of the stake, as Ethereum's does. Below a
+/// hundredth it no longer rises, or a few coins would earn without a limit.
+/// It is never less than the units, so nobody can get more than the pot.
+pub fn divisor(units: U256, whole: U256) -> U256 {
+    let counted = units.max(whole.div(U256::from_u64(100)));
+    root(counted.wmul(whole)).max(units).max(U256::ONE)
+}
+
+/// What each unit gets of a pot, in wei * 2^96.
+pub fn earned(pot: U256, units: U256, whole: U256) -> U256 {
+    pot.shl(96).div(divisor(units, whole))
+}
+
+/// What `some` of all units get of a pot.
+pub fn part(pot: U256, some: U256, units: U256, whole: U256) -> U256 {
+    pot.wmul(some).div(divisor(units, whole))
 }
 
 /// The share rate after a day on which each unit earned `earned` / 2^96 wei. It

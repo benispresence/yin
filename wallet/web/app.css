@@ -103,6 +103,7 @@ button.me[aria-pressed="true"] { background: var(--panel); box-shadow: inset 4px
 .items li:has(> .me) { padding: 4px 0; }
 .items b { display: block; font-weight: 600; }
 .items .n { text-align: right; font-weight: 600; max-width: 55%; }
+.items .side { display: grid; justify-items: end; gap: 4px; }
 .items .stone { width: 14px; height: 14px; margin: 0 4px; flex: none; border-radius: 50%; }
 .items .stone.wait { display: block; padding: 0; background: var(--white); border: 1.5px solid var(--white-edge); }
 .items .stone.set { display: block; padding: 0; background: var(--kaya); }

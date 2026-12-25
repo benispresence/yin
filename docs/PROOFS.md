@@ -27,7 +27,8 @@ The functions in [`verified/`](../verified) carry contracts, and the definitions
 | `rules::count_signature` | A key's count goes up by one, and stops at the limit |
 | `rules::pick` | The validator whose stake covers the draw |
 | `rules::charge` | The gas that a transaction pays for, never more than its limit |
-| `rules::weight`, `day_reward` | What a day of a time stake counts, and the reward of a day, with no overflow |
+| `rules::weight`, `day_part`, `launch` | What a day of a time stake counts, a day's part for time stakes, and what a block of the launch adds, with no overflow |
+| `rules::epoch_blocks` | The blocks between two checkpoints, by the number of validators |
 | `wide::add`, `sub`, `mul`, `less` | Exact 256-bit arithmetic, of which every balance is made: a carry or a borrow is never lost |
 
 The node uses these functions. `rustc` can't read contracts, so `src/` has copies without them, and
@@ -38,13 +39,17 @@ The node uses these functions. `rustc` can't read contracts, so `src/` has copie
 | Theorem | In words |
 |---|---|
 | [`closed_form`, `one_or_none`, `taking_turns`](../verified/proofs/Schedule.antt) | After every block, the count of proof-of-stake blocks is the sum of all shares so far, rounded down. From the end of the transition on, the two kinds take turns for ever |
-| [`accountable_safety`](../verified/proofs/Finality.antt) | Two conflicting checkpoints can't both be final, unless validators with at least a third of the stake can be slashed |
+| [`accountable_safety`](../verified/proofs/Finality.antt) | Two conflicting checkpoints can't both be final, unless validators with at least a third of the bonds can be slashed |
 | [`never_slashed`](../verified/proofs/Finality.antt) | A validator whose key only signs what `may_vote` allows is never slashed for its votes |
 | [`can_go_on`](../verified/proofs/Finality.antt) | Such validators never lock themselves out: whatever they signed, they may still vote for two new checkpoints that finalize |
-| [`fair`, `someone`](../verified/proofs/Lottery.antt) | A validator gets the turn for exactly as many draws as it has stake, and somebody always gets it |
+| [`room_for_every_vote`](../verified/proofs/Finality.antt) | However many validators there are, the blocks between two checkpoints have places for all of their votes twice |
+| [`fair`, `someone`](../verified/proofs/Lottery.antt) | A validator gets the turn for exactly as many draws as it has bonds, and somebody always gets it |
 | [`conserved`](../verified/proofs/Money.antt) | Settling a transaction's fee makes no coins and loses none: what the payer gave is exactly the burned part, the tip and what goes back |
 | [`longer_pays_better`](../verified/proofs/Time.antt) | Whoever stakes coins for time once, for n days, ends with at least as much as somebody who stakes the same coins from the same day in any row of stakes of up to n days |
 | [`short_ones_get_less`](../verified/proofs/Time.antt) | Stakes of up to m days gain at most the weight of m over the weight of n. For one day at a time, that is a third of what 3641 days or more give |
+| [`longer_validates_better`](../verified/proofs/Time.antt) | If both validate all the time, the long stake also gets at least as much from blocks as the row of short ones |
+| [`a_year_makes_at_most`](../verified/proofs/Coins.antt) | If no day makes more than three of its parts, 366 days add at most 3.69% to all coins |
+| [`never_more_than_the_pot`](../verified/proofs/Coins.antt) | Those who share a pot never get more than the pot |
 | [`size_changes_nothing`](../verified/proofs/Time.antt) | Two time stakes get what one of both amounts gets, up to rounding |
 
 On the main network, block 3,242 is the first proof-of-stake block, and the first 2,628,000 blocks have 657,000 of them.
@@ -60,6 +65,8 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the time staking contract does what its theorems assume.** They are about a model with the contract's arithmetic.
   Tests compare the contract, the node and HEX's formulas. [TIME_STAKING.md](TIME_STAKING.md#why-one-long-stake-always-wins)
   says what the theorems leave open.
+- **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
+  and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
 - **Economics,** and anything about time, memory or the size of the stack.
 - **The proof system itself.** This rests on Rattle's checker, which is not verified, and on the community build of it that
@@ -72,5 +79,10 @@ that forgets its last source, and a lost carry in the 256-bit sum. The prover re
 
 Four more were planted in the rules for time staking: a weight that is one too small, a daily reward that can overflow, a
 share price that follows the shortest stakes instead of the longest, and one that is rounded down. It rejected these too.
+
+Eight more were planted when time stakes began to validate: a day that may make four parts, a cap of 3.68%, a pot divided by too
+little, pay from blocks that goes back into the stake, a promise of more room for votes than there is, a day's part of 34
+millionths, checkpoints that are too close, and a launch that never fades. It rejected each one, and accepted the unchanged
+copy.
 
 The proofs found one real mistake. It is described in [CONSENSUS.md](CONSENSUS.md#why-not-3sf-mini).

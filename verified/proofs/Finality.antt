@@ -2,10 +2,11 @@
 -- the stake can be slashed. An honest validator never can be, and is never stuck either.
 --
 -- The model has one fixed set of validators. It takes from the code what the contracts in
--- rules.rt say: `two_thirds` is Quorum, `finalizes` is the step of 32, `votes_clash` is Clash
+-- rules.rt say: `two_thirds` is Quorum, `finalizes` is the step of one epoch, `votes_clash` is Clash
 -- and `may_vote` is MayVote.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.yin.specs use Clash, MayVote, Quorum
+from Rattle.yin.specs use Clash, MayVote, Quorum, epoch_blocks
+from native.Nat use lt-mul-div-succ
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
@@ -45,7 +46,9 @@ decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 decide true = inl refl
 decide false = inr refl
 
--- The checkpoints of every fork, with their epochs. `below a b` says that `a` is `b` or an
+-- The checkpoints of every fork, each with its epoch: how many checkpoints its chain had before
+-- it. How many blocks are between two of them may differ between forks, and with it the block of
+-- an epoch. Nothing here depends on that. `below a b` says that `a` is `b` or an
 -- ancestor of it. `same` compares hashes, and `exact` says that no two checkpoints share one.
 -- `voted v s t` says whether validator `v` has signed a vote from `s` to `t`, on whichever
 -- fork, at whatever time.
@@ -56,7 +59,7 @@ mod _ (C : Type 0) (epoch : C → ℕ) (below : C → C → Type 0)
     (set : List (ℕ × ℕ)) (voted : ℕ → C → C → Bool) where
 
   abbrev pub height : C → ℕ
-  height c = 32 * epoch c
+  height c = epoch c
 
   abbrev pub TwoThirds : C → C → Type 0
   TwoThirds s t = Quorum (weight (λ v. voted v s t) set) (total set)
@@ -68,7 +71,7 @@ mod _ (C : Type 0) (epoch : C → ℕ) (below : C → C → Type 0)
 
   -- A checkpoint is final once the very next one is justified directly from it.
   abbrev pub Final : C → Type 0
-  Final a = Justified a × ((b : C) × (height b ≡ height a + 32) × below a b × TwoThirds a b)
+  Final a = Justified a × ((b : C) × (height b ≡ height a + 1) × below a b × TwoThirds a b)
 
   abbrev pub Conflict : (s t s' t' : C) → Type 0
   Conflict s t s' t' = Clash (height s) (height t) (height s') (height t') (same t t')
@@ -89,7 +92,7 @@ mod _ (C : Type 0) (epoch : C → ℕ) (below : C → C → Type 0)
       , a_third (λ v. voted v s t) (λ v. voted v s' t') set h k)
 
   -- A justified checkpoint is genesis, or has a link.
-  -- Two checkpoints of one height are not both justified.
+  -- Two checkpoints of one epoch are not both justified.
   twins : (s b a : C) → Justified a → height s < height a → height b ≡ height a → TwoThirds s b → below a b ⊎ Guilty
   twins s b a first low level votes = inr (absurd (floor s omega))
   twins s b a (link s' a' j up on votes') low level votes =
@@ -161,9 +164,16 @@ never_slashed last v w all signed among may same clash = omega (behind last w al
 -- And no vote that it signed ever locks it in. If `top` is the latest epoch that anyone voted
 -- for, and `justified` the highest justified checkpoint, then every honest validator may vote
 -- for the next two epochs in turn, which makes a new checkpoint final.
-pub can_go_on : (justified top : ℕ) (last : Vote) → last.source ≤ justified → last.target ≤ 32 * top
-    → justified ≤ 32 * top
-    → MayVote last.source last.target justified (32 * (top + 1))
-      × MayVote justified (32 * (top + 1)) (32 * (top + 1)) (32 * (top + 2))
-      × (32 * (top + 2) ≡ 32 * (top + 1) + 32)
+pub can_go_on : (justified top : ℕ) (last : Vote) → last.source ≤ justified → last.target ≤ top
+    → justified ≤ top
+    → MayVote last.source last.target justified (top + 1)
+      × MayVote justified (top + 1) (top + 1) (top + 2)
+      × (top + 2 ≡ (top + 1) + 1)
 can_go_on justified top last low most reached = (omega, omega, omega)
+
+-- However many validators there are, the blocks from one checkpoint to the next have places for all
+-- of their votes twice, with 64 to a block.
+pub room_for_every_vote : (validators : ℕ) → 2 * validators < 64 * epoch_blocks validators
+room_for_every_vote validators =
+    let some : 0 < 1024 = grind in
+    omega (lt-mul-div-succ validators some)

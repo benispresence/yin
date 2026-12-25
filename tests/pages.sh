@@ -46,8 +46,10 @@ rpc yin_getTransactions "[\"$b\"]" | grep -q '"value":"0x1158e460913d0000"' || f
 page $url/address/$b | grep -q "1.25 YIN" || fail "the explorer lacks the transfer"
 page -d "name=pages test" -o /dev/null "$own/accounts/new" || fail "a new account"
 page "$own/accounts" | grep -q "pages test" || fail "the new account is not there"
-# A time stake: nothing leaves before the owner said yes, and it is there after
-time=0x0000000000000000000000000000000000000947
+# A time stake: nothing leaves before the owner said yes, and it is there after.
+# The first four accounts have stakes that validate from the beginning.
+a=$(rpc eth_accounts '[]' | grep -oE '0x[0-9a-f]{40}' | sed -n 5p)
+staked=$(rpc yin_timeStaking '[]' | grep -oE '"staked":"0x[0-9a-f]*"')
 fields=(--data-urlencode "from=$a" --data-urlencode "amount=250" --data-urlencode "days=5555")
 page "${fields[@]}" "$own/time/start" >"$dir/r"
 grep -q "with 200% extra for the time" "$dir/r" && grep -q "what 2.778 days earn" "$dir/r" || fail "no page to check a time stake"
@@ -59,11 +61,12 @@ page "$own/time" | grep -q "Your time stakes" || fail "the page lacks the stake"
 page $url/address/$a | grep -q "250 YIN for" || fail "the explorer lacks the stake"
 page $url/time | grep -q "Your time stakes" && fail "everybody sees the owner's page"
 page "${fields[@]/5555/5556}" "$own/time/start" -o /dev/null -w '%{redirect_url}' | grep -q "problem=" || fail "5556 days"
-page -d id=1 "$own/time/end" | grep -q "You get" || fail "no page to check the end of a stake"
-page -d id=1 -d sure=yes -o /dev/null "$own/time/end"
+page -d id=5 "$own/time/end" | grep -q "You get" || fail "no page to check the end of a stake"
+page -d id=5 -d sure=yes -o /dev/null "$own/time/end"
 for _ in $(seq 20); do rpc yin_timeStakes "[\"$a\"]" | grep -q '"result":\[\]' && break; sleep 0.5; done
 rpc yin_timeStakes "[\"$a\"]" | grep -q '"result":\[\]' || fail "ending the stake"
-rpc yin_timeStaking '[]' | grep -q '"staked":"0x0"' || fail "coins stayed in the contract"
+rpc yin_timeStaking '[]' | grep -q "$staked" || fail "coins stayed in the contract"
+page -d id=1 -d sure=yes -o /dev/null -w '%{redirect_url}' "$own/time/end" | grep -q "problem=" || fail "a stake that validates can end early"
 echo "time staking: starts and ends from the owner's pages"
 echo "controls: only the owner's address and pages can use them"
 
