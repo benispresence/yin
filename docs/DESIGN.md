@@ -14,8 +14,9 @@ The colors are in `src/ui/base.css`. Blocks are stones on a board: black if mine
 
 ## The logo and the icons
 
-The logo is a pinwheel of three blades, pink on black. Images made with FLUX by Black Forest Labs were the model for it
-and for the icons, which were then redrawn as shapes that stay sharp at every size. They are in `src/look.rs`.
+The logo is a pinwheel of three black blades on neon pink, which gets deeper from `#fd3cae` through `#fa298f` to
+`#a01a7e`. Images made with FLUX by Black Forest Labs were the model for the icons. All of them are drawn as shapes that
+stay sharp at every size, and are in `src/look.rs`.
 
 ## The fonts
 

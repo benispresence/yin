@@ -46,7 +46,11 @@ pub fn fancy() -> bool {
 }
 
 fn paint(ink: Ink, text: &str) -> String {
-    format!("\x1b[38;5;{}m{}\x1b[0m", number(&ink, dark()), text)
+    tint(number(&ink, dark()), text)
+}
+
+fn tint(color: u8, text: &str) -> String {
+    format!("\x1b[38;5;{}m{}\x1b[0m", color, text)
 }
 
 /// A picture made of half blocks. Whatever touches the line above is drawn in reverse,
@@ -61,20 +65,21 @@ fn pixels(row: &str) -> String {
         .collect()
 }
 
-fn logo() -> [&'static str; 12] {
+/// Each row of the logo with its pink, which gets deeper.
+fn logo() -> [(u8, &'static str); 12] {
     [
-        "       ▄▄   ▀▀▄▄▄       ",
-        "    ▄███████▄  ▀███▄    ",
-        "  ▄███████████   ████▄  ",
-        " ▄██████▀▀████    ████▄ ",
-        " ███▀▀      ▀▀    █████ ",
-        "███▀      ▄██▄    ██████",
-        "██▀  ▄▄██ ▀██▀ ▄▄██████▀",
-        " █  ▄████     ████████▀ ",
-        " ▀  █████▄     ▀▀▀▀▀    ",
-        "    ███████▄▄      ▄▄▀  ",
-        "     ██████████████▀    ",
-        "       ▀▀▀████▀▀▀       ",
+        (205, "      ▄▄▄█▄ ▀██▄▄▄      "),
+        (205, "    ▄██████▄  █████▄    "),
+        (205, "  ▄█████████   ██████▄  "),
+        (199, " ██████████▀   ████████ "),
+        (199, "▄████████▀      ███████▄"),
+        (198, "██████▀   ▄██▄  ████████"),
+        (198, "████▀     ▀██▀  ████████"),
+        (198, "▀██   ▄▄▄▄       ▀▀████▀"),
+        (162, " █  ▄███████▄▄          "),
+        (162, "   ▄██████████████▄▄█▀  "),
+        (126, "    ▀██████████████▀    "),
+        (126, "      ▀▀▀█████▀▀▀       "),
     ]
 }
 
@@ -96,9 +101,9 @@ pub fn banner(version: &str, network: &str, chain_id: u64, genesis: &[u8]) {
         paint(Ink::Dim, &format!("genesis {}…{}", &genesis[..10], &genesis[genesis.len() - 8..])),
     ];
     println!();
-    for (i, row) in logo().iter().enumerate() {
+    for (i, (color, row)) in logo().iter().enumerate() {
         let beside = i.checked_sub(2).and_then(|k| words.get(k)).map_or("", |w| w.as_str());
-        println!("  {}   {}", paint(Ink::Pink, &pixels(row)), beside);
+        println!("  {}   {}", tint(*color, &pixels(row)), beside);
     }
     println!();
 }
@@ -233,6 +238,6 @@ mod tests {
         }
         assert!(marked("    --dag      x").starts_with("    \x1b[38;5;"));
         assert_eq!(bare(&pixels("▀█▄")), "▄ ▄");
-        assert!(logo().iter().all(|r| r.chars().count() == 24));
+        assert!(logo().iter().all(|(_, row)| row.chars().count() == 24));
     }
 }
