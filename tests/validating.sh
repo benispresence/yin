@@ -94,5 +94,21 @@ refused "a stake can end early after validating" time/end -d id=5
 form time/give "" -d id=5 -d "to=$first"
 wait_for "the new owner has it" 10 yin_timeStakes "[\"$first\"]" "[s['id'] for s in d] == ['0x1', '0x5']"
 wait_for "blocks are final" 5 yin_consensus '[]' "int(d['finalized']['number'],16) >= 32"
+
+# Stopping a key asks first, and says how to run it again
+runs() { page "$own/staking" | grep -c "<td>dev-validator-3</td>" || true; }
+key=$(page "$own/staking" | python3 -c "
+import re, sys
+found = re.search(r'<td>dev-validator-3</td>.*?name=.key. value=.(0x[0-9a-f]+)', sys.stdin.read(), re.S)
+print(found.group(1) if found else '')")
+[ "$(runs)" = 1 ] && [ -n "$key" ] || fail "the fourth validator doesn't run"
+page -d "key=$key" "$own/staking/remove" >"$dir/r"
+grep -q "Stop dev-validator-3?" "$dir/r" && grep -q "dev-validator-3.key</code>" "$dir/r" || fail "no question before a validator stops"
+[ "$(runs)" = 1 ] || fail "a validator stopped before the owner said yes"
+yes -d "key=$key" "$own/staking/remove" | grep -q "done=" || fail "stopping a validator"
+[ "$(runs)" = 0 ] || fail "the validator still runs"
+page -o /dev/null --data-urlencode "file=$dir/data/dev-validator-3.key" "$own/staking/open"
+[ "$(runs)" = 1 ] || fail "the validator doesn't run again"
+echo "stopping: asks first, and the key file starts it again"
 grep -q panicked "$dir/log" && fail "the node panicked"
 echo "ok: a validator began, earned, left and got its bond back"

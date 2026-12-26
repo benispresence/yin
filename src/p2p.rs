@@ -19,7 +19,7 @@ use std::sync::atomic::{Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 const STATUS: u8 = 0;
 const GET_BLOCKS: u8 = 1;
 const BLOCKS: u8 = 2;

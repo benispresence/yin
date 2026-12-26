@@ -13,21 +13,21 @@ block n is proof of stake  if  floor(C(n) / 4T) > floor(C(n - 1) / 4T)
 ```
 
 The first such block is number 3,242. Half a year in, a quarter of the blocks are proof of stake. After a year it is
-every second block, for good. The schedule depends on the height alone, so nobody can influence it. If no validator is
-active, miners make every block.
+every second block, for good. The schedule depends on the height alone, so nobody can influence it. If there are no
+validators, or [none is at work](#when-validators-are-missing), miners make every block.
 
 ## Proof of work
 
 Ethash, with Ethereum's cache, dataset and epochs. The seal hash is that of the header without `mixHash` and `nonce`.
 The difficulty follows the time since the parent: it moves by 1/512 for each 12 seconds that the block is off, with no
-difficulty bomb. Only proof-of-work blocks change it.
+difficulty bomb. Only proof-of-work blocks change it, and the time that miners left to validators doesn't count.
 
 ## Proof of stake
 
 - **Turns.** Round r of a height starts 12(r + 1) seconds after the parent. Each round has one proposer, drawn with a
   chance in proportion to the bonds. The seed is the hash of the block 64 heights before.
 - **Weight.** A proof-of-stake block counts as much total difficulty as the latest proof of work, halved for each round
-  that was missed. After 64 missed rounds, miners may fill the height.
+  that was missed. A height has 64 rounds.
 - **Votes.** Every 32nd block is a checkpoint, or fewer with [many validators](#no-limit-on-validators). Validators vote from
   the latest justified checkpoint to the latest one. The rule is Casper FFG, as in Ethereum's proof of stake: two thirds of
   the bonds justify the target, and a checkpoint is final once the very next one is justified directly from it. With all
@@ -39,6 +39,22 @@ difficulty bomb. Only proof-of-work blocks change it.
 
 The header commits to the votes and the evidence through `requestsHash`. `extraData` starts with 1 for proof of work and
 2 for proof of stake. In a proof-of-stake header, `nonce` is the round and `mixHash` the proposer's index.
+
+## When validators are missing
+
+A chain must not stop because nobody stakes. So miners may fill a height that is meant to be staked, but validators go
+first: miners wait 5 slots, which is a minute. Each staked height that miners fill takes a slot off that wait, down to
+none. So once all validators are gone, the chain loses three minutes over the next five staked heights, and from then on
+miners make every block at the usual pace.
+
+Validators don't have to ask to come back. They can stake their heights at any time, and each block of theirs puts a slot
+back.
+
+- **Weight.** What miners make in the validators' place adds 1 to the total difficulty, however hard it was. So a staked
+  block always beats it, and a private fork that leaves the validators out gains nothing from half of its blocks.
+- **New coins.** The budget of a day stays the same. Miners get what the staked blocks would have made.
+- **Finality needs validators.** With more than a third of the bonds missing, nothing new becomes final. Until they are
+  back, only the work on top protects a block, as in Bitcoin.
 
 ## Validating
 

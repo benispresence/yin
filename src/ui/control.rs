@@ -585,11 +585,49 @@ fn validator_key(v: &View, q: &Fields) -> Result<String, String> {
     Ok(String::from("Making the key. It takes some minutes, and then shows up here."))
 }
 
-fn remove_validator(v: &View, q: &Fields) -> Result<String, String> {
+/// Stops a validator's key here, once the owner has read what that means.
+fn stop_validator(v: &View, q: &Fields) -> Result<Done, String> {
     let public = hex::decode(q.get("key")).ok_or("Which key?")?;
-    v.node.validators.lock().unwrap().retain(|r| r.signer.public()[..] != public[..]);
-    remember(v.node);
-    Ok(String::from("The key no longer runs here. Its file is still there, and its bonds are unchanged."))
+    let (name, file, running) = {
+        let mut running = v.node.validators.lock().unwrap();
+        let at = running.iter().position(|r| r.signer.public()[..] == public[..]).ok_or("That key doesn't run here.")?;
+        let (name, file) = (running[at].name.clone(), running[at].signer.path().map(String::from));
+        if q.get("sure") == "yes" {
+            running.remove(at);
+        }
+        (name, file, running.len())
+    };
+    if q.get("sure") == "yes" {
+        remember(v.node);
+        return Ok(Done::Go("/staking", format!("{} no longer runs here. Its bonds are unchanged.", name)));
+    }
+    let mut out = Html::new();
+    out.fill("<section class=\"band narrow\"><h1>Stop {}?</h1><p>It then makes no blocks and casts no votes, so its time ", &[&name]);
+    out.raw("stakes earn nothing from blocks, the lent ones too. Its bonds stay as they are.</p>");
+    if running <= 1 {
+        out.raw("<p>It is the last validator on this node. If no other node runs one, miners soon make every block, and ");
+        out.raw("nothing new becomes final until enough validators are back.</p>");
+    }
+    // A development key comes back with the node, any other only from its file.
+    let known = (0..v.node.chain.lock().unwrap().config.validators.len()).any(|i| name == format!("dev-validator-{}", i));
+    match &file {
+        Some(path) => {
+            out.fill("<p>To run it again, open its key file:</p><p><code>{}</code></p>", &[path]);
+        }
+        None if known => {
+            out.raw("<p class=\"warn\">This practice key has no file. It runs again only after the node restarts, and a node ");
+            out.raw("without <code>--data</code> then begins a new chain.</p>");
+        }
+        None => {
+            out.raw("<p class=\"warn bad\">This key has no file, because the node runs without <code>--data</code>. Stopping it ");
+            out.raw("loses it for good.</p>");
+        }
+    }
+    form(&mut out, v, "/staking/remove");
+    hidden(&mut out, "key", q.get("key"));
+    hidden(&mut out, "sure", "yes");
+    out.fill("<button>Stop it</button></form><p><a href=\"{}/staking\">Keep it running</a></p></section>", &[&v.base]);
+    Ok(Done::Page(format!("Stop {}?", name), out))
 }
 
 fn set_fees(v: &View, q: &Fields) -> Result<String, String> {
@@ -697,7 +735,7 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/staking/claim" => shown("/staking", validating::collect(v, q)),
         "/staking/leave" => shown("/staking", validating::leave(v, q)),
         "/staking/withdraw" => shown("/staking", validating::withdraw(v, q)),
-        "/staking/remove" => told("/staking", remove_validator(v, q)),
+        "/staking/remove" => shown("/staking", stop_validator(v, q)),
         "/staking/fees" => told("/staking", set_fees(v, q)),
         "/time/start" => shown("/time", time::start(v, q)),
         "/time/end" => shown("/time", time::end(v, q)),

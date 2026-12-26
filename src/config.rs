@@ -93,7 +93,9 @@ impl Config {
             transition,
             gas_limit: 30_000_000,
             base_fee: 1_000_000_000,
-            difficulty: 64,
+            // About what one thread of a laptop hashes in a slot. A slot of one
+            // second is for tests, so there it takes almost no work.
+            difficulty: 64 + (slot - 1).min(1 << 20) * 300,
             min_difficulty: 16,
             launch: 4_000_000_000_000_000_000,
             alloc: accounts.iter().map(|a| (*a, COIN.wmul(U256::from_u64(1_000_000)))).collect(),

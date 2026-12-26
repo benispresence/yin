@@ -93,11 +93,22 @@ impl Net {
         Net { chain, signers }
     }
 
-    /// Makes the next block, sealed if it is proof of stake. The proof of work
-    /// is left out: blocks with it go in as trusted.
+    /// Whether the next block should be staked.
+    fn staked_next(&self) -> bool {
+        self.chain.is_stake_height(&self.chain.head())
+    }
+
+    /// Mines the next block. The proof of work is left out: such blocks go in as
+    /// trusted.
+    fn mine(&mut self, coinbase: u8, after: u64) -> Option<Block> {
+        let time = self.chain.head().block.header.timestamp + after;
+        self.chain.build([coinbase; 20], time, b"test", false)
+    }
+
+    /// Makes the next block, sealed if it is proof of stake.
     fn make(&mut self, coinbase: u8, after: u64) -> Block {
         let time = self.chain.head().block.header.timestamp + after;
-        let mut block = self.chain.build([coinbase; 20], time, b"test").unwrap();
+        let mut block = self.chain.build([coinbase; 20], time, b"test", self.staked_next()).unwrap();
         if block.header.is_stake() {
             let message = self.chain.seal_message(&block);
             let at = block.header.proposer().unwrap() as usize;
@@ -175,7 +186,7 @@ fn hybrid_chain_finalizes() {
         net.signers.truncate(2);
         for _ in 0..80 {
             let time = net.chain.head().block.header.timestamp;
-            let round = (0..60).find(|r| match net.chain.turn(&net.chain.head(), time + 12 * (r + 1)) {
+            let round = (0..60).find(|r| match net.chain.turn(&net.chain.head(), time + 12 * (r + 1), net.staked_next()) {
                 Some(Turn::Stake { proposer, .. }) => proposer.index < 2,
                 _ => true,
             });
@@ -215,7 +226,7 @@ fn seals_and_turns_are_enforced() {
         let mut b = good.clone();
         b.header.extra[0] = crate::block::KIND_WORK;
         b.seal.clear();
-        refused(&mut net, b, "this height needs proof of stake");
+        refused(&mut net, b, "validators go first at this height");
         let mut b = good.clone();
         b.header.difficulty = b.header.difficulty.wadd(U256::ONE);
         refused(&mut net, b, "invalid difficulty");
@@ -229,15 +240,99 @@ fn seals_and_turns_are_enforced() {
         let mut wrong = b;
         wrong.header.state_root[0] ^= 1;
         assert_eq!(net.chain.import(wrong, true), Err(Refused::Invalid("invalid state root")));
-        // Miners may fill a stake height once 64 rounds were missed.
+        assert!(net.chain.turn(&net.chain.head(), u64::MAX, true).is_none(), "nobody stakes a mined height");
+        // Validators have 64 rounds, and miners may step in after five slots.
         net.run(1);
         let head = net.chain.head();
         assert!(net.chain.is_stake_height(&head));
-        let at = |s: u64| net.chain.turn(&head, head.block.header.timestamp + s);
-        assert!(at(11).is_none());
-        assert!(matches!(at(12), Some(Turn::Stake { round: 0, .. })));
-        assert!(matches!(at(12 * 65 - 1), Some(Turn::Stake { round: 63, .. })));
-        assert!(matches!(at(12 * 65), Some(Turn::Work { .. })));
+        let at = |s: u64, stake: bool| net.chain.turn(&head, head.block.header.timestamp + s, stake);
+        assert!(at(11, true).is_none());
+        assert!(matches!(at(12, true), Some(Turn::Stake { round: 0, .. })));
+        assert!(matches!(at(12 * 65 - 1, true), Some(Turn::Stake { round: 63, .. })));
+        assert!(at(12 * 65, true).is_none());
+        assert!(at(12 * 5 - 1, false).is_none());
+        assert!(matches!(at(12 * 5, false), Some(Turn::Work { .. })));
+    });
+}
+
+/// When all validators are gone, miners soon make every block without a wait.
+/// Once validators are back, staked blocks and finality are back too.
+#[test]
+fn miners_take_over_from_silent_validators() {
+    deep(|| {
+        let mut net = Net::new(1);
+        net.run(120);
+        let last_final = net.chain.finalized.number;
+        assert!(last_final >= 32);
+        let mut waits = Vec::new();
+        for _ in 0..100 {
+            let head = net.chain.head();
+            let wait = net.chain.miners_wait(&head);
+            let filled = net.staked_next();
+            if filled {
+                waits.push(wait);
+                assert!(wait == 0 || net.mine(1, wait - 1).is_none());
+            }
+            // Twelve seconds of mining, once it may begin.
+            let block = net.mine(1, wait + 12).unwrap();
+            assert_eq!(net.add(block), Ok(true));
+            let now = net.chain.head();
+            assert_eq!(now.work, head.work, "the wait must not change the difficulty");
+            let gain = now.total_difficulty.wsub(head.total_difficulty);
+            assert_eq!(gain, if filled { U256::ONE } else { now.work });
+        }
+        assert_eq!(waits[..7], [60, 48, 36, 24, 12, 0, 0]);
+        assert_eq!(waits.len(), 50);
+        assert!(waits[5..].iter().all(|w| *w == 0));
+        // Without votes, nothing more is final.
+        assert_eq!(net.chain.finalized.number, last_final);
+
+        // Validators may stake at any time, and each block gives a slot back.
+        let mut waits = Vec::new();
+        while waits.len() < 7 {
+            if net.staked_next() {
+                waits.push(net.chain.miners_wait(&net.chain.head()));
+            }
+            net.run(1);
+        }
+        assert_eq!(waits, [0, 12, 24, 36, 48, 60, 60]);
+        let back = net.chain.head().block.header.number;
+        net.run(130);
+        assert!(net.chain.finalized.number > back, "only {} is final after {}", net.chain.finalized.number, back);
+        audit_bonds(&net);
+    });
+}
+
+/// A staked block beats what a miner made in its place, even if it comes later.
+/// So a fork that leaves the validators out falls behind.
+#[test]
+fn a_fork_without_validators_is_no_shortcut() {
+    deep(|| {
+        let mut net = Net::new(1);
+        net.run(1);
+        while !net.staked_next() {
+            net.run(1);
+        }
+        let staked = net.make(1, 12);
+        let fork = net.mine(2, 60).unwrap();
+        assert_eq!(net.add(fork.clone()), Ok(true));
+        assert_eq!(net.add(staked.clone()), Ok(true));
+        assert_eq!(net.chain.head().hash, staked.header.hash());
+
+        // Ten more blocks on each side: half of the fork's count for nothing.
+        let mut other = Net::new(1);
+        while other.chain.head().block.header.number + 1 < fork.header.number {
+            other.run(1);
+        }
+        assert_eq!(other.add(fork.clone()), Ok(true));
+        for _ in 0..10 {
+            net.run(1);
+            let wait = other.chain.miners_wait(&other.chain.head());
+            let block = other.mine(2, wait + 1).unwrap();
+            assert_eq!(other.add(block.clone()), Ok(true));
+            assert_eq!(net.chain.import(block, true), Ok(false));
+        }
+        assert_eq!(net.chain.at(staked.header.number).unwrap().hash, staked.header.hash());
     });
 }
 
@@ -288,7 +383,7 @@ fn a_double_proposal_burns_the_stake() {
             net.run(1);
         }
         let first = net.make(1, 12);
-        let mut second = net.chain.build([2; 20], first.header.timestamp, b"test").unwrap();
+        let mut second = net.chain.build([2; 20], first.header.timestamp, b"test", true).unwrap();
         let at = first.header.proposer().unwrap() as usize;
         let message = net.chain.seal_message(&second);
         second.seal = Signer::from_seed(dev_seed(at), Profile::Standard).sign_proposal(99, 0, &message).unwrap().unwrap();
@@ -1221,7 +1316,7 @@ fn there_is_no_limit_on_validators() {
         for _ in 0..64 * 2 + 25 {
             let head = chain.head();
             let time = head.block.header.timestamp + 12;
-            let mut block = chain.build([1; 20], time, b"test").unwrap();
+            let mut block = chain.build([1; 20], time, b"test", chain.is_stake_height(&chain.head())).unwrap();
             if block.header.is_stake() {
                 block.seal = sign(&chain.seal_message(&block));
             }

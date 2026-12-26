@@ -36,8 +36,9 @@ cargo build --release
 ./target/release/yin run --dev
 ```
 
-This starts a local chain with a block every 2 seconds, four validators, a transition of 100 blocks, and five funded
-accounts that the node signs for. Their keys are public.
+This starts a local chain with a block every 12 seconds on average, as on the main network, four validators, a transition
+of 100 blocks, and five funded accounts that the node signs for. Their keys are public. `--slot 2` makes blocks every 2
+seconds, and `--data practice` keeps the chain for the next time.
 
 ```sh
 export ETH_RPC_URL=http://127.0.0.1:8545
@@ -207,6 +208,7 @@ tests/network.sh                # three nodes that have to agree, in about a min
 tests/tools.sh                  # Foundry, time stakes, key files, and what must be refused
 tests/pages.sh                  # the explorer, and controls that only the owner can use
 tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
+tests/silence.sh                # miners take over from missing validators, and validators come back
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
 tests/extension.mjs             # the browser extension, in a real Chrome
 tests/android.mjs               # the Android app, on an emulator or a phone

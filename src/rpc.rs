@@ -935,6 +935,8 @@ fn consensus(node: &Node, params: &[Json]) -> Answer {
         ("scheduledStakeBlocks", quantity(schedule::stake_blocks(n, t))),
         ("nextStakeBlock", quantity(next)),
         ("slotSeconds", quantity(chain.config.slot)),
+        ("minersWaitSeconds", quantity(chain.miners_wait(&e))),
+        ("validatorsSilent", Json::Bool(e.silence >= crate::chain::PATIENCE && !e.set.is_empty())),
         ("workDifficulty", big(e.work)),
         ("totalDifficulty", big(e.total_difficulty)),
         ("reward", big(e.reward)),
@@ -1113,8 +1115,8 @@ pub fn validating_payout(node: &Node, t: &Totals, more: U256) -> U256 {
         (chain.config.clone(), chain.head())
     };
     let next = e.block.header.number + 1;
-    let blocks = U256::from_u64(config.day / config.slot);
-    let launch = U256::from_u128(crate::rules::launch(next, config.transition, config.launch)).wmul(blocks);
+    let launch = U256::from_u128(crate::rules::launch(next, config.transition, config.launch));
+    let launch = launch.wmul(U256::from_u64(config.day)).div(U256::from_u64(config.slot));
     let all = t.part.wmul(U256::from_u64(2)).wadd(launch);
     let staked = all.wmul(U256::from_u64(schedule::stake_share_ppm(next, config.transition))).div(U256::from_u64(1_000_000));
     // An eighth is for whoever puts the votes into blocks.

@@ -2,7 +2,7 @@
 
 use super::{time, Fields, Page, View};
 use crate::account::{Address, EXPIRY_VERIFIER};
-use crate::chain::{next_base_fee, Entry};
+use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
 use crate::html::{about, ago, count, date, short, units, Html};
 use crate::state::Account;
@@ -123,14 +123,15 @@ fn board(v: &View, head: u64) -> Html {
 
 /// The latest blocks and the state of the chain, over the width of the page.
 pub fn hero(v: &View) -> Html {
-    let (head, last_final, share, base_fee, waiting, active) = {
+    let (head, last_final, share, base_fee, waiting, active, silent) = {
         let c = v.node.chain.lock().unwrap();
         let e = c.head();
         let n = e.block.header.number;
         let share = schedule::stake_share_ppm(n, c.config.transition);
         let active = e.set.len();
         let base_fee = next_base_fee(&e.block.header);
-        (e, c.finalized.number, share, base_fee, c.pool.len(), active)
+        let silent = active > 0 && e.silence >= PATIENCE;
+        (e, c.finalized.number, share, base_fee, c.pool.len(), active, silent)
     };
     let h = &head.block.header;
     let mut out = Html::new();
@@ -143,6 +144,9 @@ pub fn hero(v: &View) -> Html {
     } else {
         out.fill("<p class=\"lead\">{} {}. ", &[kind_name(&head), &ago(h.timestamp, v.now)]);
         out.fill("Everything up to block {} is final.</p>", &[&count(last_final)]);
+    }
+    if silent {
+        out.raw("<p>No validator is at work, so miners make every block. Nothing new becomes final until enough validators are back.</p>");
     }
     out.raw("<dl class=\"figures\">");
     for (label, value) in [
@@ -679,6 +683,7 @@ fn consensus(v: &View) -> (String, Html) {
         let e = c.head();
         (e, c.config.transition, c.config.slot, c.finalized.number)
     };
+    let wait = slot * PATIENCE.saturating_sub(head.silence);
     let (justified, active) = (head.finality.justified.number, head.set.len());
     let n = head.block.header.number;
     let mut out = Html::new();
@@ -711,6 +716,12 @@ fn consensus(v: &View) -> (String, Html) {
     row(&mut out, "Final up to", &plain(&format!("Block {}", count(last_final))));
     row(&mut out, "Justified up to", &plain(&format!("Block {}", count(justified))));
     row(&mut out, "Validators", &plain(&count(active as u64)));
+    if active > 0 {
+        row(&mut out, "Missed staked blocks go to miners", &plain(&match wait {
+            0 => String::from("At once, as validators are silent"),
+            s => format!("After {} s", s),
+        }));
+    }
     row(&mut out, "Time between blocks", &plain(&format!("{} s on average", slot)));
     row(&mut out, "Mining difficulty", &plain(&units(head.work, 0)));
     let every = crate::rules::epoch_blocks(active as u64);

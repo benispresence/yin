@@ -237,14 +237,10 @@ pub fn prepare_work(node: Arc<Node>, extra: Vec<u8>) {
             pause(20);
             continue;
         }
-        let built = if chain.is_stake_height(&head) && time < head.block.header.timestamp + chain.config.slot * 65 {
-            None
-        } else {
-            chain.build(coinbase, time, &extra)
-        };
+        let built = chain.build(coinbase, time, &extra, false);
         drop(chain);
         match built {
-            Some(block) if !block.header.is_stake() => {
+            Some(block) => {
                 last = (state, time);
                 let work_hash = block.header.work_hash();
                 let id = node.job_id.load(Ordering::SeqCst) + 1;
@@ -256,7 +252,7 @@ pub fn prepare_work(node: Arc<Node>, extra: Vec<u8>) {
                 jobs.push(Arc::new(Job { block, work_hash }));
                 node.job_id.store(id, Ordering::SeqCst);
             }
-            _ => {
+            None => {
                 node.jobs.lock().unwrap().clear();
                 node.job_id.fetch_add(1, Ordering::SeqCst);
                 pause(50);
@@ -393,9 +389,9 @@ pub fn validate(node: Arc<Node>, extra: Vec<u8>) {
                 None => continue,
             };
             let mut proposal = None;
-            if let Some(crate::chain::Turn::Stake { round, proposer, .. }) = chain.turn(&head, time) {
+            if let Some(crate::chain::Turn::Stake { round, proposer, .. }) = chain.turn(&head, time, true) {
                 if proposer.index == index {
-                    proposal = chain.build(coinbase, time, &extra).map(|b| (round, chain.seal_message(&b), b));
+                    proposal = chain.build(coinbase, time, &extra, true).map(|b| (round, chain.seal_message(&b), b));
                 }
             }
             let ballot = chain.ballot(index);

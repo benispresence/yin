@@ -68,6 +68,7 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
   and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
+  That miners [take over from missing validators](CONSENSUS.md#when-validators-are-missing), and hand back, is tested.
 - **Economics,** and anything about time, memory or the size of the stack.
 - **The proof system itself.** This rests on Rattle's checker, which is not verified, and on the community build of it that
   [RATTLE.md](RATTLE.md) describes, which nobody has audited.

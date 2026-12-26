@@ -43,6 +43,10 @@ const MAX_DRIFT: u64 = 15;
 const KEPT_STATES: u64 = 1024;
 const DIFFICULTY_QUOTIENT: u64 = 512;
 const VOTE_DEPTH: u64 = 4;
+/// How many slots miners leave a staked height to the validators. Each staked
+/// height that nobody staked takes one off, and each that somebody did puts one
+/// back. At zero, miners make every block without a wait.
+pub const PATIENCE: u64 = 5;
 
 pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -56,6 +60,8 @@ pub struct Entry {
     pub total_difficulty: U256,
     /// The difficulty of the latest proof of work.
     pub work: U256,
+    /// How much of `PATIENCE` the validators have used up by missing turns.
+    pub silence: u64,
     pub finality: Finality,
     /// The validators after it.
     pub set: Arc<Set>,
@@ -173,6 +179,7 @@ impl Chain {
             hash,
             total_difficulty: U256::from_u64(config.difficulty),
             work: U256::from_u64(config.difficulty),
+            silence: 0,
             finality: Finality::genesis(hash, set.clone()),
             set,
             reward: U256::ZERO,
@@ -317,13 +324,23 @@ impl Chain {
         schedule::is_stake(height, self.config.transition) && !parent.set.is_empty()
     }
 
-    /// Who may make a block after `parent` at a given time.
-    pub fn turn(&self, parent: &Entry, time: u64) -> Option<Turn> {
+    /// How long after `parent` miners may make the next block, in seconds. At a
+    /// staked height, validators go first, unless they have been silent.
+    pub fn miners_wait(&self, parent: &Entry) -> u64 {
+        if self.is_stake_height(parent) { self.config.slot * PATIENCE.saturating_sub(parent.silence) } else { 0 }
+    }
+
+    /// Who may stake, or how hard it is to mine, a block after `parent` at a
+    /// given time. At a staked height there can be both.
+    pub fn turn(&self, parent: &Entry, time: u64, stake: bool) -> Option<Turn> {
         let height = parent.block.header.number + 1;
         let since = time.checked_sub(parent.block.header.timestamp)?;
-        if self.is_stake_height(parent) && since < self.config.slot * (MAX_ROUNDS + 1) {
+        if stake {
+            if !self.is_stake_height(parent) {
+                return None;
+            }
             // Round r starts r + 1 slots after the parent.
-            let round = (since / self.config.slot).checked_sub(1)?;
+            let round = (since / self.config.slot).checked_sub(1).filter(|r| *r < MAX_ROUNDS)?;
             let seed = self.ancestor(&parent.hash, height.saturating_sub(LOOKBACK))?;
             let proposer = parent.set.proposer(&seed, height, round)?.clone();
             return Some(Turn::Stake { round, proposer, difficulty: parent.work.shr(round).max(U256::ONE) });
@@ -331,7 +348,9 @@ impl Chain {
         if since == 0 {
             return None;
         }
-        Some(Turn::Work { difficulty: next_difficulty(parent.work, since, &self.config) })
+        // Waiting for validators says nothing about how fast miners are.
+        let mined = since.checked_sub(self.miners_wait(parent))?;
+        Some(Turn::Work { difficulty: next_difficulty(parent.work, mined, &self.config) })
     }
 
     fn check_header(&self, b: &Block, parent: &Entry, trusted: bool) -> Result<(), &'static str> {
@@ -365,10 +384,16 @@ impl Chain {
         if h.tx_root != list_root(&raw) {
             return Err("invalid transaction root");
         }
-        match self.turn(parent, h.timestamp).ok_or("invalid timestamp")? {
+        if h.is_stake() && !self.is_stake_height(parent) {
+            return Err("this height needs proof of work");
+        }
+        if !h.is_stake() && h.timestamp < p.timestamp + self.miners_wait(parent) {
+            return Err("validators go first at this height");
+        }
+        match self.turn(parent, h.timestamp, h.is_stake()).ok_or("invalid timestamp")? {
             Turn::Work { difficulty } => {
-                if h.is_stake() || !b.seal.is_empty() {
-                    return Err("this height needs proof of work");
+                if !b.seal.is_empty() {
+                    return Err("proof of work has no signature");
                 }
                 if h.difficulty != difficulty {
                     return Err("invalid difficulty");
@@ -378,9 +403,6 @@ impl Chain {
                 }
             }
             Turn::Stake { round, proposer, difficulty } => {
-                if !h.is_stake() {
-                    return Err("this height needs proof of stake");
-                }
                 if h.nonce != round || h.timestamp != p.timestamp + self.config.slot * (round + 1) {
                     return Err("invalid round");
                 }
@@ -528,9 +550,17 @@ impl Chain {
         if let Some(pot) = ran.pot {
             finality.close(h.number, hash, ran.set.clone(), pot);
         }
-        let total_difficulty = parent.total_difficulty.wadd(h.difficulty);
+        // What miners make in the validators' place counts next to nothing, so
+        // that a fork without validators is no shortcut.
+        let filled = !h.is_stake() && self.is_stake_height(&parent);
+        let total_difficulty = parent.total_difficulty.wadd(if filled { U256::ONE } else { h.difficulty });
         let entry = Arc::new(Entry {
             work: if h.is_stake() { parent.work } else { h.difficulty },
+            silence: if filled {
+                (parent.silence + 1).min(PATIENCE)
+            } else {
+                parent.silence.saturating_sub(h.is_stake() as u64)
+            },
             size: encoded.len(),
             hash,
             total_difficulty,
@@ -733,11 +763,12 @@ impl Chain {
         head.finality.ballot(validator, head.block.header.number, VOTE_DEPTH)
     }
 
-    /// Makes a block after the head, without its seal, from the pool.
-    pub fn build(&self, coinbase: Address, time: u64, extra: &[u8]) -> Option<Block> {
+    /// Makes a block after the head, without its seal, from the pool: a staked
+    /// one, or one to be mined. None if it isn't the time for that.
+    pub fn build(&self, coinbase: Address, time: u64, extra: &[u8], stake: bool) -> Option<Block> {
         let parent = self.head();
         let p = &parent.block.header;
-        let turn = self.turn(&parent, time)?;
+        let turn = self.turn(&parent, time, stake)?;
         let (kind, timestamp, difficulty, mix, nonce) = match turn {
             Turn::Work { difficulty } => (KIND_WORK, time, difficulty, [0; 32], 0),
             Turn::Stake { round, proposer, difficulty } => {
