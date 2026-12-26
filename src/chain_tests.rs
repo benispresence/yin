@@ -1519,17 +1519,17 @@ fn memory_of_empty_blocks() {
         chain.open(&path).unwrap();
         let mut before = size();
         for part in 1..=4 {
-            for _ in 0..5000 {
+            for _ in 0..50_000 {
                 let time = chain.head().block.header.timestamp + 12;
                 let block = chain.build([1; 20], time, b"test", false).unwrap();
                 assert_eq!(chain.import(block, true), Ok(true));
             }
             let now = size();
-            println!("{} blocks: {} MB, {} bytes a block", part * 5000, now / 1024, (now - before) * 1024 / 5000);
+            println!("{} blocks: {} MB, {} bytes a block", part * 50_000, now / 1024, (now - before) * 1024 / 50_000);
             before = now;
         }
         for f in [path.clone(), format!("{}.receipts", path)] {
-            println!("{} bytes a block on disk", std::fs::metadata(&f).unwrap().len() / 20_000);
+            println!("{} bytes a block on disk", std::fs::metadata(&f).unwrap().len() / 200_000);
             std::fs::remove_file(f).unwrap();
         }
     });

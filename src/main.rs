@@ -38,6 +38,7 @@ mod phrase;
 mod pool;
 mod predeploys;
 mod rlp;
+mod router;
 mod rpc;
 mod rules;
 mod schedule;
@@ -92,9 +93,13 @@ yin - the client of the Yin blockchain
     --no-seeds                      don't look for others at the addresses that are built in
     --max-peers N                   how many connections to have (default 32)
     --archive                       keep the state of every block
-    --images MB                     how much room the images of tokens can take (default 512)
-    --ipfs on|off|HOST:PORT         give the images to IPFS too, if others can reach this node (default on,
-                                    or off with --dev). HOST:PORT is a node of IPFS to begin with
+    --images MB                     how much room the images of tokens can take (default 512). With 0, the
+                                    node neither keeps them nor passes them on
+    --ipfs on|off|HOST:PORT         get missing images from IPFS, and give IPFS all of them if others can
+                                    reach this node (default on, or off with --dev). HOST:PORT is a node
+                                    of IPFS to begin with
+    --router on|off                 ask the router at home to let other nodes in at the port of --p2p
+                                    (default on, or off with --dev)
     --quiet                         print no line for each block
   options for --dev
     --transition N                  blocks from 100% proof of work to 50/50 (default 100)
@@ -212,6 +217,12 @@ fn run(mut o: Options) -> Result<(), String> {
     let archive = o.flag("--archive") || dev;
     let room = o.number("--images", images::ROOM)?.min(1 << 20);
     let ipfs_how = o.value("--ipfs")?.unwrap_or(String::from(if dev { "off" } else { "on" }));
+    let ask_router = match o.value("--router")?.as_deref() {
+        None => !dev,
+        Some("on") => true,
+        Some("off") => false,
+        Some(_) => return Err(String::from("--router is on or off")),
+    };
     let quiet = o.flag("--quiet");
     o.end()?;
 
@@ -263,6 +274,7 @@ fn run(mut o: Options) -> Result<(), String> {
     let rpc_listener = TcpListener::bind(rpc_at.as_str()).map_err(|e| format!("can't listen on {}: {}", rpc_at, e))?;
     let p2p_listener = TcpListener::bind(p2p_at.as_str()).map_err(|e| format!("can't listen on {}: {}", p2p_at, e))?;
     let port = p2p_listener.local_addr().map_or(0, |a| a.port());
+    let ask_router = ask_router && p2p_listener.local_addr().is_ok_and(|a| !a.ip().is_loopback());
     let mut chain = chain::Chain::new(config.clone(), archive);
     term::banner(rpc::VERSION, &config.name, config.chain_id, &chain.genesis_hash());
     if let Some(d) = &dir {
@@ -362,6 +374,10 @@ fn run(mut o: Options) -> Result<(), String> {
     node::spawn(move || images::keep(n));
     let n = node.clone();
     node::spawn(move || ipfs::keep(n));
+    if ask_router {
+        let n = node.clone();
+        node::spawn(move || router::keep(n));
+    }
     rpc::listen(node, rpc_listener);
     Ok(())
 }

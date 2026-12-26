@@ -6,6 +6,7 @@ use crate::ethash::Full;
 use crate::evm::THREAD_STACK;
 use crate::images::{self, Images};
 use crate::ipfs::{self, Ipfs};
+use crate::router::Door;
 use crate::keys::Signer;
 use crate::p2p::{self, Known, Peer};
 use crate::rpc::Filter;
@@ -92,6 +93,8 @@ pub struct Node {
     pub filters: Mutex<BTreeMap<u64, Filter>>,
     pub images: Mutex<Images>,
     pub ipfs: Mutex<Ipfs>,
+    /// Whether the router lets others in.
+    pub door: Mutex<Door>,
     pub quiet: bool,
     pub accounts: Mutex<Vec<Owned>>,
     pub validators: Mutex<Vec<Running>>,
@@ -134,6 +137,7 @@ impl Node {
             dag: AtomicBool::new(false),
             full: Mutex::new(None),
             filters: Mutex::new(BTreeMap::new()),
+            door: Mutex::new(Door::Unknown),
             ipfs: Mutex::new(Ipfs::new(&ipfs::seed(&setup.dir))),
             images: Mutex::new(Images::new(setup.dir.as_ref().map(|d| format!("{}/images", d)), images::ROOM)),
             quiet,

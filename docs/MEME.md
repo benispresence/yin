@@ -60,9 +60,15 @@ token's picture, such as `ipfs://bafkrei…`. The path is made from the file's o
 for another. Any program can ask the registry with `imageOf(token)`, and the tokens of memes also answer `image()`.
 
 **Every node keeps the pictures** that are in the registry. It gets them from other nodes, checks them, and shows them
-on its pages and at `http://NODE/ipfs/PATH`. **Nodes that can be reached from the internet are also nodes of IPFS:**
-they tell IPFS's directory which pictures they have, so every IPFS program and gateway can get them. They also fetch
-from IPFS what no node of Yin has. There is no other server and no service to pay.
+on its pages and at `http://NODE/ipfs/PATH`. What no node of Yin has, it looks for on IPFS.
+
+**Nodes that can be reached from the internet are also nodes of IPFS:** they tell IPFS's directory which pictures they
+have, so every IPFS program and gateway can get them. A node at home [asks the router](NETWORK.md#be-reachable) to let
+others in, so with most routers that needs no work.
+
+**IPFS itself stores nothing.** It finds a file by its hash, as long as somebody's computer has it. For Yin's pictures,
+those are the computers of everybody who runs a node. The servers of Yin's owner have nothing to do with pictures. So after
+creating a meme, keep your node running until others have its picture.
 
 **For memes,** the creator sets the picture, when creating it or once later.
 
@@ -77,7 +83,7 @@ a JPEG anew, because the file of a photo can say where it was taken.
 > **A picture can't be taken back.** Once it is on IPFS, others can keep it for ever. Nobody checks what the pictures show.
 
 A node keeps up to 512 MB of pictures. Beyond that, those of the memes with the least YIN go first. `--images` changes
-the limit, and `--ipfs off` keeps the node away from IPFS.
+the limit. With `--images 0`, the node has nothing to do with pictures, and `--ipfs off` keeps it away from IPFS.
 
 ### What the node does on IPFS
 
@@ -89,7 +95,7 @@ account has anything to do with it.
 The directory forgets an entry after 48 hours, so the node renews each after 22. It does one search in three minutes,
 which is enough for about 900 pictures. With more than that, some would be missing in the directory at times.
 
-A node at home that others can't reach does none of this. It gets the pictures from Yin's nodes.
+A node that others can't reach only looks for pictures there. Its own ones get to IPFS through the nodes it is connected to.
 
 ## For programs
 

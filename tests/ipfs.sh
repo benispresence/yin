@@ -31,7 +31,10 @@ start_kubo() {
         exec ipfs daemon' >/dev/null
 }
 start_kubo k1 44.7.0.2 ""
-for _ in $(seq 60); do first=$(kubo k1 id -f '<id>' 2>/dev/null) && kubo k1 swarm addrs listen >/dev/null 2>&1 && break; sleep 0.5; done
+# Asking it anything before it is ready can keep it from starting.
+ready() { for _ in $(seq 120); do [[ $(docker logs $net-$1 2>&1) == *"Daemon is ready"* ]] && break; sleep 0.5; done; }
+ready k1
+first=$(kubo k1 id -f '<id>') || fail "Kubo doesn't start"
 start_kubo k2 44.7.0.3 "ipfs bootstrap add /ip4/44.7.0.2/tcp/4001/p2p/$first"
 start_yin() {
     docker run -d --name "$net-$1" --network $net --ip "$2" --memory 768m -v "$yin":/yin:ro python:3.12-slim-bookworm \
@@ -81,6 +84,7 @@ P
 read -r cid hash < <(talk upload <<<"$program") || fail "Yin takes no image"
 [ -n "${hash:-}" ] || fail "Yin takes no image"
 echo "ok: a new meme has the image $cid"
+ready k2
 for _ in $(seq 60); do kubo k2 swarm peers 2>/dev/null | grep -q 44.7.0.2 && break; sleep 0.5; done
 found=""
 for _ in $(seq 40); do

@@ -2,8 +2,8 @@
 //! gives them to everybody on IPFS who asks, tells IPFS's directory that they are
 //! here, and gets from IPFS what no node of Yin has.
 //!
-//! Only a node that others have reached from the internet does this. The rest
-//! would be of no use to IPFS, and get the images from the nodes of Yin.
+//! Every node can get images from there. Only one that others have reached from
+//! the internet gives them, since nobody would find the way to the rest.
 //!
 //! Everything here is what IPFS programs speak: libp2p over TCP on the same port
 //! as Yin's own protocol, the directory, and Bitswap for the files.
@@ -310,11 +310,11 @@ pub fn keep(node: Arc<Node>) {
         let earned = now().saturating_sub(paid) / PACE;
         budget = (budget + earned).min(BURST);
         paid += earned * PACE;
-        let ready = {
+        let (on, reached) = {
             let ipfs = node.ipfs.lock().unwrap();
-            ipfs.on && ipfs.reached
+            (ipfs.on, ipfs.reached)
         };
-        if !ready || budget == 0 {
+        if !on || budget == 0 {
             continue;
         }
         let (here, missing) = {
@@ -336,6 +336,9 @@ pub fn keep(node: Arc<Node>) {
                 let world = node.chain.lock().unwrap().head_world().clone();
                 node.images.lock().unwrap().receive(data, &world, now());
             }
+            continue;
+        }
+        if !reached {
             continue;
         }
         let file = due(&mut node.ipfs.lock().unwrap().announced, here, AGAIN);

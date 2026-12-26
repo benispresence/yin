@@ -252,6 +252,7 @@ tests/validating.sh             # a validator from its key to the return of its 
 tests/exchange.sh               # pools of both kinds, swaps, what they burn, and liquidity that comes back
 tests/meme.sh                   # memes, a launch, YIN that comes back, and pictures on two nodes
 tests/ipfs.sh                   # pictures on IPFS, with IPFS's own program, in Docker
+tests/router.sh                 # a home router opens the port, with miniupnpd, in Docker
 tests/peers.sh                  # nodes that find each other through one that they all know
 tests/silence.sh                # miners take over from missing validators, and validators come back
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does

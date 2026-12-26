@@ -7,6 +7,7 @@ use crate::html::{about, ago, count, parse_units, position, units, Html};
 use crate::keys::{self, Signer};
 use crate::look::icon;
 use crate::node::{self, spawn, Node, Owned, Running};
+use crate::router::Door;
 use crate::u256::U256;
 use crate::{hex, json, rpc, settings, term};
 use std::sync::atomic::Ordering;
@@ -790,8 +791,18 @@ fn network(v: &View) -> Html {
     out.raw("<div><dt>On IPFS</dt><dd>");
     match (on, reached) {
         (false, _) => out.raw("Off"),
-        (_, false) => out.raw("Not reachable").info("Nodes that others can reach give the pictures to IPFS. Nobody has come to this \
-            one over the internet yet."),
+        (_, false) => {
+            let port = v.node.p2p_port;
+            let mut why = Html::new();
+            why.raw("Nodes that others can reach give the pictures to IPFS. ").raw(match *v.node.door.lock().unwrap() {
+                Door::Open => "Your router lets them in, but nobody has come over the internet yet.",
+                _ => "Your router doesn't let them in by itself. In its settings, forward this port to your computer: ",
+            });
+            if *v.node.door.lock().unwrap() != Door::Open {
+                why.text(&port.to_string());
+            }
+            out.raw("Not reachable yet").info_with(&why)
+        }
         _ => out.fill("Announced {} of them, as {}", &[&count(told as u64), &id]),
     };
     out.raw("</dd></div>");

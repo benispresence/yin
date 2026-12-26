@@ -1,7 +1,8 @@
 //! The files of the tokens' images. The registry on the chain (`IMAGES`) says
 //! which ones there are, by their hash. Every node keeps them, gets those that it
 //! lacks from others, and gives them out: to nodes, and at /ipfs/ to browsers and
-//! IPFS programs. A file is what its hash says, whoever it comes from.
+//! IPFS programs. A file is what its hash says, whoever it comes from. A node
+//! without room for images has nothing to do with them.
 
 use crate::account::{Address, H256};
 use crate::battle;
@@ -151,6 +152,9 @@ impl Images {
     /// Takes a file that somebody wants to use as an image. The node keeps it for
     /// a day, or for good once the registry has it.
     pub fn offer(&mut self, data: Vec<u8>, now: u64) -> Result<H256, &'static str> {
+        if self.room == 0 {
+            return Err("this node keeps no images: it was started with --images 0");
+        }
         if data.len() > LARGEST {
             return Err("the image is too large: it can have 256 KB");
         }
@@ -181,6 +185,12 @@ impl Images {
             if let Some(token) = battle::token_of(memes, id) {
                 self.memes.insert(token, id);
             }
+        }
+        if self.room == 0 {
+            for file in self.held.keys().copied().collect::<Vec<_>>() {
+                self.drop(&file);
+            }
+            return;
         }
         let count = battle::images_count(images);
         // Forks can have changed the latest ones.
@@ -364,6 +374,20 @@ mod tests {
         i.wanted.insert(sha256(&text), Want { tries: 0, next: 0 });
         i.receive(text, &world, 0);
         assert!(i.held.len() == 1 && i.due(1 << 40).is_empty());
+    }
+
+    #[test]
+    fn without_room_there_are_no_images() {
+        let world = crate::config::Config::dev(1, 12, 0).genesis_world();
+        assert!(battle::contracts(&world).1.is_some());
+        let mut i = Images::new(None, 1);
+        assert!(i.store(&sha256(&png(5, 100)), Arc::new(png(5, 100)), &world, 0));
+        i.follow(&world, 0);
+        assert_eq!(i.sums(), (1, 0, 100));
+        i.set_room(0);
+        i.follow(&world, 0);
+        assert_eq!(i.sums(), (0, 0, 0));
+        assert!(i.offer(png(6, 100), 0).is_err() && i.waiting.is_empty());
     }
 
     #[test]

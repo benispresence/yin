@@ -2,8 +2,9 @@
 # Installs or updates a small node on a Linux server with systemd:
 #   scripts/server.sh root@HOST [DISK]
 # DISK is what its files may take, such as 4G, which is the default. The node
-# introduces other nodes to each other. It doesn't mine or validate, and has no
-# key. docs/NETWORK.md says more, also how to remove it.
+# introduces other nodes to each other and gives them the blocks. It doesn't mine
+# or validate, has no key, and has nothing to do with the pictures of tokens.
+# docs/NETWORK.md says more, also how to remove it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${1:?which server? for example root@example.org}
@@ -13,9 +14,8 @@ arch=$(ssh "$host" uname -m)
 program=build/server/yin-$arch
 [ -f "$program" ] || { echo "$program is missing: run scripts/build-server.sh $arch"; exit 1; }
 scp -q "$program" "$host:/usr/local/bin/yin.new"
-# Pictures of tokens can have 512 MB of that. The rest is for two files, for blocks
-# and for receipts, and each can have half.
-ssh "$host" bash -s -- "$((${disk%G} * 512 - 256))M" <<'R'
+# That is for two files, for blocks and for receipts, and each can have half.
+ssh "$host" bash -s -- "$((${disk%G} * 512))M" <<'R'
 set -euo pipefail
 chmod 755 /usr/local/bin/yin.new
 /usr/local/bin/yin.new version
@@ -27,7 +27,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64 --images 512
+ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64 --images 0 --ipfs off --router off
 Restart=on-failure
 RestartSec=30
 # What the rest of the server is safe from

@@ -74,6 +74,8 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the contract of the memes does what its theorems assume.** [MEME.md](MEME.md#what-is-checked) says what the tests cover.
 - **That the node's part on IPFS follows IPFS's protocols.** That it has no memory errors is proved, whatever strangers send. The
   rest is tested, with IPFS's own program.
+- **That home routers understand the node.** That it has no memory errors is proved here too. That a router opens the port, and
+  that others then get through, is tested with miniupnpd.
 - **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
   and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
