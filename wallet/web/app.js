@@ -1,6 +1,7 @@
 // Draws what the wallet says and does what it asks for. Every decision is made
 // in ../src. The same page runs in the browser extension and in the Android app.
 import { askNode, loadCore } from "./core.js";
+import { morph } from "./morph.js";
 
 const phone = window.YinPhone; // the Android app's side, see android/
 const place = document.getElementById("app");
@@ -93,23 +94,17 @@ function draw(view) {
   }
   shown = html;
   phone?.secret(secret);
-  const old = place.querySelector("main");
-  const active = document.activeElement?.id;
-  // The same screen again keeps what was typed and chosen.
-  const typed = fresh ? [] : [...place.querySelectorAll("main [name]")].map((f) => [f.id, f.name, f.value, f.checked]);
-  const open = !fresh && place.querySelector("details")?.open;
-  const at = fresh ? 0 : window.scrollY;
-  place.innerHTML = html; // the wallet escapes everything that it didn't write itself
-  for (const [id, name, value, checked] of typed) {
-    const field = [...place.querySelectorAll("main [name]")].find((f) => f.id === id && f.name === name);
-    if (!field) continue;
-    field.value = value;
-    field.checked = checked;
+  // The wallet escapes everything that it didn't write itself.
+  if (!fresh && place.querySelector("main")) {
+    // The same screen again keeps what was typed and opened.
+    const next = place.cloneNode(false);
+    next.innerHTML = html;
+    morph(place, next);
+    return;
   }
-  if (open && place.querySelector("details")) place.querySelector("details").open = true;
-  window.scrollTo(0, at);
-  if (fresh || !old) (place.querySelector("[autofocus]") ?? place.querySelector("h1"))?.focus?.({ preventScroll: true });
-  else if (active) document.getElementById(active)?.focus({ preventScroll: true });
+  place.innerHTML = html;
+  window.scrollTo(0, 0);
+  (place.querySelector("[autofocus]") ?? place.querySelector("h1"))?.focus?.({ preventScroll: true });
 }
 
 // What the wallet can ask for
@@ -159,21 +154,41 @@ async function tell(event) {
   }
 }
 
-addEventListener("pointerdown", () => (pressed = true), true);
-for (const end of ["pointerup", "pointercancel", "blur"]) {
-  addEventListener(end, () => setTimeout(() => {
-    pressed = false;
-    if (held) draw(held);
-  }), true);
+function released() {
+  pressed = false;
+  if (held) draw(held);
 }
+addEventListener("pointerdown", () => (pressed = true), true);
+for (const end of ["pointerup", "pointercancel", "blur"]) addEventListener(end, () => setTimeout(released), true);
 
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+
+// A form with a preview tells the wallet what is in it while somebody types.
+let typing = null;
+function typed() {
+  if (!typing) return;
+  const { form, timer } = typing;
+  clearTimeout(timer);
+  typing = null;
+  tell({ type: "do", name: form.dataset.preview, value: "", fields: Object.fromEntries(new FormData(form)), random: random() });
+}
+document.addEventListener("input", (e) => {
+  const form = e.target.closest("form[data-preview]");
+  if (!form) return;
+  clearTimeout(typing?.timer);
+  typing = { form, timer: setTimeout(typed, 250) };
+});
+
 document.addEventListener("click", (e) => {
+  // The press is over, so that the next key finds the screen as it is by now.
+  released();
   const button = e.target.closest("button[data-do]");
+  if (button) typed();
   if (button) tell({ type: "do", name: button.dataset.do, value: button.dataset.value ?? "", fields: {}, random: random() });
 });
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
+  typed();
   const form = e.target;
   const fields = Object.fromEntries(new FormData(form));
   if (form.dataset.do === "node" && !phone) {

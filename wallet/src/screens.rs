@@ -5,9 +5,9 @@ use crate::account::{Address, POSITIONS, ROUTER, STAKING, TIME};
 use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote, Wish};
 use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
-use crate::html::{about, ago, count, date, position, short, units, Html};
+use crate::html::{about, ago, coin, count, date, digits, position, short, units, Html};
 use crate::phrase;
-use crate::store::{Account, LIMIT};
+use crate::store::{Account, Token, LIMIT};
 use crate::trade::{Call, Swap, YIN};
 use crate::u256::U256;
 
@@ -189,8 +189,8 @@ fn who(out: &mut Html, app: &App, a: &Address) {
         Some(x) => out.fill("<span>{}</span></span>", &[&x.name]),
         None if *a == TIME => out.raw("<span>Staking</span></span>"),
         None if *a == STAKING => out.raw("<span>Validating</span></span>"),
-        None if *a == ROUTER => out.raw("<span>Exchange</span></span>"),
-        None if *a == POSITIONS => out.raw("<span>Liquidity on the exchange</span></span>"),
+        None if *a == ROUTER => out.raw("<span>Swap</span></span>"),
+        None if *a == POSITIONS => out.raw("<span>Liquidity positions</span></span>"),
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
 }
@@ -514,24 +514,108 @@ fn swap(app: &App, out: &mut Html) {
         out.raw("<button data-do=\"go\" data-value=\"token\">Add a token</button>");
         return;
     }
-    let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map(|f| f.1.as_str());
-    out.raw("<form data-do=\"swap\">");
-    for (i, (name, label)) in [("give", "You give"), ("get", "You get")].into_iter().enumerate() {
-        out.fill("<label for=\"{}\">{}</label><select id=\"{}\" name=\"{}\">", &[name, label, name, name]);
-        let chosen = held(name).map_or(hex::encode0x(&list[i].address), String::from);
-        for t in &list {
-            let a = hex::encode0x(&t.address);
-            let v = if t.address == YIN { app.seen.balance } else { app.seen.tokens.iter().find(|x| x.0 == t.address).map(|x| x.1) };
-            let has = v.map_or(String::new(), |v| format!(", you have {}", about(v, t.decimals as usize, 5)));
-            out.fill("<option value=\"{}\"", &[&a]).raw(if a == chosen { " selected>" } else { ">" });
-            out.fill("{}{}</option>", &[&t.symbol, &has]);
-        }
-        out.raw("</select>");
+    let (give, get, typed) = match app.swapping() {
+        Some(s) => s,
+        None => return,
+    };
+    let g = app.glimpse.as_ref();
+    let has = app.has(&give);
+    let poor = g.zip(has).is_some_and(|(g, has)| g.amount > has);
+    let got = g.and_then(|g| g.got);
+    out.raw("<form class=\"desk\" data-do=\"swap\" data-preview=\"swapping\">");
+    for (name, t) in [("give", &give), ("get", &get)] {
+        out.fill("<input type=\"hidden\" name=\"{}\" value=\"{}\">", &[name, &hex::encode0x(&t.address)]);
     }
-    out.raw("<label for=\"amount\">Amount that you give</label><input id=\"amount\" name=\"amount\" inputmode=\"decimal\" ");
-    out.fill("autocomplete=\"off\" placeholder=\"0\" value=\"{}\">", &[held("amount").unwrap_or("")]);
-    out.raw("<button>Review</button></form><p class=\"dim\">This uses Yin\u{2019}s own exchange. A part of the fee burns YIN. ");
-    out.raw("Other tokens show up here once you add them.</p>");
+    out.raw("<div class=\"side\"><label for=\"amount\">You pay</label>");
+    token_button(out, "give", &give);
+    out.raw("<input id=\"amount\" name=\"amount\" class=\"amount\" inputmode=\"decimal\" autocomplete=\"off\" ");
+    out.fill("placeholder=\"0\" value=\"{}\">", &[&typed]);
+    if let Some(v) = has {
+        out.fill("<p class=\"has\">Balance {}</p>", &[&digits(v, give.decimals, 6)]);
+        if !v.is_zero() {
+            out.raw("<p class=\"shares\">");
+            for (part, label) in [("50", "50%"), ("100", "Max")] {
+                out.fill("<button type=\"button\" class=\"chip\" data-do=\"part\" data-value=\"{}\">{}</button>", &[part, label]);
+            }
+            out.raw("</p>");
+        }
+    }
+    out.raw("</div><div class=\"turn\"><button type=\"button\" class=\"flip\" data-do=\"flip\" aria-label=\"Swap the other way\">");
+    out.raw("<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4v15M5.5 13 12 19.5 18.5 13\"/></svg></button></div>");
+    out.raw("<div class=\"side\"><p class=\"label\">You receive</p>");
+    token_button(out, "get", &get);
+    out.fill("<output class=\"amount {}\">{}</output>", &[
+        if got.is_some() { "" } else { "none" },
+        &got.map_or(String::from("0"), |v| digits(v, get.decimals, 7)),
+    ]);
+    if let Some(v) = app.has(&get) {
+        out.fill("<p class=\"has\">Balance {}</p>", &[&digits(v, get.decimals, 6)]);
+    }
+    out.raw("</div>");
+    if let Some((g, got)) = g.zip(got) {
+        out.raw("<p class=\"rate\">");
+        if let Some(p) = price(g.amount, &give, got, &get) {
+            out.fill("<b>1 {} = {} {}</b>", &[&get.symbol, &digits(p, 18, 6), &give.symbol]);
+        }
+        if let Some(b) = g.burned {
+            out.fill("<span class=\"dim\">Burns {} YIN</span>", &[&digits(b, 18, 3)]);
+        }
+        out.raw("</p>");
+        large(out, g.impact);
+    }
+    if let Some(why) = g.and_then(|g| g.problem.as_ref()) {
+        out.fill("<p class=\"warn\">{}</p>", &[why]);
+    }
+    let (label, on) = match g {
+        None => (String::from("Enter an amount"), false),
+        Some(_) if poor => (format!("Not enough {}", give.symbol), false),
+        Some(g) if g.problem.is_some() => (String::from("No price now"), false),
+        Some(_) => (String::from("Review swap"), true),
+    };
+    out.raw("<button class=\"main\"").raw(if on { ">" } else { " data-off>" }).fill("{}</button></form>", &[&label]);
+    for (field, title, chosen) in [("give", "You pay with", &give), ("get", "You receive", &get)] {
+        out.fill("<div popover id=\"pick-{}\" class=\"sheet\" role=\"dialog\" aria-label=\"{}\"><div class=\"desk-top\">", &[field, title]);
+        out.fill("<h2>{}</h2><button type=\"button\" class=\"icon\" popovertarget=\"pick-{}\" ", &[title, field]);
+        out.raw("popovertargetaction=\"hide\" aria-label=\"Close\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">");
+        out.raw("<path d=\"m6 6 12 12M18 6 6 18\"/></svg></button></div><ul class=\"tokens\">");
+        for t in &list {
+            let class = if t.address == chosen.address { "row on" } else { "row" };
+            out.fill("<li><button type=\"button\" class=\"{}\" data-do=\"pick\" data-value=\"{}:{}\" ", &[class, field, &hex::encode0x(&t.address)]);
+            out.fill("popovertarget=\"pick-{}\" popovertargetaction=\"hide\">", &[field]).add(&coin(&t.address));
+            out.fill("<span><b>{}</b><small class=\"mono\">{}</small></span>", &[
+                &t.symbol,
+                &if t.address == YIN { String::new() } else { short(&t.address) },
+            ]);
+            if let Some(v) = app.has(t).filter(|v| !v.is_zero()) {
+                out.fill("<span class=\"n\">{}</span>", &[&digits(v, t.decimals, 6)]);
+            }
+            out.raw("</button></li>");
+        }
+        out.raw("</ul><button type=\"button\" class=\"plain\" data-do=\"go\" data-value=\"token\">Add another token</button></div>");
+    }
+}
+
+fn token_button(out: &mut Html, field: &str, t: &Token) {
+    out.fill("<button type=\"button\" class=\"token\" popovertarget=\"pick-{}\">", &[field]).add(&coin(&t.address));
+    out.fill("<b>{}</b>", &[&t.symbol]);
+    out.raw("<svg class=\"down\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button>");
+}
+
+/// What one of a token costs in another, with 18 decimal places. None if the
+/// numbers are too large for it.
+fn price(paid: U256, give: &Token, got: U256, get: &Token) -> Option<U256> {
+    let power = |n: u8| U256::from_u64(10).wpow(U256::from_u64(n as u64));
+    let up = paid.checked_mul(power(18))?.checked_mul(power(get.decimals))?;
+    let down = got.checked_mul(power(give.decimals)).filter(|d| !d.is_zero())?;
+    Some(up.div(down))
+}
+
+/// Warns if a swap is large for the pools.
+fn large(out: &mut Html, impact: Option<u64>) {
+    if let Some(i) = impact.filter(|i| *i >= 300) {
+        let bad = units(U256::from_u64(i), 2);
+        out.fill("<p class=\"warn bad\">This swap is large for the pools: its price is {}% worse than for a small one.</p>", &[&bad]);
+    }
 }
 
 /// What the owner's own swap comes to, as facts and a warning.
@@ -549,9 +633,7 @@ fn explain_swap(w: &Wish, out: &mut Html) -> Html {
         out.fill("<div><dt>{}</dt><dd><code>{}</code></dd></div>", &[&t.symbol, &hex::encode0x(&t.address)]);
     }
     let mut warning = Html::new();
-    if w.impact.is_some_and(|i| i >= 300) {
-        warning.fill("<p class=\"warn bad\">This swap is large for the pools: its price is {}% worse than for a small one.</p>", &[&bad]);
-    }
+    large(&mut warning, w.impact);
     warning
 }
 
@@ -731,15 +813,23 @@ fn review(app: &App, out: &mut Html) {
             Some(TimeNote::Give(s, _)) => format!("Stake {}", s.id),
             _ => String::from("0 YIN"),
         },
-        _ if d.wish.is_some() => {
-            d.wish.as_ref().map_or(String::new(), |w| format!("{} {}", units(w.amount, w.give.decimals as usize), w.give.symbol))
-        }
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
         (None, None) if d.all => String::from("Everything"),
         _ => format!("{} YIN", units(d.value, 18)),
     };
-    let size = if sum.chars().count() > 16 { "balance long" } else { "balance" };
-    out.fill("<p class=\"{}\">{}</p><dl class=\"facts\">", &[size, &sum]);
+    if let Some(w) = &d.wish {
+        let about = if w.about.is_zero() { String::from("…") } else { format!("~{}", digits(w.about, w.get.decimals, 7)) };
+        out.raw("<div class=\"desk\">");
+        for (label, t, v) in [("You pay", &w.give, &units(w.amount, w.give.decimals as usize)), ("You receive", &w.get, &about)] {
+            out.fill("<div class=\"side said-so\"><p>{}</p><span class=\"token\">", &[label]).add(&coin(&t.address));
+            out.fill("<b>{}</b></span><b class=\"amount\">{}</b></div>", &[&t.symbol, v]);
+        }
+        out.raw("</div>");
+    } else {
+        let size = if sum.chars().count() > 16 { "balance long" } else { "balance" };
+        out.fill("<p class=\"{}\">{}</p>", &[size, &sum]);
+    }
+    out.raw("<dl class=\"facts\">");
     if let Some(a) = app.sender() {
         out.raw("<div><dt>From</dt><dd>");
         who(out, app, &a.address);

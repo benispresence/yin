@@ -587,6 +587,11 @@ fn usual_price(node: &Node) -> (U256, U256) {
     (tip, base.wadd(tip).wmul(U256::from_u64(2)))
 }
 
+/// The YIN to keep when all of the rest is swapped or given to a pool.
+pub fn room_for_fees(node: &Node) -> U256 {
+    usual_price(node).1.wmul(U256::from_u64(2_000_000))
+}
+
 /// The frames of one account's calls, with the gas for each.
 fn frames_of(key: &wallet::Public, calls: &[Tx], gas: &[u64]) -> Vec<crate::tx::Frame> {
     let one = |(c, gas): (&Tx, &u64)| (c.to, c.value, c.data.clone(), *gas);

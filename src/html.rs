@@ -102,6 +102,13 @@ pub fn about(v: U256, decimals: usize, places: usize) -> String {
     format!("~{}", units(kept, decimals))
 }
 
+/// A number, rounded down to about so many digits that count.
+pub fn digits(v: U256, decimals: u8, many: i64) -> String {
+    let (len, decimals) = (v.to_dec().len() as i64, decimals as i64);
+    let places = (many - (len - decimals)).max(2).min(decimals);
+    String::from(about(v, decimals as usize, places as usize).trim_start_matches('~'))
+}
+
 /// Reads an amount such as `1.5`. None if it isn't one, or if it has more
 /// places than there are.
 pub fn parse_units(text: &str, decimals: usize) -> Option<U256> {
@@ -172,6 +179,29 @@ pub fn position(a: &Address, class: &'static str) -> Html {
             let (x, y) = (format!("{}", 10 + 10 * (i % 5)), format!("{}", 10 + 10 * (i / 5)));
             let kind = if v == 0 { "black" } else { "white" };
             out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"{}\" r=\"4.6\"/>", &[kind, &x, &y]);
+        }
+    }
+    out.raw("</svg>");
+    out
+}
+
+/// A token's picture: stones on a small round board, by its address. Tokens with
+/// the same name look different. YIN, which has no address, is half a black stone
+/// and half a white one.
+pub fn coin(a: &Address) -> Html {
+    let mut out = Html::new();
+    out.raw("<svg class=\"coin\" viewBox=\"0 0 36 36\" aria-hidden=\"true\"><circle class=\"kaya\" cx=\"18\" cy=\"18\" r=\"18\"/>");
+    if *a == [0; 20] {
+        out.raw("<circle class=\"white\" cx=\"18\" cy=\"18\" r=\"11.5\"/><path class=\"half\" d=\"M18 6.5a11.5 11.5 0 0 0 0 23z\"/></svg>");
+        return out;
+    }
+    out.raw("<path class=\"grid\" d=\"M9 9H27M9 18H27M9 27H27M9 9V27M18 9V27M27 9V27\"/>");
+    let hash = crate::crypto::keccak::keccak256(a);
+    for i in 0..9usize {
+        let v = hash[i] % 5;
+        if v < 4 {
+            let (x, y) = (format!("{}", 9 + 9 * (i % 3)), format!("{}", 9 + 9 * (i / 3)));
+            out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"{}\" r=\"4.2\"/>", &[if v < 2 { "black" } else { "white" }, &x, &y]);
         }
     }
     out.raw("</svg>");

@@ -55,8 +55,8 @@ which accounts are yours. It can't spend, and it can't change what you signed.
 
 ## Stakes
 
-The tab "Stakes" shows what each stake has earned, and starts and ends them. "Open" shows one of them, with all that you can do
-with it:
+The tab "Stakes" shows what each stake has earned, and starts and ends them. "Open" shows one of them, with all that you
+can do with it:
 
 - **Lend it to a validator,** if it is for 364 days or more. You need the validator's number and a bond of a quarter of the
   stake. If the validator breaks a rule, that bond is burned.
@@ -71,13 +71,14 @@ the rules.
 
 ## Swaps
 
-"Swap" exchanges YIN and the tokens that you have added, on Yin's own [exchange](EXCHANGE.md). The node looks for the
-best way through the pools, and the wallet makes the transaction itself. So whatever the node says, the wallet gives no
+"Swap" exchanges YIN and the tokens that you have added, on Yin's own [exchange](EXCHANGE.md). The price appears while you
+type. For that, the node learns the tokens and the amount, but not your account. It looks for the best way through the
+pools, and the wallet makes the transaction itself. So whatever the node says, the wallet gives no
 more than your amount, and the swap fails if you would get less than the least that you saw. If the token needs an
 approval, it is for just this amount, and in the same transaction.
 
-- **Check the token's address** before you sign. Anybody can make a token with any name. One that calls itself YIN shows up as
-  "not-YIN".
+- **Check the token's address** before you sign. Anybody can make a token with any name. One that calls itself YIN shows
+  up as "not-YIN".
 - **A price that is 3% worse or more** than for a small swap comes with a warning.
 - **A dishonest node** could still offer you a bad price. Compare it with another source before a large swap.
 
@@ -115,5 +116,6 @@ situation. `wallet/web` draws and carries, and decides nothing. It is the same p
 - `tests/extension.mjs`, in Chrome for Testing 159: making, restoring and importing a wallet, receiving, sending, tokens,
   stakes, sending everything, websites that use the provider, viem and ethers, what websites must not do, and locking.
 - `tests/android.mjs`, on Google's emulator with Android 16: making a wallet, receiving, sending, a stake, the back
-  button, dark mode, no pictures of the phrase, and coming back after Android stopped the app. **It has not run on a real phone.** On
-  the emulator, making a key took 3 to 27 seconds, depending on what else the computer did. In Chrome it takes about one.
+  button, dark mode, no pictures of the phrase, and coming back after Android stopped the app. **It has not run on a
+  real phone.** On the emulator, making a key took 3 to 27 seconds, depending on what else the computer did. In Chrome
+  it takes about one.

@@ -1,14 +1,17 @@
 // Keeps the numbers of the node's pages fresh. The pages work without it.
-"use strict";
+import { morph } from "./morph.js";
+
+let typing = 0;
+let entered = false;
 const parts = () => [...document.querySelectorAll("[data-live]")];
 let busy = false;
 let again = false;
 
-// A part in use, such as an open field, stays as it is.
-const inUse = (part) => {
-  if ("quick" in part.dataset) return false;
-  return part.contains(document.activeElement) || part.querySelector("details[open]") || part.matches(":hover");
-};
+// A part in use, such as an open field, stays as it is. A quick one changes only
+// where something is new, so it can always change.
+const quick = (part) => "quick" in part.dataset;
+const inUse = (part) =>
+  part.contains(document.activeElement) || part.querySelector("details[open]") || part.matches(":hover");
 
 async function refresh() {
   if (document.hidden || parts().every((p) => p.dataset.live === "none")) return;
@@ -20,13 +23,17 @@ async function refresh() {
     const answer = await fetch(here, { headers: { accept: "text/html" } });
     if (!answer.ok) return;
     const fresh = new DOMParser().parseFromString(await answer.text(), "text/html");
+    // Something else was asked for in the meantime, so this answer is old.
+    if (typing || again) return;
     for (const part of parts()) {
       const next = fresh.querySelector(`[data-live="${CSS.escape(part.dataset.live)}"]`);
       // What waited for a block has one now.
       if (!next && part.dataset.live === "wait") return location.reload();
-      if (next && !inUse(part) && part.innerHTML !== next.innerHTML) part.replaceWith(document.adoptNode(next));
+      if (next && quick(part)) morph(part, next);
+      else if (next && !inUse(part) && part.innerHTML !== next.innerHTML) part.replaceWith(document.adoptNode(next));
       else if (next && inUse(part)) renew(part, next);
     }
+    settle();
     tick();
   } catch {
     // The node is away. The next try may find it.
@@ -41,17 +48,88 @@ async function refresh() {
 
 // A form with a preview keeps its fields in the page's address, so that the node
 // can show what they come to.
-let typing;
-document.addEventListener("input", (event) => {
-  const form = event.target.closest("form[data-preview]");
-  if (!form) return;
+export function change(form, by) {
+  const fields = [...new FormData(form, by)].filter(([, value]) => value);
+  history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   clearTimeout(typing);
-  typing = setTimeout(() => {
-    history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(new FormData(form))}`);
-    if (busy) again = true;
-    else refresh();
-  }, 250);
+  typing = 0;
+  if (busy) again = true;
+  else refresh();
+}
+
+document.addEventListener("input", ({ target }) => {
+  if (target.matches("[data-find]")) return find(target);
+  const form = target.closest("form[data-preview]");
+  if (!form) return;
+  // Of two fields that follow from each other, only one is filled in.
+  const other = target.value && form.elements[target.dataset.or];
+  if (other) other.value = "";
+  clearTimeout(typing);
+  typing = setTimeout(() => change(form), 250);
 });
+
+// A button that only changes the form does so without leaving the page.
+document.addEventListener("submit", (event) => {
+  const [form, by] = [event.target, event.submitter];
+  const stays = by?.formMethod === "get" || (form.method === "get" && !by?.matches("[data-wallet]"));
+  if (!form.matches("form[data-preview]") || !stays) return;
+  event.preventDefault();
+  for (const open of form.querySelectorAll(":popover-open")) {
+    const search = open.querySelector("[data-find]");
+    if (search && !by?.value.startsWith("other:")) search.value = "";
+    open.hidePopover();
+  }
+  change(form, by?.name ? by : undefined);
+});
+
+// Searching in a list of tokens
+function find(field) {
+  const sheet = field.closest("[popover]");
+  const wanted = field.value.trim().toLowerCase();
+  const rows = [...sheet.querySelectorAll("[data-name]")];
+  for (const row of rows) row.hidden = !row.dataset.name.toLowerCase().includes(wanted);
+  const unknown = /^0x[0-9a-f]{40}$/.test(wanted) && rows.every((row) => row.hidden);
+  sheet.querySelector(".other").hidden = !unknown;
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  const form = event.target.closest("form[data-preview]");
+  if (form && (typing || busy) && !event.target.matches("button, summary, [data-find]")) {
+    // What was typed counts first.
+    event.preventDefault();
+    entered = true;
+    change(form);
+  }
+  if (!event.target.matches("[data-find]")) return;
+  event.preventDefault();
+  event.target.closest("[popover]").querySelector("[data-name]:not([hidden]) button, .other:not([hidden])")?.click();
+});
+
+document.addEventListener("toggle", ({ target, newState }) => {
+  const field = newState === "open" && target.querySelector?.("[popover] [data-find]");
+  if (!field) return;
+  field.value = "";
+  find(field);
+  // On a phone, the keyboard would cover the list.
+  if (matchMedia("(hover: hover)").matches) field.focus();
+}, true);
+
+// What the script adds to a card that the node drew
+function settle() {
+  for (const button of document.querySelectorAll("form button.main, form button.enter")) button.disabled = "off" in button.dataset;
+  for (const field of document.querySelectorAll("[data-find]")) find(field);
+  const form = document.querySelector("form[data-preview]");
+  if (form && /[?&]press=/.test(location.search)) {
+    // The button did its work, and now the fields say it.
+    const fields = [...new FormData(form)].filter(([, value]) => value);
+    history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
+  }
+  document.dispatchEvent(new Event("settled"));
+  const go = entered && form?.querySelector("button.enter:enabled");
+  entered = false;
+  if (go) form.requestSubmit(go);
+}
 
 // How long it is until something, in the units that matter.
 function spell(ms) {
@@ -97,6 +175,7 @@ function renew(part, next) {
 }
 
 if (parts().length) setInterval(refresh, 3000);
+settle();
 tick();
 setInterval(tick, 200);
 // A message is for once: a reload should not show it again.

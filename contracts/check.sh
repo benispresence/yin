@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 while read -r file contract name; do
     built=$("${SOLC:-solc}" --optimize --optimize-runs 200 --evm-version cancun --metadata-hash none \
         --no-cbor-metadata --bin-runtime "$file" 2>/dev/null |
-        awk -v want="======= $file:$contract =======" '$0 == want { on = 1 } on && /^[0-9a-f]+$/ { print; exit }')
+        awk -v want="======= $file:$contract =======" '$0 == want { on = 1 } on && /^[0-9a-f]+$/ { print; on = 0 }')
     [ -n "$built" ] || { echo "$contract in $file does not compile"; exit 1; }
     CODE=$built python3 - "$name" "$contract" "${1:-}" <<'P'
 import os, re, sys

@@ -8,9 +8,10 @@
 //! numbers fresh.
 
 mod control;
-mod exchange;
 mod explorer;
+mod pools;
 mod stakes;
+mod swap;
 mod validating;
 
 use crate::account::Address;
@@ -22,6 +23,8 @@ use std::sync::Arc;
 const CSS: &str = include_str!("base.css");
 const NODE_CSS: &str = include_str!("node.css");
 const SCRIPT: &str = include_str!("live.js");
+const MORPH: &str = include_str!("morph.js");
+const WALLET_SCRIPT: &str = include_str!("wallet.js");
 
 pub struct Reply {
     pub status: &'static str,
@@ -52,6 +55,23 @@ impl Fields {
 
     pub fn number(&self, name: &str) -> Option<u64> {
         self.get(name).parse().ok()
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) {
+        self.0.retain(|f| f.0 != name);
+        self.0.push((String::from(name), String::from(value)));
+    }
+
+    /// Only these fields, without those that are empty.
+    pub fn only(&self, names: &[&str]) -> Fields {
+        let kept = names.iter().filter(|n| !self.get(n).is_empty());
+        Fields(kept.map(|n| (String::from(*n), String::from(self.get(n)))).collect())
+    }
+
+    /// The fields as a query.
+    pub fn query(&self) -> String {
+        let one = |f: &(String, String)| format!("{}={}", encode(&f.0), encode(&f.1));
+        self.0.iter().map(one).collect::<Vec<String>>().join("&")
     }
 }
 
@@ -112,9 +132,9 @@ impl<'a> View<'a> {
             "0000000000000000000000000000000000000949" => "Wrapped YIN",
             "000000000000000000000000000000000000094a" => "Symmetrical pools",
             "000000000000000000000000000000000000094b" => "Asymmetrical pools",
-            "000000000000000000000000000000000000094c" => "Exchange",
-            "000000000000000000000000000000000000094d" => "Exchange positions",
-            "000000000000000000000000000000000000094e" => "Exchange quotes",
+            "000000000000000000000000000000000000094c" => "Swap",
+            "000000000000000000000000000000000000094d" => "Liquidity positions",
+            "000000000000000000000000000000000000094e" => "Swap prices",
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
@@ -145,7 +165,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     p.raw("<meta name=\"color-scheme\" content=\"light dark\">");
     p.fill("<title>{} – Yin</title>", &[title]);
     p.raw("<link rel=\"icon\" href=\"/ui/mark.svg\"><link rel=\"stylesheet\" href=\"/ui/style.css\">");
-    p.raw("<script src=\"/ui/live.js\" defer></script></head><body><header class=\"top\"><div class=\"in\">");
+    p.raw("<script type=\"module\" src=\"/ui/live.js\"></script></head><body><header class=\"top\"><div class=\"in\">");
     p.fill("<a class=\"brand\" href=\"{}/\">", &[&v.base]).raw(MARK);
     p.raw("Yin</a>");
     if name != "mainnet" {
@@ -174,7 +194,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     if !v.owner {
         link("blocks", "Blocks");
     }
-    link("exchange", "Exchange");
+    link("swap", "Swap");
     link("stakes", "Stake");
     if !v.owner {
         link("validators", "Validators");
@@ -238,6 +258,8 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
     match path {
         "/ui/style.css" => return found("text/css; charset=utf-8", format!("{}{}", CSS, NODE_CSS)),
         "/ui/live.js" => return found("text/javascript; charset=utf-8", String::from(SCRIPT)),
+        "/ui/morph.js" => return found("text/javascript; charset=utf-8", String::from(MORPH)),
+        "/ui/wallet.js" => return found("text/javascript; charset=utf-8", String::from(WALLET_SCRIPT)),
         "/ui/mark.svg" => {
             return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
         }
@@ -292,6 +314,7 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
             found("text/html; charset=utf-8", layout(&v, &title, path, &main, &Fields(Vec::new())))
         }
         control::Done::Go(to, what) => go(format!("{}{}?done={}", v.base, to, encode(&what))),
+        control::Done::Sent(to, fields) => go(format!("{}{}?{}", v.base, to, fields.query())),
         control::Done::Again(to, why) => {
             // What was hidden in a review belongs to that review.
             let own = |f: &&(String, String)| !["sure", "limit", "plan", "done", "problem"].contains(&f.0.as_str());

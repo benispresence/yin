@@ -118,3 +118,17 @@ button.me[aria-pressed="true"] { background: var(--panel); box-shadow: inset 4px
 .warn .who { vertical-align: bottom; }
 .origin { display: inline-block; margin: 0 0 8px; padding: 4px 12px; border-radius: 6px; background: var(--panel); font-weight: 600; }
 .card { display: grid; justify-items: center; gap: 12px; padding: 24px 18px; border-radius: 14px; background: var(--panel); text-align: center; }
+
+/* The swap: the card without its own edge, since the window is small */
+main .desk { padding: 6px; margin-inline: -6px; width: auto; }
+.side { padding: 12px 14px; }
+.side .label { grid-column: 1 / -1; }
+.side input.amount, .side output.amount { font-size: 26px; }
+.side output.amount { font-weight: 600; letter-spacing: -0.02em; text-align: right; }
+.side output.none { color: var(--dim); }
+.desk > .warn { margin: 6px 0 0; font-size: 14px; background: var(--page); border-radius: 14px; }
+.desk .main { min-height: 54px; }
+.rate { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; margin: 6px 0 0; padding: 11px 14px; border-radius: 16px; background: var(--page); font-size: 14px; }
+.rate b { font-weight: 600; }
+.desk .said-so:last-child { margin: 0; }
+.sheet .plain { width: 100%; margin-top: 10px; }

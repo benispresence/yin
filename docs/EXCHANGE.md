@@ -8,10 +8,14 @@ Other exchanges can run on Yin as ordinary contracts, and can [burn YIN in the s
 
 ## How to use it
 
-- **In the browser:** the page "Exchange" of your node. "Swap" shows what you get before you sign, "Add liquidity" and
-  "My liquidity" are for those who give, and "Pools" is in the block explorer too, for everybody.
+- **On your node's pages:** "Swap". Choose two tokens and type either amount: the other one, the price, and what burns
+  appear while you type. Nothing is sent before you have seen it all and confirmed it. The round arrow turns the swap
+  around, and the button with the sliders sets how much worse the price may get. "Liquidity" is for those who give, and
+  "Pools" shows all pools.
+- **On the pages that a node shows to everybody:** "Swap" too, for visitors with the Yin wallet in their browser. The node
+  prepares the swap, and the wallet shows what it does and signs it.
 - **In the wallet:** the button "Swap", in the extension and on Android. It knows YIN and the tokens that you have added.
-  To give liquidity, use the node's page.
+  To give liquidity, use your node's pages.
 - **On the command line,** see [below](#for-programs).
 
 A swap can go through pools of both kinds at once. The node looks for the way that gives the most: through up to three

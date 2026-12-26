@@ -1,6 +1,6 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{exchange, explorer, stakes, validating, Fields, Page, View};
+use super::{explorer, pools, stakes, swap, validating, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
@@ -17,6 +17,8 @@ pub enum Done {
     Page(String, Html),
     /// Goes to a page and says what was done.
     Go(&'static str, String),
+    /// Goes to a page with fields, one of which is the transaction that was sent.
+    Sent(&'static str, Fields),
     /// Goes to a page and says what went wrong.
     Failed(&'static str, String),
     /// The same, with the form as it was filled in.
@@ -69,6 +71,11 @@ pub fn held(v: &View) -> Vec<Held> {
 /// A choice between the owner's accounts.
 pub fn choose(out: &mut Html, field: &'static str, label: &'static str, list: &[Held], chosen: &str) {
     out.fill("<label for=\"{}\">{}</label><select id=\"{}\" name=\"{}\">", &[field, label, field, field]);
+    options(out, list, chosen);
+    out.raw("</select>");
+}
+
+pub fn options(out: &mut Html, list: &[Held], chosen: &str) {
     for h in list {
         let a = hex::encode0x(&h.account);
         if a == chosen {
@@ -78,7 +85,6 @@ pub fn choose(out: &mut Html, field: &'static str, label: &'static str, list: &[
         }
         out.fill("{}: {} YIN ({})</option>", &[&h.name, &about(h.balance, 18, 4), &crate::html::short(&h.account)]);
     }
-    out.raw("</select>");
 }
 
 pub fn form(out: &mut Html, v: &View, to: &str) {
@@ -387,7 +393,7 @@ pub fn amount(q: &Fields) -> Result<U256, String> {
     parse_units(given, 18).ok_or(String::from("The amount must be a number such as 1.5, with up to 18 decimal places."))
 }
 
-fn hidden(out: &mut Html, name: &str, value: &str) {
+pub fn hidden(out: &mut Html, name: &str, value: &str) {
     out.fill("<input type=\"hidden\" name=\"{}\" value=\"{}\">", &[name, value]);
 }
 
@@ -413,13 +419,10 @@ pub fn review_with(
     // Approvals can come before the call that matters.
     let call = calls.last().ok_or("There is nothing to do.")?;
     let q = rpc::quote(v.node, calls).map_err(|e| format!("This would fail: {}.", e))?;
-    let (balance, target) = {
+    let target = {
         let chain = v.node.chain.lock().unwrap();
-        let world = chain.head_world();
-        let target = call.to.and_then(|t| world.get(&t).cloned());
-        (world.get(&call.sender).map_or(U256::ZERO, |a| a.balance), target)
+        call.to.and_then(|t| chain.head_world().get(&t).cloned())
     };
-    let total = call.value.wadd(q.most);
     let mut out = Html::new();
     out.fill("<section class=\"band narrow\"><h1>{}</h1><dl class=\"facts\">", &[title]);
     out.raw("<div><dt>From</dt><dd>").add(&v.account(&call.sender)).raw("</dd></div>");
@@ -445,21 +448,76 @@ pub fn review_with(
         out.raw("<p class=\"warn\">This address has never sent anything, so nobody has shown that they hold its key. ");
         out.raw("If MetaMask, Ledger or Trezor made it, the coins are lost for good.</p>");
     }
-    if total > balance {
-        out.fill("<p class=\"warn bad\">The account has {} YIN. That is too little for the amount and the fee.</p>", &[
-            &units(balance, 18),
-        ]);
-    } else {
-        form(&mut out, v, to);
-        for (name, value) in fields {
-            hidden(&mut out, name, value);
-        }
-        hidden(&mut out, "sure", "yes");
-        out.raw("<button>Sign and send</button></form>");
+    if affordable(&mut out, v, call, &q) {
+        yes(&mut out, v, to, fields, "Sign and send");
     }
     out.fill("<p><a href=\"{}/accounts\">Cancel</a></p></section>", &[&v.base]);
     Ok(Done::Page(String::from(title), out))
 }
+
+/// Whether the account has the amount and the fee. Says so if it doesn't.
+fn affordable(out: &mut Html, v: &View, call: &crate::tx::Tx, q: &rpc::Quote) -> bool {
+    let balance = v.node.chain.lock().unwrap().head_world().get(&call.sender).map_or(U256::ZERO, |a| a.balance);
+    let enough = call.value.wadd(q.most) <= balance;
+    if !enough {
+        out.fill("<p class=\"warn bad\">The account has {} YIN. That is too little for the amount and the fee.</p>", &[
+            &units(balance, 18),
+        ]);
+    }
+    enough
+}
+
+/// The button that signs, with what the review was about.
+fn yes(out: &mut Html, v: &View, to: &str, fields: &[(&str, &str)], label: &str) {
+    form(out, v, to);
+    for (name, value) in fields {
+        hidden(out, name, value);
+    }
+    hidden(out, "sure", "yes");
+    out.fill("<button class=\"main\">{}</button></form>", &[label]);
+}
+
+/// What a card asks before it signs.
+pub struct Question<'a> {
+    pub title: &'static str,
+    /// What the button says.
+    pub yes: &'static str,
+    /// The page to go back to, with what was filled in.
+    pub back: &'a str,
+    pub to: &'a str,
+    pub fields: &'a [(&'a str, &'a str)],
+    /// The amounts, large.
+    pub top: &'a Html,
+    pub facts: &'a Html,
+    pub warning: &'a Html,
+}
+
+/// Like `review_with`, as a card. What only few want to know is folded away.
+pub fn confirm(v: &View, calls: &[crate::tx::Tx], c: &Question) -> Result<Done, String> {
+    let call = calls.last().ok_or("There is nothing to do.")?;
+    let q = rpc::quote(v.node, calls).map_err(|e| format!("This would fail: {}.", e))?;
+    let mut out = Html::new();
+    out.fill("<section class=\"band trade\"><div class=\"desk\"><div class=\"desk-top\"><a class=\"icon\" href=\"{}{}\" ", &[&v.base, c.back]);
+    out.raw("aria-label=\"Back\">").raw(BACK).fill("</a><h1>{}</h1></div>", &[c.title]);
+    out.add(c.top).raw("<dl class=\"facts\">").add(c.facts);
+    line(&mut out, "Network fee", &format!("about {} YIN", about(q.likely, 18, 6).trim_start_matches('~')));
+    out.raw("<div><dt>Account</dt><dd>").add(&v.account(&call.sender)).raw("</dd></div></dl>").add(c.warning);
+    if affordable(&mut out, v, call, &q) {
+        yes(&mut out, v, c.to, c.fields, c.yes);
+    }
+    out.raw("<details><summary><span>Transaction</span>").raw(swap::DOWN).raw("</summary><dl class=\"facts\">");
+    if let Some(t) = &call.to {
+        out.raw("<div><dt>To</dt><dd>").add(&v.account(t)).raw("</dd></div>");
+    }
+    line(&mut out, "Amount", &format!("{} YIN", units(call.value, 18)));
+    line(&mut out, "Data", &format!("{} bytes", count(call.data.len() as u64)));
+    line(&mut out, "Highest fee", &format!("{} YIN", about(q.most, 18, 6).trim_start_matches('~')));
+    line(&mut out, "Gas", &count(q.gas));
+    out.raw("</dl></details></div></section>");
+    Ok(Done::Page(String::from(c.title), out))
+}
+
+pub const BACK: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 12H5M11 5.5 4.5 12l6.5 6.5\"/></svg>";
 
 pub fn sent(hash: &[u8; 32]) -> String {
     format!("Sent. The transaction is {}", hex::encode0x(hash))
@@ -778,9 +836,9 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/stakes/start" => shown("/stakes", stakes::start(v, q)),
         "/stakes/end" => shown("/stakes", stakes::end(v, q)),
         "/stakes/give" => shown("/stakes", stakes::give(v, q)),
-        "/exchange/swap" => exchange::swap(v, q).unwrap_or_else(|why| Done::Again("/exchange", why)),
-        "/exchange/add" => exchange::add(v, q).unwrap_or_else(|why| Done::Again("/exchange/add", why)),
-        "/exchange/take" => shown("/exchange/liquidity", exchange::take(v, q)),
+        "/swap" => swap::swap(v, q).unwrap_or_else(|why| Done::Again("/swap", why)),
+        "/swap/add" => pools::add(v, q).unwrap_or_else(|why| Done::Again("/swap/add", why)),
+        "/swap/take" => shown("/swap/liquidity", pools::take(v, q)),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

@@ -86,7 +86,7 @@ const fill = async (form, fields) => {
   await run((n, values) => {
     const f = document.querySelector(`form[data-do="${n}"]`);
     for (const [field, value] of Object.entries(values)) f.elements[field].value = value;
-    f.querySelector("button").click();
+    f.querySelector("button:not([type=button])").click();
   }, form, fields);
 };
 const open = () => shell("am", "start", "-W", "-n", "yin.wallet/.MainActivity");
@@ -208,9 +208,20 @@ try {
   await shows("Added JADE");
   await press("go", "home");
   await press("go", "swap");
-  await until(() => run(() => Boolean(document.querySelector("#give"))), "the form of a swap");
+  // The list of tokens opens over the page, and the price appears for what is typed.
+  await until(() => run(() => Boolean(document.querySelector("#amount"))), "the form of a swap");
+  check(await run(() => getComputedStyle(document.querySelector("#pick-get")).display === "none"), "the list of tokens is closed at first");
+  await run(() => document.querySelector("#pick-get").showPopover());
+  await keep("swap-tokens");
+  await press("pick", `get:${token}`);
+  await run(() => {
+    const field = document.querySelector("#amount");
+    field.value = "1";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await until(() => run(() => document.querySelector("output.amount").textContent.startsWith("0.49")), "the price while typing");
   await keep("swap");
-  await fill("swap", { give: "0x" + "0".repeat(40), get: token, amount: "1" });
+  await fill("swap", { amount: "1" });
   await shows("and at least 0.49");
   await until(() => run(() => Boolean(document.querySelector('button[data-do="sign"]'))), "the fee");
   await keep("swap-review");

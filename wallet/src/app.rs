@@ -2,10 +2,10 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, MAX_DAYS, POSITIONS, ROUTER, STAKING, TIME};
+use crate::account::{address_of, Address, MAX_DAYS, POSITIONS, ROUTER, STAKING, TIME, WYIN};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
-use crate::html::{self, parse_units};
+use crate::html::{self, parse_units, units};
 use crate::json::{self, abi_text, data, number, object, quantity, text, Json};
 use crate::provider;
 use crate::screens;
@@ -81,9 +81,30 @@ pub struct Wish {
     pub impact: Option<u64>,
 }
 
+/// What the swap in the form comes to by the node's word, while the owner types.
+pub struct Glimpse {
+    pub give: Address,
+    pub get: Address,
+    pub amount: U256,
+    /// None until there is an answer.
+    pub got: Option<U256>,
+    pub impact: Option<u64>,
+    pub burned: Option<U256>,
+    pub problem: Option<String>,
+}
+
+/// The YIN that stays when the owner swaps as much as there is, for the fee.
+const FOR_FEES: u64 = 10_000_000_000_000_000;
+
+/// How the node's methods for swaps name a token.
+fn swap_name(a: &Address) -> Json {
+    if *a == YIN { text("YIN") } else { data(a) }
+}
+
 /// By how much the price may move until a block has a swap, in hundredths of a
 /// percent.
 const SLIPPAGE: u64 = 50;
+const SWAP_FIELDS: [&str; 3] = ["give", "get", "amount"];
 
 impl Wish {
     /// Makes the calls for the swap from the node's answer, with the gas for
@@ -311,6 +332,7 @@ pub struct Seen {
 enum Purpose {
     Refresh(Address, u64),
     Quote,
+    Glimpse,
     /// What was sent, and its hash.
     Submit(String, String),
     Token(Address),
@@ -330,6 +352,7 @@ pub struct App {
     pub said: Option<(bool, String)>,
     pub seen: Seen,
     pub draft: Option<Draft>,
+    pub glimpse: Option<Glimpse>,
     pub ask: Option<Ask>,
     /// What the fields hold when a screen comes back.
     pub fields: Vec<(String, String)>,
@@ -495,6 +518,7 @@ impl App {
             said: None,
             seen: Seen::default(),
             draft: None,
+            glimpse: None,
             ask: None,
             fields: Vec::new(),
             fresh: None,
@@ -549,6 +573,7 @@ impl App {
         self.secret = None;
         self.until = 0;
         self.draft = None;
+        self.glimpse = None;
         self.fields = Vec::new();
         self.password = String::new();
         self.fresh = None;
@@ -676,8 +701,11 @@ impl App {
                 if self.secret.is_some() && !self.store.vault.is_null() && self.now >= self.until {
                     self.lock();
                     draw = true;
-                } else if matches!(self.screen, Screen::Home | Screen::Tokens) && self.now >= self.last_refresh + 4 {
+                } else if matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Swap) && self.now >= self.last_refresh + 4 {
                     self.refresh();
+                    if self.screen == Screen::Swap {
+                        self.look();
+                    }
                 }
             }
             _ => draw = false,
@@ -793,9 +821,14 @@ impl App {
                 {
                     return;
                 }
+                // Back from its review, a swap is as it was.
+                let same = to == Screen::Swap && self.screen == Screen::Review;
                 if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake) {
                     self.draft = None;
-                    self.fields = Vec::new();
+                    if !same {
+                        self.fields = Vec::new();
+                        self.glimpse = None;
+                    }
                 }
                 self.fresh = None;
                 self.go(to);
@@ -885,6 +918,14 @@ impl App {
             }
             "send" => self.on_send(&f),
             "swap" => self.on_swap(&f),
+            "swapping" if self.screen == Screen::Swap => {
+                self.fields = SWAP_FIELDS.map(|n| (String::from(n), f(n))).to_vec();
+                self.look();
+            }
+            "pick" | "flip" | "part" if self.screen == Screen::Swap => {
+                self.change_swap(name, value);
+                self.look();
+            }
             "stake" => self.on_stake(&f),
             "unstake" => {
                 if let Some(s) = self.held(value) {
@@ -1289,6 +1330,7 @@ impl App {
                 let what = format!("The node at this address isn't on the network {}.", name);
                 match purpose {
                     Purpose::Quote => self.fail_quote(what),
+                    Purpose::Glimpse => self.on_glimpse(&Err(what)),
                     _ => self.seen.problem = Some(what),
                 }
             }
@@ -1343,6 +1385,7 @@ impl App {
                 }
             }
             Purpose::Quote => self.on_quote(&answers),
+            Purpose::Glimpse => self.on_glimpse(answers.get(1).unwrap_or(&Err(String::from("no answer")))),
             Purpose::Submit(what, hash) => match &answers[0] {
                 Ok(_) => self.on_accepted(&hash, what),
                 Err(e) => {
@@ -1362,6 +1405,7 @@ impl App {
             Purpose::Forward(id) => self.answer(&id, Err((-32603, String::from("the wallet can't reach its node")))),
             Purpose::Refresh(..) => self.seen.problem = Some(what),
             Purpose::Quote => self.fail_quote(what),
+            Purpose::Glimpse => self.on_glimpse(&Err(what)),
             // It may have arrived all the same, so nobody should sign another.
             Purpose::Submit(..) => self.on_rejected(String::from(
                 "The node did not answer, but it may have the transaction. Look at your activity before you try again.",
@@ -1507,8 +1551,102 @@ impl App {
         std::iter::once(yin).chain(self.store.tokens_here()).collect()
     }
 
+    /// The tokens of the form for a swap, and the amount that was typed. It begins
+    /// with YIN and the first token.
+    pub fn swapping(&self) -> Option<(Token, Token, String)> {
+        let list = self.swappable();
+        let held = |n: &str| self.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
+        let find = |n: &str| list.iter().find(|t| hex::encode0x(&t.address) == held(n));
+        let give = find("give").or(list.first())?;
+        let get = find("get").or(list.iter().find(|t| t.address != give.address))?;
+        Some((give.clone(), get.clone(), String::from(held("amount"))))
+    }
+
+    /// How much of a token the account has, as far as the wallet knows.
+    pub fn has(&self, t: &Token) -> Option<U256> {
+        if t.address == YIN { self.seen.balance } else { self.seen.tokens.iter().find(|x| x.0 == t.address).map(|x| x.1) }
+    }
+
+    /// What a button in the form for a swap does.
+    fn change_swap(&mut self, name: &str, value: &str) {
+        let (mut give, mut get, mut amount) = match self.swapping() {
+            Some(s) => s,
+            None => return,
+        };
+        let (field, chosen) = value.split_once(':').unwrap_or(("", ""));
+        let chosen = self.swappable().into_iter().find(|t| hex::encode0x(&t.address) == chosen);
+        match (name, field, chosen) {
+            ("flip", ..) => std::mem::swap(&mut give, &mut get),
+            // The other side's token changes places with this one.
+            ("pick", "give", Some(t)) if t.address == get.address => std::mem::swap(&mut give, &mut get),
+            ("pick", "get", Some(t)) if t.address == give.address => std::mem::swap(&mut give, &mut get),
+            ("pick", "give", Some(t)) => give = t,
+            ("pick", "get", Some(t)) => get = t,
+            ("part", ..) => {
+                let has = self.has(&give).unwrap_or(U256::ZERO);
+                let part = value.parse::<u64>().unwrap_or(100).min(100);
+                let of = has.wmul(U256::from_u64(part)).div(U256::from_u64(100));
+                let kept = if give.address == YIN { U256::from_u64(FOR_FEES) } else { U256::ZERO };
+                let most = has.checked_sub(kept).unwrap_or(U256::ZERO);
+                let of = units(if of < most { of } else { most }, give.decimals as usize);
+                amount = of.chars().filter(|c| *c != '\u{202f}').collect();
+            }
+            _ => return,
+        }
+        let now = [hex::encode0x(&give.address), hex::encode0x(&get.address), amount];
+        self.fields = SWAP_FIELDS.iter().zip(now).map(|(n, v)| (String::from(*n), v)).collect();
+    }
+
+    /// Asks the node what the swap in the form comes to.
+    fn look(&mut self) {
+        self.waiting.retain(|w| !matches!(w.1, Purpose::Glimpse));
+        let wanted = self.swapping().and_then(|(give, get, typed)| {
+            let amount = parse_units(&typed, give.decimals as usize).filter(|v| !v.is_zero() && v.bits() <= 200)?;
+            Some((give.address, get.address, amount))
+        });
+        let (give, get, amount) = match wanted {
+            Some(w) => w,
+            None => {
+                self.glimpse = None;
+                return;
+            }
+        };
+        // The same question again keeps the old answer until there is a new one.
+        if self.glimpse.as_ref().is_none_or(|g| (g.give, g.get, g.amount) != (give, get, amount)) {
+            self.glimpse = Some(Glimpse { give, get, amount, got: None, impact: None, burned: None, problem: None });
+        }
+        let ask = call("yin_quoteSwap", vec![swap_name(&give), swap_name(&get), Json::String(amount.to_hex())]);
+        self.ask_net(Purpose::Glimpse, vec![call("eth_chainId", Vec::new()), ask]);
+    }
+
+    fn on_glimpse(&mut self, answer: &Result<Json, String>) {
+        let g = match self.glimpse.as_mut() {
+            Some(g) => g,
+            None => return,
+        };
+        let told = match answer {
+            Ok(v) => v.get("got").and_then(|x| x.u256()).filter(|x| x.bits() <= 200).map(|x| (v, x)).ok_or("The node's answer is not complete."),
+            Err(why) => Err(why.as_str()),
+        };
+        match told {
+            Ok((v, got)) => {
+                g.got = Some(got);
+                g.impact = v.get("impactBps").and_then(|i| i.u64());
+                g.problem = None;
+                // What burns of another token becomes YIN only later.
+                let burned = v.get("burned").and_then(|b| b.array()).filter(|b| b.len() == 1).and_then(|b| b.first());
+                let yin = burned.filter(|b| b.get("token").and_then(|t| t.bytes()).is_some_and(|t| t == WYIN));
+                g.burned = yin.and_then(|b| b.get("amount")).and_then(|a| a.u256());
+            }
+            Err(why) => {
+                g.got = None;
+                g.problem = Some(String::from(why));
+            }
+        }
+    }
+
     fn on_swap(&mut self, f: &impl Fn(&str) -> String) {
-        self.fields = ["give", "get", "amount"].map(|n| (String::from(n), f(n))).to_vec();
+        self.fields = SWAP_FIELDS.map(|n| (String::from(n), f(n))).to_vec();
         let list = self.swappable();
         let find = |name: &str| list.iter().find(|t| hex::encode0x(&t.address) == f(name)).cloned();
         let (give, get) = match (find("give"), find("get")) {
@@ -1638,9 +1776,8 @@ impl App {
         }
         calls.push(match &d.wish {
             Some(w) => {
-                let name = |t: &Token| if t.address == YIN { text("YIN") } else { data(&t.address) };
                 let amount = Json::String(w.amount.to_hex());
-                call("yin_quoteSwap", vec![name(&w.give), name(&w.get), amount, text("in"), data(&me), quantity(SLIPPAGE)])
+                call("yin_quoteSwap", vec![swap_name(&w.give.address), swap_name(&w.get.address), amount, text("in"), data(&me), quantity(SLIPPAGE)])
             }
             None => call("eth_estimateGas", vec![object(request)]),
         });

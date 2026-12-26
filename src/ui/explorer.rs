@@ -1,6 +1,6 @@
 //! The block explorer.
 
-use super::{exchange, stakes, Fields, Page, View};
+use super::{stakes, swap, Fields, Page, View};
 use crate::account::{Address, EXPIRY_VERIFIER, POSITIONS, ROUTER};
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
@@ -22,8 +22,8 @@ const AHEAD: u64 = 5;
 const LISTED: usize = 25;
 
 pub fn page(v: &View, path: &str, q: &Fields) -> Page {
-    if let Some(rest) = path.strip_prefix("/exchange") {
-        return exchange::page(v, rest.trim_matches('/'), q);
+    if let Some(rest) = path.strip_prefix("/swap").filter(|r| r.is_empty() || r.starts_with('/')) {
+        return swap::page(v, rest.trim_matches('/'), q);
     }
     let mut parts = path.trim_matches('/').split('/');
     let (kind, what) = (parts.next().unwrap_or(""), parts.next());
@@ -404,7 +404,7 @@ fn block(v: &View, which: &str) -> Page {
     let burned = h.base_fee.wmul(U256::from_u64(h.gas_used));
     row(&mut out, "Base fee", &plain(&format!("{}, {} YIN burned", gwei(h.base_fee), about(burned, 18, 9))));
     if !e.burned.is_zero() {
-        row(&mut out, "Exchange", &plain(&format!("{} YIN burned from swaps", about(e.burned, 18, 9))));
+        row(&mut out, "Swaps", &plain(&format!("{} YIN burned from swaps", about(e.burned, 18, 9))));
     }
     let payload = &e.block.payload;
     if !payload.votes.is_empty() {
@@ -495,8 +495,8 @@ fn transaction(v: &View, hash: &H256) -> Page {
         row(&mut out, "To", &v.account(&a));
     }
     row(&mut out, "Amount", &plain(&format!("{} YIN", units(value, 18))));
-    let swap = to.and_then(|to| Swap::read(&Call { to, value, data: input.to_vec() }));
-    if let Some(words) = swap.and_then(|s| exchange::swap_words(v, &s)) {
+    let swapped = to.and_then(|to| Swap::read(&Call { to, value, data: input.to_vec() }));
+    if let Some(words) = swapped.and_then(|s| swap::words(v, &s)) {
         row(&mut out, "Swaps", &plain(&words));
     }
     if let Some((e, i)) = &place {

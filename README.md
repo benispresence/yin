@@ -55,8 +55,8 @@ yin schedule 1314000            # how a block will be made
 The node prints two addresses when it starts:
 
 - **The block explorer,** at `http://127.0.0.1:8545/`: blocks, a countdown to the next one, transactions, accounts,
-  token transfers, validators, all stakes with their yields, the exchange's pools and what it burned, and how far the
-  network has moved from work to stake. It looks nothing up elsewhere.
+  token transfers, validators, all stakes with their yields, the pools and what swaps burned, and how far the network
+  has moved from work to stake. It looks nothing up elsewhere. Visitors with the Yin wallet can swap there too.
 - **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, validating,
   stakes, swaps, liquidity, peers, and stopping the node. Before it signs, the node shows what a transaction does and costs.
 
@@ -138,8 +138,8 @@ yin run --validator validator.key --fees 0xYOU
 ```
 
 It begins two days later. Without a computer that is always on, lend the stake to somebody else's validator with
-`join(uint256,uint256)`: its number, and your stake's ID. `claim` pays out what the stake has earned from blocks, `leave` stops,
-and `withdraw` returns the bond seven days after that.
+`join(uint256,uint256)`: its number, and your stake's ID. `claim` pays out what the stake has earned from blocks,
+`leave` stops, and `withdraw` returns the bond seven days after that.
 
 > **Signing two blocks for one turn, or two conflicting votes, burns every bond behind the validator,** the lent ones too. So
 > never run one key on two machines. The stakes themselves can't be burned.
@@ -158,8 +158,8 @@ cast rpc yin_stakes 0xYOU
 cast send --unlocked --from 0xYOU $TIME 'stakeEnd(uint256)' ID
 ```
 
-> **Ending a stake early costs a penalty that can take part of your coins.** One that has validated can't end early at all. And
-> don't forget it: from 14 days after its end, it loses a 700th of its value each day.
+> **Ending a stake early costs a penalty that can take part of your coins.** One that has validated can't end early at
+> all. And don't forget it: from 14 days after its end, it loses a 700th of its value each day.
 
 The page "Stake" shows all stakes, active and ended, and what they earn. One long stake never gets less than the same
 coins staked short again and again. That is proved, under the assumptions in [docs/STAKING.md](docs/STAKING.md), which
@@ -167,8 +167,8 @@ also has all the rules.
 
 ## Swap
 
-The page "Exchange" of the node and the button "Swap" of the wallet swap YIN and other tokens. Anybody can make a token, list
-it by giving the first liquidity, and earn from the swaps:
+"Swap", on the node's pages and in the wallet, swaps YIN and other tokens: choose two tokens, type an amount, and the price
+appears. Anybody can make a token, list it by giving the first liquidity, and earn from the swaps:
 
 - **Symmetrical liquidity** works at every price, as in Uniswap v2 and PulseX. A swap costs 0.29%: 0.22% for those who gave
   the liquidity, and 0.07% burns YIN.

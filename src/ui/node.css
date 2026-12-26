@@ -111,19 +111,9 @@ footer .in { display: flex; gap: 24px; padding-block: 18px; color: var(--dim); f
 table.fit { width: auto; min-width: min(100%, 640px); }
 .rules { max-width: 70ch; }
 
-.pick { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 6px; }
-.pick .check { margin: 6px 0; min-height: 32px; }
 input[type="radio"] { width: 20px; min-height: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--act); }
 fieldset { margin: 16px 0 0; padding: 0; border: 0; }
 legend { font-weight: 600; padding: 0; }
-.pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 14px; }
-.pair label { font-weight: 400; margin-top: 6px; }
-.adding:has(option[value="symmetrical"]:checked) .range { display: none; }
-.holding { border-bottom: 1px solid var(--rule); padding-bottom: 20px; }
-.holding .acts { align-items: center; gap: 14px; }
-.holding .acts form { display: flex; gap: 8px; margin: 0; }
-.holding .acts select { width: auto; min-height: 44px; }
-.holding h2 .dim { font-weight: 400; font-size: 16px; }
 p.acts { max-width: none; }
 .two + p { margin-top: 28px; }
 input + .dim { margin-top: 6px; }
@@ -163,4 +153,100 @@ td.time small { white-space: nowrap; }
   .stakes td { padding: 0; border: 0; text-align: left; white-space: normal; }
   .stakes:not(.pools) td:first-child::before { content: "No. "; }
   .stakes td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--dim); }
+}
+
+/* Swapping and liquidity: one card in the middle, and lists of pools */
+.trade > .tabs { justify-content: center; margin-bottom: 22px; }
+.desk-top > a.icon { margin-left: -10px; }
+.desk-top .who { font-size: 14px; }
+.icon small { color: var(--ink); font-weight: 600; }
+select.account { flex: 0 1 190px; width: auto; min-height: 40px; margin-left: auto; padding: 4px 10px; border: 0; border-radius: 20px; background: var(--page); font-size: 14px; text-overflow: ellipsis; }
+.enter { position: absolute; width: 1px; min-height: 0; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+.desk > .warn { margin: 8px 0 0; font-size: 15px; background: var(--page); border-radius: 16px; }
+.desk > .dim { margin: 10px 8px 4px; font-size: 14px; }
+.desk > .facts { margin-top: 8px; padding: 4px 16px; border: 0; border-radius: 16px; background: var(--page); }
+.under { width: min(464px, 100%); margin: 16px auto 0; color: var(--dim); font-size: 14px; }
+.news { width: min(480px, 100%); margin: 0 auto 12px; padding: 12px 18px; border-radius: 16px; background: var(--panel); }
+.news .state { white-space: normal; font-weight: 600; }
+.news .state::before { flex: none; }
+
+.sheet p { margin: 10px 8px 4px; font-size: 14px; }
+.sheet fieldset { margin: 0 8px 8px; }
+.sheet fieldset p { margin: 4px 0 12px; }
+.sheet fieldset .warn { margin: 12px 0 0; }
+.other { width: 100%; margin-top: 10px; }
+
+.choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.choices label { flex: 1 1 0; margin: 0; font-weight: 600; cursor: pointer; }
+.choices input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.choices b { font-weight: 600; }
+.choices small { font-weight: 400; }
+.choices label > span { display: grid; place-content: center; height: 100%; min-height: 44px; padding: 6px 10px; border: 1.5px solid var(--rule); border-radius: 14px; text-align: center; }
+.choices label:hover > span { border-color: var(--kaya); }
+.choices input:checked + span { background: var(--act); border-color: var(--act); color: var(--on-act); }
+.choices input:checked + span small { color: inherit; }
+.choices input:focus-visible + span { outline: 3px solid var(--kaya); outline-offset: 2px; }
+.sheet .choices label { flex: 1 0 auto; }
+.sheet .choices .own { position: relative; flex: 1 1 92px; }
+.choices .own input { min-height: 44px; padding: 6px 26px 6px 10px; border-color: var(--rule); border-radius: 14px; text-align: right; }
+.choices .own input:not(:placeholder-shown) { border-color: var(--act); }
+.choices .own span { position: absolute; inset: 0 8px 0 auto; padding: 0; border: 0; }
+.two-kinds { margin-bottom: 6px; }
+.two-kinds label > span, .fees label > span { place-content: start; text-align: left; padding: 10px 14px; }
+.desk .choices small { line-height: 1.35; }
+.desk .two-kinds span, .desk .fees span { background: var(--page); border-color: transparent; }
+.fees { display: grid; grid-template-columns: 1fr 1fr; }
+.desk > fieldset { margin: 6px 0 0; padding: 14px 16px; border-radius: 16px; background: var(--page); }
+.desk > fieldset legend { float: left; width: 100%; margin-bottom: 8px; font-size: 14px; }
+.desk > fieldset > * { clear: both; }
+.desk > fieldset .choices > label > span { background: transparent; border-color: var(--rule); }
+.desk > fieldset .choices input:checked + span { background: var(--act); border-color: var(--act); }
+.desk > fieldset > p { margin: 8px 0 0; font-size: 14px; }
+.range { display: block; width: 100%; margin-top: 10px; }
+.range .axis { stroke: var(--rule); stroke-width: 2; stroke-linecap: round; }
+.ends { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.price { margin: 8px 0 0; font-size: 14px; font-weight: 400; color: var(--dim); }
+.price input { margin-top: 2px; border-color: var(--rule); font-size: 18px; font-weight: 600; }
+.price ::placeholder { font-size: 15px; font-weight: 400; }
+
+.coins { display: inline-flex; flex: none; }
+.coins .coin + .coin { margin-left: -10px; }
+.pool { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; }
+a.pool:hover b { text-decoration: underline; text-decoration-color: var(--kaya); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.trade .title { flex-wrap: wrap; justify-content: space-between; gap: 10px 18px; }
+.trade .title h1 { margin: 0; }
+.trade .title .button { margin: 0; }
+.trade h1.pool + .chip { margin-right: auto; }
+h1.pool b { font-weight: 700; }
+h1.pool .coin { width: 40px; height: 40px; }
+.title .acts { flex: none; }
+.title + .facts { margin-top: 22px; }
+.pool b { font-weight: 600; }
+.trade .cards { margin-top: 18px; }
+.search { max-width: 480px; margin-top: 22px; }
+.search input { border-color: var(--rule); border-radius: 23px; padding-inline: 18px; }
+.pools { margin-top: 10px; }
+.pools td { padding-block: 14px; }
+.pools td small.mono { margin-left: 60px; }
+.side.holding, .side.none { display: block; margin: 0 0 8px; }
+.side.none p { max-width: none; font-size: 15px; }
+.side.none p:first-child { color: var(--ink); font-weight: 600; }
+.holding summary { flex-wrap: nowrap; padding: 4px 0; }
+.holding summary .n { white-space: normal; }
+.holding small { font-weight: 400; }
+.holding[open] .facts { margin-top: 8px; border-top: 1px solid var(--rule); }
+.holding .choices { margin: 10px 0; }
+.holding .acts { flex: none; }
+.holding .acts > * { flex: 1 1 auto; }
+@media (max-width: 760px) {
+  .stakes.pools td { padding: 0; }
+  .pools td:first-child { grid-column: 1 / -1; }
+  .pools td small.mono { margin-left: 60px; }
+}
+@media (max-width: 560px) {
+  .trade { padding-inline: 10px; }
+  .trade > :not(.desk, .news, .tabs) { margin-inline: 10px; }
+  .trade > .under { margin-inline: auto; padding-inline: 10px; }
+  .trade .card { padding: 14px; }
+  .trade .card .big { font-size: 19px; }
 }

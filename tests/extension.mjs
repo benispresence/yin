@@ -67,7 +67,7 @@ const fill = async (p, form, fields) => {
   await p.evaluate((name, values) => {
     const f = document.querySelector(`form[data-do="${name}"]`);
     for (const [field, value] of Object.entries(values)) f.elements[field].value = value;
-    f.querySelector("button").click();
+    f.querySelector("button:not([type=button])").click();
   }, form, fields);
 };
 
@@ -417,8 +417,20 @@ try {
   await press(p, "go", "home");
   await press(p, "go", "swap");
   await p.waitForSelector('form[data-do="swap"]');
+  // As the owner does it: a token from the list, an amount, and the price appears.
+  await p.click('[popovertarget="pick-get"]');
+  await keep(p, "swap-tokens");
+  await p.click(`#pick-get button[data-value="get:${token}"]`);
+  await p.type("#amount", "2");
+  await until(() => p.$eval("output.amount", (e) => e.textContent.startsWith("0.99")), "the price while typing");
+  check((await p.$eval("#amount", (e) => e.value)) === "2" && (await text(p)).includes("Burns"), "the price of a swap appears while typing");
   await keep(p, "swap");
-  await fill(p, "swap", { give: "0x" + "0".repeat(40), get: token, amount: "2" });
+  await p.click('[data-do="flip"]');
+  await until(() => p.$eval("output.amount", (e) => /^3\.9/.test(e.textContent)), "the price the other way round");
+  await p.click('[data-do="flip"]');
+  await p.keyboard.press("Tab");
+  await p.focus("#amount");
+  await p.keyboard.press("Enter");
   await shows(p, "at least 0.99");
   await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
   await keep(p, "swap-review");
@@ -433,6 +445,45 @@ try {
   await press(p, "sign");
   await until(async () => (await jade()) === rest - 3000000n, "the swap back");
   check(true, "one signature approves the token and swaps it back");
+
+  // The same on the node's own page, which finds the wallet in the browser
+  const d = watch(await browser.newPage());
+  await d.setViewport({ width: 1100, height: 900 });
+  await d.goto(new URL("/swap", node).href);
+  const button = (what) => until(() => d.$eval("button.main", (e, t) => e.textContent === t && !e.disabled, what), `the button "${what}"`);
+  await button("Connect wallet");
+  [w, answer] = await popup(() => d.click("button.main"));
+  await press(w, "connect", me).catch(() => {});
+  await d.bringToFront();
+  await until(() => d.$eval("button.main", (e) => e.textContent === "Enter an amount"), "the account on the page");
+  await d.click('[popovertarget="pick-get"]');
+  await d.click(`#pick-get button[value="get:${token}"]`);
+  await d.type("#pay", "2");
+  await button("Swap");
+  if (process.env.SHOTS) await keep(d, "page-swap");
+  const news = (what) => until(() => d.evaluate((t) => new RegExp(t).test(document.querySelector(".news")?.innerText ?? ""), what), what, 40);
+  const held = await jade();
+  [w] = await popup(() => d.click("button.main"));
+  await shows(w, "at least");
+  await press(w, "sign").catch(() => {});
+  await d.bringToFront();
+  await news(/You received [01]\.\d+ JADE/.source);
+  check((await jade()) > held + 990000n, "the node's page swaps with the wallet");
+  await keep(d, "page-swapped");
+  // The other way, the page first asks for the approval.
+  await d.click("button.flip");
+  await d.type("#pay", "1.5");
+  await button("Swap");
+  [w] = await popup(() => d.click("button.main"));
+  await shows(w, "1.5 JADE");
+  [w] = await popup(() => press(w, "sign").catch(() => {}));
+  await shows(w, "at least");
+  await press(w, "sign").catch(() => {});
+  await d.bringToFront();
+  await news(/You received [23]\.\d+ YIN/.source);
+  check(true, "and back, with an approval first");
+  await d.close();
+  await p.bringToFront();
   await press(p, "go", "home");
   await shows(p, "Swapped");
   await until(async () => !(await text(p)).includes("Waiting"), "the activity");
@@ -471,6 +522,12 @@ try {
   await shows(small, "Account 1");
   check(await small.evaluate(() => document.documentElement.scrollWidth <= 372), "the small window doesn't scroll sideways");
   await keep(small, "popup");
+  await press(small, "go", "swap");
+  await small.waitForSelector("#amount");
+  await small.type("#amount", "12345.678901");
+  await until(() => small.$eval(".desk .main", (e) => e.textContent === "Not enough YIN"), "the state of the swap");
+  check(await small.evaluate(() => document.documentElement.scrollWidth <= 372), "a swap fits into the small window too");
+  await keep(small, "popup-swap");
 
   // Another computer: the phrase brings back the first account, and a key file
   // adds one more.
