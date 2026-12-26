@@ -2,7 +2,7 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, MAX_DAYS, STAKING, TIME};
+use crate::account::{address_of, Address, MAX_DAYS, POSITIONS, ROUTER, STAKING, TIME};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::html::{self, parse_units};
@@ -10,6 +10,7 @@ use crate::json::{self, abi_text, data, number, object, quantity, text, Json};
 use crate::provider;
 use crate::screens;
 use crate::store::{Account, Network, Secret, Sent, Site, Store, Token, LIMIT};
+use crate::trade::{self, Call, Part, Swap, YIN};
 use crate::u256::U256;
 use crate::{hex, phrase, wallet};
 
@@ -35,6 +36,7 @@ pub enum Screen {
     Lend(u64),
     Give(u64),
     Send,
+    Swap,
     Review,
     Receive,
     Accounts,
@@ -60,13 +62,84 @@ pub struct Draft {
     pub quote: Option<Quote>,
     /// Why it can't be sent.
     pub problem: Option<String>,
+    /// A swap that the owner wants. The node finds the way for it.
+    pub wish: Option<Wish>,
+    /// Approvals that come first, in the same transaction.
+    pub before: Vec<Call>,
+}
+
+pub struct Wish {
+    pub give: Token,
+    pub get: Token,
+    pub amount: U256,
+    /// What it comes to by the node's word. The least that comes out is in the
+    /// call that the owner signs.
+    pub about: U256,
+    pub least: U256,
+    /// How much worse the price is than for a small swap, in hundredths of a
+    /// percent. None if the node can't tell.
+    pub impact: Option<u64>,
+}
+
+/// By how much the price may move until a block has a swap, in hundredths of a
+/// percent.
+const SLIPPAGE: u64 = 50;
+
+impl Wish {
+    /// Makes the calls for the swap from the node's answer, with the gas for
+    /// each. Whatever the node says, they give no more than the amount, and get
+    /// no less than what the owner sees.
+    fn calls(&mut self, me: &Address, now: u64, v: &Json) -> Result<(Vec<Call>, Vec<u64>), String> {
+        let incomplete = || String::from("The node's answer is not complete.");
+        let part = |p: &Json| Some(Part { amount: p.get("amount")?.u256()?, path: p.get("path")?.bytes()? });
+        let parts: Option<Vec<Part>> = v.get("parts").and_then(|l| l.array()).map_or(Some(Vec::new()), |l| l.iter().map(part).collect());
+        let parts = parts.filter(|p| !p.is_empty() && p.len() <= 8).ok_or_else(incomplete)?;
+        // Without a limit to the sizes, a sum could begin again at zero.
+        let small = parts.iter().all(|p| p.amount.bits() <= 200 && p.path.len() <= 200);
+        let sum = parts.iter().fold(U256::ZERO, |sum, p| sum.wadd(p.amount));
+        let got = v.get("got").and_then(|g| g.u256()).filter(|g| g.bits() <= 200).ok_or_else(incomplete)?;
+        if !small || sum != self.amount {
+            return Err(incomplete());
+        }
+        if let Some(why) = v.get("problem").and_then(|p| p.str()) {
+            return Err(format!("This swap would fail: {}.", why));
+        }
+        self.about = got;
+        self.least = got.wmul(U256::from_u64(10_000 - SLIPPAGE)).div(U256::from_u64(10_000));
+        self.impact = v.get("impactBps").and_then(|i| i.u64());
+        let swap = Swap {
+            exact_in: true,
+            give: self.give.address,
+            get: self.get.address,
+            parts,
+            limit: self.least,
+            to: *me,
+            deadline: now + trade::PATIENCE,
+        };
+        let mut calls = Vec::new();
+        if self.give.address != YIN {
+            let allowed = v.get("allowance").and_then(|a| a.u256()).unwrap_or(U256::ZERO);
+            // As the node does it: some tokens want nothing in between.
+            if allowed < self.amount {
+                if !allowed.is_zero() {
+                    calls.push(trade::approve(&self.give.address, &ROUTER, U256::ZERO));
+                }
+                calls.push(trade::approve(&self.give.address, &ROUTER, self.amount));
+            }
+        }
+        calls.push(swap.call());
+        let gas = v.get("gas").and_then(|g| g.array()).map(|l| l.iter().filter_map(|g| g.u64()).collect::<Vec<u64>>());
+        let gas = gas.filter(|g| g.len() == calls.len()).ok_or_else(incomplete)?;
+        Ok((calls, gas))
+    }
 }
 
 pub struct Quote {
     /// The account and the network that this is for.
     pub from: Address,
     pub chain: u64,
-    pub gas: u64,
+    /// For each call.
+    pub gas: Vec<u64>,
     pub tip: U256,
     pub price: U256,
     pub nonce: u64,
@@ -154,6 +227,20 @@ pub enum TimeCall {
 }
 
 impl Draft {
+    fn new(to: Option<Address>, value: U256, data: Vec<u8>) -> Draft {
+        Draft { to, value, data, token: None, all: false, quote: None, problem: None, wish: None, before: Vec::new() }
+    }
+
+    /// Its calls as frames.
+    fn frames(&self, key: &wallet::Public, value: U256, gas: &[u64]) -> Vec<crate::tx::Frame> {
+        let mut calls: Vec<(Option<Address>, U256, Vec<u8>, u64)> = Vec::new();
+        for (c, gas) in self.before.iter().zip(gas) {
+            calls.push((Some(c.to), c.value, c.data.clone(), *gas));
+        }
+        calls.push((self.to, value, self.data.clone(), gas.last().copied().unwrap_or(0)));
+        wallet::batch(key, calls)
+    }
+
     /// Who gets what this sends. For tokens and stakes, that isn't whom
     /// the transaction calls.
     pub fn recipient(&self) -> Option<Address> {
@@ -689,6 +776,7 @@ impl App {
                     "stakes" => Screen::Stakes,
                     "stake" => Screen::Stake,
                     "send" => Screen::Send,
+                    "swap" => Screen::Swap,
                     "receive" => Screen::Receive,
                     "accounts" => Screen::Accounts,
                     "token" => Screen::AddToken,
@@ -705,7 +793,7 @@ impl App {
                 {
                     return;
                 }
-                if matches!(to, Screen::Send | Screen::Home | Screen::Stakes | Screen::Stake) {
+                if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake) {
                     self.draft = None;
                     self.fields = Vec::new();
                 }
@@ -796,6 +884,7 @@ impl App {
                 self.screen = Screen::Wait("Making the next account");
             }
             "send" => self.on_send(&f),
+            "swap" => self.on_swap(&f),
             "stake" => self.on_stake(&f),
             "unstake" => {
                 if let Some(s) = self.held(value) {
@@ -1234,7 +1323,7 @@ impl App {
                 let decimals = bytes(2).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64());
                 match (symbol, decimals.filter(|d| *d <= 36)) {
                     (Some(s), Some(d)) => {
-                        let s: String = s.chars().filter(|c| !c.is_control()).take(16).collect();
+                        let s = trade::symbol(&a, &s);
                         self.fields = vec![
                             (String::from("address"), hex::encode0x(&a)),
                             (String::from("symbol"), s),
@@ -1342,14 +1431,21 @@ impl App {
                 };
                 item.what = String::from(what);
             }
+            let traded = out && (to == Some(ROUTER) || to == Some(POSITIONS));
+            if traded {
+                let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
+                item.what = String::from(if Swap::is_one(&function) { "Swapped" } else { "Changed liquidity" });
+            }
             // A known token's transfer says more than the call behind it.
             for m in t.get("transfers").and_then(|t| t.array()).unwrap_or(&[]) {
                 let b = |n: &str| m.get(n).and_then(|v| v.str()).and_then(hex::address);
                 let known = tokens.iter().find(|x| Some(x.address) == b("token"));
                 if let (Some(k), Some(v)) = (known, m.get("amount").and_then(|v| v.u256())) {
                     let out = b("from") == Some(*me);
-                    item.what = String::from(if out { "Sent" } else { "Received" });
-                    item.other = if out { b("to") } else { b("from") };
+                    if !traded {
+                        item.what = String::from(if out { "Sent" } else { "Received" });
+                        item.other = if out { b("to") } else { b("from") };
+                    }
                     let sign = if out { "−" } else { "+" };
                     item.amount = format!("{}{} {}", sign, html::about(v, k.decimals as usize, 5), k.symbol);
                     break;
@@ -1395,23 +1491,44 @@ impl App {
                 if all {
                     amount = self.seen.tokens.iter().find(|x| x.0 == t.address).map_or(U256::ZERO, |x| x.1);
                 }
-                Draft {
-                    to: Some(t.address),
-                    value: U256::ZERO,
-                    data: input(TRANSFER, &[U256::from_address(&to), amount]),
-                    token: Some((t, amount, to)),
-                    all: false,
-                    quote: None,
-                    problem: None,
-                }
+                let input = input(TRANSFER, &[U256::from_address(&to), amount]);
+                Draft { token: Some((t.clone(), amount, to)), ..Draft::new(Some(t.address), U256::ZERO, input) }
             }
-            None => {
-                Draft { to: Some(to), value: amount, data: Vec::new(), token: None, all, quote: None, problem: None }
-            }
+            None => Draft { all, ..Draft::new(Some(to), amount, Vec::new()) },
         };
         self.draft = Some(draft);
         self.ask_quote();
         self.screen = Screen::Review;
+    }
+
+    /// What can be swapped: YIN, and the tokens that the owner has added.
+    pub fn swappable(&self) -> Vec<Token> {
+        let yin = Token { chain: self.store.net().chain, address: YIN, symbol: String::from("YIN"), decimals: 18 };
+        std::iter::once(yin).chain(self.store.tokens_here()).collect()
+    }
+
+    fn on_swap(&mut self, f: &impl Fn(&str) -> String) {
+        self.fields = ["give", "get", "amount"].map(|n| (String::from(n), f(n))).to_vec();
+        let list = self.swappable();
+        let find = |name: &str| list.iter().find(|t| hex::encode0x(&t.address) == f(name)).cloned();
+        let (give, get) = match (find("give"), find("get")) {
+            (Some(a), Some(b)) if a.address != b.address => (a, b),
+            _ => return self.say(false, "Choose two different tokens."),
+        };
+        match parse_units(&f("amount"), give.decimals as usize).filter(|v| !v.is_zero() && v.bits() <= 200) {
+            Some(amount) => {
+                let zero = U256::ZERO;
+                let value = if give.address == YIN { amount } else { zero };
+                let wish = Wish { give, get, amount, about: zero, least: zero, impact: None };
+                self.draft = Some(Draft { wish: Some(wish), ..Draft::new(Some(ROUTER), value, Vec::new()) });
+                self.ask_quote();
+                self.screen = Screen::Review;
+            }
+            None => {
+                let what = format!("The amount must be a number such as 1.5, with up to {} decimal places.", give.decimals);
+                self.say(false, &what);
+            }
+        }
     }
 
     fn on_stake(&mut self, f: &impl Fn(&str) -> String) {
@@ -1470,7 +1587,7 @@ impl App {
     /// Prepares a call to one of the two contracts for staking.
     fn call_stake(&mut self, to: Address, value: U256, function: [u8; 4], words: &[U256]) {
         let data = input(function, words);
-        self.draft = Some(Draft { to: Some(to), value, data, token: None, all: false, quote: None, problem: None });
+        self.draft = Some(Draft::new(Some(to), value, data));
         self.ask_quote();
         self.screen = Screen::Review;
     }
@@ -1501,7 +1618,7 @@ impl App {
         if self.sender().is_none() {
             return self.refuse(4100, "this site is not connected to an account");
         }
-        self.draft = Some(Draft { to, value, data, token: None, all: false, quote: None, problem: None });
+        self.draft = Some(Draft::new(to, value, data));
         self.ask_quote();
     }
 
@@ -1519,7 +1636,14 @@ impl App {
         if let Some(t) = &d.to {
             request.push(("to", data(t)));
         }
-        calls.push(call("eth_estimateGas", vec![object(request)]));
+        calls.push(match &d.wish {
+            Some(w) => {
+                let name = |t: &Token| if t.address == YIN { text("YIN") } else { data(&t.address) };
+                let amount = Json::String(w.amount.to_hex());
+                call("yin_quoteSwap", vec![name(&w.give), name(&w.get), amount, text("in"), data(&me), quantity(SLIPPAGE)])
+            }
+            None => call("eth_estimateGas", vec![object(request)]),
+        });
         calls.push(call("eth_maxPriorityFeePerGas", Vec::new()));
         calls.push(call("eth_gasPrice", Vec::new()));
         calls.push(call("eth_getTransactionCount", vec![data(&me), text("pending")]));
@@ -1567,21 +1691,33 @@ impl App {
             return self.fail_quote(format!("This transaction would fail: {}.", e));
         }
         let me = self.sender().map(|a| (a.address, a.public));
-        let chain = self.store.net().chain;
+        let (chain, now) = (self.store.net().chain, self.now);
         let (d, (me, public)) = match (self.draft.as_mut(), me) {
             (Some(d), Some(me)) => (d, me),
             _ => return,
         };
-        let known = (number(1), number(2), number(3), number(4), number(5));
-        let (gas, tip, price, nonce, balance) = match known {
-            (Some(g), Some(t), Some(p), Some(n), Some(b)) => (g.sat_u64(), t, p.wmul(U256::from_u64(2)), n.sat_u64(), b),
+        let mut gas = Vec::new();
+        if let Some(w) = d.wish.as_mut() {
+            let told = answers.get(1).and_then(|a| a.as_ref().ok()).unwrap_or(&Json::Null);
+            match w.calls(&me, now, told) {
+                Ok((mut calls, each)) => {
+                    if let Some(last) = calls.pop() {
+                        (d.value, d.data, d.before) = (last.value, last.data, calls);
+                    }
+                    gas = each;
+                }
+                Err(why) => return self.fail_quote(why),
+            }
+        } else if let Some(g) = number(1) {
+            gas.push(g.sat_u64().saturating_add(wallet::EXTRA_GAS));
+        }
+        let known = (gas.first(), number(2), number(3), number(4), number(5));
+        let (tip, price, nonce, balance) = match known {
+            (Some(_), Some(t), Some(p), Some(n), Some(b)) => (t, p.wmul(U256::from_u64(2)), n.sat_u64(), b),
             _ => return self.fail_quote(String::from("The node's answer is not complete.")),
         };
-        let gas = gas.saturating_add(wallet::EXTRA_GAS);
         let mut value = d.value;
-        let build = |value: U256| {
-            wallet::build(chain, me, nonce, tip, price, wallet::call(&public, d.to, value, d.data.clone(), gas))
-        };
+        let build = |value: U256| wallet::build(chain, me, nonce, tip, price, d.frames(&public, value, &gas));
         if d.all {
             // A longer amount makes a longer transaction, which costs more. None
             // is longer than the whole balance.
@@ -1605,7 +1741,7 @@ impl App {
             (Some(TimeCall::Withdraw(id)), Some(v)) => bond_of(v, id).map(TimeNote::Withdraw),
             _ => None,
         };
-        let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| s.chars().filter(|c| !c.is_control()).take(16).collect());
+        let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| trade::symbol(&d.to.unwrap_or(YIN), &s));
         let decimals = bytes(9).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64()).filter(|d| *d <= 36);
         let code = bytes(7).is_some_and(|c| !c.is_empty());
         d.value = value;
@@ -1670,12 +1806,15 @@ impl App {
         if used >= LIMIT {
             return Err(String::from("This key has made all the signatures that are safe. Move to another account."));
         }
-        let frames = wallet::call(&account.public, d.to, d.value, d.data.clone(), q.gas);
+        let frames = d.frames(&account.public, d.value, &q.gas);
         let mut tx = wallet::build(chain, me, q.nonce, q.tip, q.price, frames);
         let signature = key.sign(&tx.frame_sig_hash()).ok_or("Signing failed.")?;
         account.used = used + 1;
         let tx = wallet::attach(&mut tx, &[signature])?;
         let what = match (&d.token, d.to) {
+            _ if d.wish.is_some() => d.wish.as_ref().map_or(String::new(), |w| {
+                format!("{} {} for {}", html::about(w.amount, w.give.decimals as usize, 5), w.give.symbol, w.get.symbol)
+            }),
             (Some((t, v, _)), _) => format!("−{} {}", html::about(*v, t.decimals as usize, 5), t.symbol),
             (None, None) => String::from("New contract"),
             (None, Some(_)) if d.value.is_zero() && d.time_call().is_some() => String::from(match d.time_call() {

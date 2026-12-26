@@ -118,7 +118,7 @@ impl Store {
         };
         let mut p = Vec::new();
         rlp::put_u64(&mut p, e.size as u64);
-        for v in [&e.total_difficulty, &e.work, &e.reward] {
+        for v in [&e.total_difficulty, &e.work, &e.reward, &e.burned] {
             rlp::put_u256(&mut p, v);
         }
         rlp::put_u64(&mut p, e.silence);
@@ -147,11 +147,11 @@ impl Store {
         let block = Block::decode(&read(&self.blocks, place.block)?)?;
         let rest = rlp::decode(&read(&self.rest, place.rest)?)?;
         let i = rest.list()?;
-        if i.len() != 13 {
+        if i.len() != 14 {
             return None;
         }
         let mut receipts = Vec::new();
-        for r in i[12].list()? {
+        for r in i[13].list()? {
             receipts.push(Receipt::load(r)?);
         }
         Some(Entry {
@@ -161,8 +161,9 @@ impl Store {
             total_difficulty: i[1].u256()?,
             work: i[2].u256()?,
             reward: i[3].u256()?,
-            silence: i[4].u64()?,
-            finality: Finality::past(point(&i[5..8])?, point(&i[8..11])?, i[11].u64()?, place.set.clone()),
+            burned: i[4].u256()?,
+            silence: i[5].u64()?,
+            finality: Finality::past(point(&i[6..9])?, point(&i[9..12])?, i[12].u64()?, place.set.clone()),
             set: place.set.clone(),
             receipts,
             place: Some(place.block),

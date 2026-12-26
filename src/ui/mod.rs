@@ -8,6 +8,7 @@
 //! numbers fresh.
 
 mod control;
+mod exchange;
 mod explorer;
 mod stakes;
 mod validating;
@@ -107,6 +108,13 @@ impl<'a> View<'a> {
         let known = match hex::encode(a).as_str() {
             "0000000000000000000000000000000000000946" => "Validators' stakes",
             "0000000000000000000000000000000000000947" => "Stakes",
+            "0000000000000000000000000000000000000948" => "YIN burner",
+            "0000000000000000000000000000000000000949" => "Wrapped YIN",
+            "000000000000000000000000000000000000094a" => "Symmetrical pools",
+            "000000000000000000000000000000000000094b" => "Asymmetrical pools",
+            "000000000000000000000000000000000000094c" => "Exchange",
+            "000000000000000000000000000000000000094d" => "Exchange positions",
+            "000000000000000000000000000000000000094e" => "Exchange quotes",
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
@@ -166,6 +174,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     if !v.owner {
         link("blocks", "Blocks");
     }
+    link("exchange", "Exchange");
     link("stakes", "Stake");
     if !v.owner {
         link("validators", "Validators");
@@ -283,6 +292,12 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
             found("text/html; charset=utf-8", layout(&v, &title, path, &main, &Fields(Vec::new())))
         }
         control::Done::Go(to, what) => go(format!("{}{}?done={}", v.base, to, encode(&what))),
+        control::Done::Again(to, why) => {
+            // What was hidden in a review belongs to that review.
+            let own = |f: &&(String, String)| !["sure", "limit", "plan", "done", "problem"].contains(&f.0.as_str());
+            let kept = fields.0.iter().filter(own).map(|(k, x)| format!("{}={}&", encode(k), encode(x)));
+            go(format!("{}{}?{}problem={}", v.base, to, kept.collect::<String>(), encode(&why)))
+        }
         control::Done::Failed(to, why) => go(format!("{}{}?problem={}", v.base, to, encode(&why))),
     }
 }

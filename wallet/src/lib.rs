@@ -19,6 +19,8 @@ mod json;
 mod phrase;
 #[path = "../../src/rlp.rs"]
 mod rlp;
+#[path = "../../src/trade.rs"]
+mod trade;
 #[path = "../../src/tx.rs"]
 mod tx;
 #[path = "../../src/u256.rs"]

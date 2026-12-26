@@ -1,6 +1,6 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, stakes, validating, Fields, Page, View};
+use super::{exchange, explorer, stakes, validating, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
@@ -19,6 +19,8 @@ pub enum Done {
     Go(&'static str, String),
     /// Goes to a page and says what went wrong.
     Failed(&'static str, String),
+    /// The same, with the form as it was filled in.
+    Again(&'static str, String),
 }
 
 pub fn page(v: &View, path: &str, q: &Fields) -> Page {
@@ -395,7 +397,7 @@ fn line(out: &mut Html, label: &'static str, value: &str) {
 
 /// Shows what a transaction does and costs, before anything is signed.
 fn review(v: &View, title: &str, to: &str, call: &crate::tx::Tx, fields: &[(&str, &str)]) -> Result<Done, String> {
-    review_with(v, title, to, call, fields, &Html::new(), &Html::new())
+    review_with(v, title, to, std::slice::from_ref(call), fields, &Html::new(), &Html::new())
 }
 
 /// The same with more facts about the transaction, and a warning.
@@ -403,12 +405,14 @@ pub fn review_with(
     v: &View,
     title: &str,
     to: &str,
-    call: &crate::tx::Tx,
+    calls: &[crate::tx::Tx],
     fields: &[(&str, &str)],
     facts: &Html,
     warning: &Html,
 ) -> Result<Done, String> {
-    let q = rpc::quote(v.node, call).map_err(|e| format!("This would fail: {}.", e))?;
+    // Approvals can come before the call that matters.
+    let call = calls.last().ok_or("There is nothing to do.")?;
+    let q = rpc::quote(v.node, calls).map_err(|e| format!("This would fail: {}.", e))?;
     let (balance, target) = {
         let chain = v.node.chain.lock().unwrap();
         let world = chain.head_world();
@@ -470,7 +474,7 @@ fn send(v: &View, q: &Fields) -> Result<Done, String> {
     let data = hex::decode(q.get("data")).ok_or("The data must be hexadecimal.")?;
     let call = rpc::a_call(sender(q)?, Some(to), amount(q)?, data);
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/accounts", sent(&rpc::spend(v.node, call)?)));
+        return Ok(Done::Go("/accounts", sent(&rpc::spend(v.node, &[call])?)));
     }
     let fields = ["from", "to", "amount", "data"].map(|n| (n, q.get(n)));
     review(v, "Send this?", "/send", &call, &fields)
@@ -484,7 +488,7 @@ fn deploy(v: &View, q: &Fields) -> Result<Done, String> {
     }
     let call = rpc::a_call(sender(q)?, None, amount(q)?, code);
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/accounts", sent(&rpc::spend(v.node, call)?)));
+        return Ok(Done::Go("/accounts", sent(&rpc::spend(v.node, &[call])?)));
     }
     let code = hex::encode0x(&call.data);
     let fields = [("from", q.get("from")), ("code", code.as_str()), ("amount", q.get("amount"))];
@@ -774,6 +778,9 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/stakes/start" => shown("/stakes", stakes::start(v, q)),
         "/stakes/end" => shown("/stakes", stakes::end(v, q)),
         "/stakes/give" => shown("/stakes", stakes::give(v, q)),
+        "/exchange/swap" => exchange::swap(v, q).unwrap_or_else(|why| Done::Again("/exchange", why)),
+        "/exchange/add" => exchange::add(v, q).unwrap_or_else(|why| Done::Again("/exchange/add", why)),
+        "/exchange/take" => shown("/exchange/liquidity", exchange::take(v, q)),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

@@ -35,6 +35,8 @@ pub const APPROVE_PAYMENT: u8 = 1;
 pub const APPROVE_EXECUTION: u8 = 2;
 pub const APPROVE_MASK: u8 = 3;
 pub const ATOMIC_BATCH: u8 = 4;
+/// approve(address,uint256)
+const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 const ELIDED: u8 = 0x40;
 pub const MAX_FRAMES: usize = 64;
 
@@ -298,12 +300,13 @@ impl Tx {
     }
 
     /// The recipient, the value and the input, for tools that know only
-    /// transactions with one call. No recipient means a deployment, or that
-    /// there is not just one call.
+    /// transactions with one call. Approvals before it belong to it. No
+    /// recipient means a deployment, or that there is more than that.
     pub fn main_call(&self) -> (Option<Address>, U256, &[u8]) {
-        let mut calls = self.frames.iter().filter(|f| f.mode == MODE_SENDER);
-        match (calls.next(), calls.next()) {
-            (Some(f), None) => match (f.target, f.data.first()) {
+        let calls: Vec<&Frame> = self.frames.iter().filter(|f| f.mode == MODE_SENDER).collect();
+        let approves = |f: &Frame| f.data.starts_with(&APPROVE) && f.data.len() == 68 && f.value.is_zero();
+        match calls.split_last() {
+            Some((f, before)) if before.iter().all(|b| approves(b)) => match (f.target, f.data.first()) {
                 (None, Some(&DEPLOY)) => (None, f.value, &f.data[1..]),
                 (target, _) => (Some(target.unwrap_or(self.sender)), f.value, &f.data),
             },

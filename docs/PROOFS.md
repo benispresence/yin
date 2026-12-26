@@ -50,6 +50,7 @@ The node uses these functions. `rustc` can't read contracts, so `src/` has copie
 | [`longer_validates_better`](../verified/proofs/Time.antt) | If both validate all the time, the long stake also gets at least as much from blocks as the row of short ones |
 | [`a_year_makes_at_most`](../verified/proofs/Coins.antt) | If no day makes more than three of its parts, 366 days add at most 3.69% to all coins |
 | [`never_more_than_the_pot`](../verified/proofs/Coins.antt) | Those who share a pot never get more than the pot |
+| [`the_pool_never_shrinks`, `nor_do_the_others`](../verified/proofs/Pool.antt) | Burning a part of a swap's fee never takes from those who gave symmetrical liquidity: the product of the pool's two amounts is at least what it was before the swap |
 | [`size_changes_nothing`](../verified/proofs/Time.antt) | Two stakes get what one of both amounts gets, up to rounding |
 
 On the main network, block 3,242 is the first proof-of-stake block, and the first 2,628,000 blocks have 657,000 of them.
@@ -65,6 +66,8 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the staking contract does what its theorems assume.** They are about a model with the contract's arithmetic.
   Tests compare the contract, the node and HEX's formulas. [STAKING.md](STAKING.md#why-one-long-stake-always-wins)
   says what the theorems leave open.
+- **That the exchange's contracts do what the theorem assumes,** and anything about asymmetrical liquidity, the ways that swaps
+  take, or the sales for burning. [EXCHANGE.md](EXCHANGE.md#what-is-checked) says what the tests cover.
 - **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
   and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
@@ -87,5 +90,8 @@ Eight more were planted when stakes began to validate: a day that may make four 
 little, pay from blocks that goes back into the stake, a promise of more room for votes than there is, a day's part of 34
 millionths, checkpoints that are too close, and a launch that never fades. It rejected each one, and accepted the unchanged
 copy.
+
+Three were planted in the theorem about the exchange: burning more than the fee, a check of the swap before the fee comes
+off, and a wrong price for the burned part. It rejected each one.
 
 The proofs found one real mistake. It is described in [CONSENSUS.md](CONSENSUS.md#why-not-3sf-mini).

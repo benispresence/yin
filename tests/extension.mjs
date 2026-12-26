@@ -405,6 +405,39 @@ try {
   await shows(p, "−12.34567 JADE").catch(() => shows(p, "12.34567 JADE"));
   check(true, "12.345678 tokens reach the other account");
 
+  // A swap on Yin's own exchange, there and back
+  const router = "0x" + "94c".padStart(40, "0");
+  const amount = (n) => word(BigInt(n) * 10n ** 18n);
+  await mined(await rpc("eth_sendTransaction", { from: rich, to: token, data: "0x095ea7b3" + word(router) + word(1000e6) }));
+  // addLiquidity: 1000 YIN and 500 JADE
+  const both = "0x23790216" + [word(0), word(token), amount(1000), word(500e6), word(0), word(0), word(rich), word(2n ** 60n)].join("");
+  await mined(await rpc("eth_sendTransaction", { from: rich, to: router, value: "0x" + (10n ** 21n).toString(16), data: both }));
+  const jade = async () => BigInt(await rpc("eth_call", { to: token, data: "0x70a08231" + word(me) }, "latest"));
+  const [had, burned] = [await jade(), BigInt((await rpc("yin_exchange")).burned)];
+  await press(p, "go", "home");
+  await press(p, "go", "swap");
+  await p.waitForSelector('form[data-do="swap"]');
+  await keep(p, "swap");
+  await fill(p, "swap", { give: "0x" + "0".repeat(40), get: token, amount: "2" });
+  await shows(p, "at least 0.99");
+  await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
+  await keep(p, "swap-review");
+  await press(p, "sign");
+  await until(async () => (await jade()) > had + 990000n, "the swapped tokens");
+  check(BigInt((await rpc("yin_exchange")).burned) > burned, "a swap brings tokens, and burns YIN");
+  await press(p, "go", "swap");
+  await fill(p, "swap", { give: token, get: "0x" + "0".repeat(40), amount: "3" });
+  await shows(p, "YIN, and at least 5.9");
+  await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
+  const rest = await jade();
+  await press(p, "sign");
+  await until(async () => (await jade()) === rest - 3000000n, "the swap back");
+  check(true, "one signature approves the token and swaps it back");
+  await press(p, "go", "home");
+  await shows(p, "Swapped");
+  await until(async () => !(await text(p)).includes("Waiting"), "the activity");
+  await keep(p, "swapped");
+
   // Everything, to the second account
   await press(p, "go", "accounts");
   const second = await p.$$eval('button[data-do="select"]', (l) => l.length);

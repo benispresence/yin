@@ -1,13 +1,14 @@
 //! What the wallet shows. Every button names what it does in `data-do`, and
 //! every form too; the page only passes that on.
 
-use crate::account::{Address, STAKING, TIME};
-use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote};
+use crate::account::{Address, POSITIONS, ROUTER, STAKING, TIME};
+use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote, Wish};
 use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
 use crate::html::{about, ago, count, date, position, short, units, Html};
 use crate::phrase;
 use crate::store::{Account, LIMIT};
+use crate::trade::{Call, Swap, YIN};
 use crate::u256::U256;
 
 pub fn draw(app: &App) -> Html {
@@ -36,6 +37,7 @@ pub fn draw(app: &App) -> Html {
         Screen::Lend(id) => lend(app, *id, &mut out),
         Screen::Give(id) => give(app, *id, &mut out),
         Screen::Send => send(app, &mut out),
+        Screen::Swap => swap(app, &mut out),
         Screen::Review => review(app, &mut out),
         Screen::Receive => receive(app, &mut out),
         Screen::Accounts => accounts(app, &mut out),
@@ -187,6 +189,8 @@ fn who(out: &mut Html, app: &App, a: &Address) {
         Some(x) => out.fill("<span>{}</span></span>", &[&x.name]),
         None if *a == TIME => out.raw("<span>Staking</span></span>"),
         None if *a == STAKING => out.raw("<span>Validating</span></span>"),
+        None if *a == ROUTER => out.raw("<span>Exchange</span></span>"),
+        None if *a == POSITIONS => out.raw("<span>Liquidity on the exchange</span></span>"),
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
 }
@@ -198,8 +202,9 @@ fn top(app: &App, out: &mut Html, a: &Account) {
         Some(b) => out.fill("<p class=\"balance\">{} <small>YIN</small></p>", &[&about(b, 18, 5)]),
         None => out.raw("<p class=\"balance\">– <small>YIN</small></p>"),
     };
-    out.raw("<div class=\"pair\"><button data-do=\"go\" data-value=\"send\">Send</button>");
-    out.raw("<button data-do=\"go\" data-value=\"receive\">Receive</button></div>");
+    out.raw("<div class=\"pair three\"><button data-do=\"go\" data-value=\"send\">Send</button>");
+    out.raw("<button data-do=\"go\" data-value=\"receive\">Receive</button>");
+    out.raw("<button data-do=\"go\" data-value=\"swap\">Swap</button></div>");
     if let Some(p) = &app.seen.problem {
         out.fill("<p class=\"warn\">{} <button class=\"quiet\" data-do=\"go\" data-value=\"networks\">Change the node</button></p>", &[p]);
     }
@@ -501,6 +506,79 @@ fn send(app: &App, out: &mut Html) {
     out.raw("<button>Review</button></form>");
 }
 
+fn swap(app: &App, out: &mut Html) {
+    title(out, "home", "Swap");
+    let list = app.swappable();
+    if list.len() < 2 {
+        out.raw("<p>First add the token that you want to swap, by its address.</p>");
+        out.raw("<button data-do=\"go\" data-value=\"token\">Add a token</button>");
+        return;
+    }
+    let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map(|f| f.1.as_str());
+    out.raw("<form data-do=\"swap\">");
+    for (i, (name, label)) in [("give", "You give"), ("get", "You get")].into_iter().enumerate() {
+        out.fill("<label for=\"{}\">{}</label><select id=\"{}\" name=\"{}\">", &[name, label, name, name]);
+        let chosen = held(name).map_or(hex::encode0x(&list[i].address), String::from);
+        for t in &list {
+            let a = hex::encode0x(&t.address);
+            let v = if t.address == YIN { app.seen.balance } else { app.seen.tokens.iter().find(|x| x.0 == t.address).map(|x| x.1) };
+            let has = v.map_or(String::new(), |v| format!(", you have {}", about(v, t.decimals as usize, 5)));
+            out.fill("<option value=\"{}\"", &[&a]).raw(if a == chosen { " selected>" } else { ">" });
+            out.fill("{}{}</option>", &[&t.symbol, &has]);
+        }
+        out.raw("</select>");
+    }
+    out.raw("<label for=\"amount\">Amount that you give</label><input id=\"amount\" name=\"amount\" inputmode=\"decimal\" ");
+    out.fill("autocomplete=\"off\" placeholder=\"0\" value=\"{}\">", &[held("amount").unwrap_or("")]);
+    out.raw("<button>Review</button></form><p class=\"dim\">This uses Yin\u{2019}s own exchange. A part of the fee burns YIN. ");
+    out.raw("Other tokens show up here once you add them.</p>");
+}
+
+/// What the owner's own swap comes to, as facts and a warning.
+fn explain_swap(w: &Wish, out: &mut Html) -> Html {
+    let amount = |v: U256| format!("{} {}", about(v, w.get.decimals as usize, 6).trim_start_matches('~'), w.get.symbol);
+    fact(out, "You get", &format!("about {}, and at least {}", amount(w.about), amount(w.least)));
+    let bad = units(U256::from_u64(w.impact.unwrap_or(0)), 2);
+    let price = match w.impact {
+        None => String::from("unknown, since the amount has too few digits"),
+        Some(0) => String::from("like for a small swap"),
+        Some(_) => format!("{}% worse than for a small swap", bad),
+    };
+    fact(out, "Price", &price);
+    for t in [&w.give, &w.get].into_iter().filter(|t| t.address != YIN) {
+        out.fill("<div><dt>{}</dt><dd><code>{}</code></dd></div>", &[&t.symbol, &hex::encode0x(&t.address)]);
+    }
+    let mut warning = Html::new();
+    if w.impact.is_some_and(|i| i >= 300) {
+        warning.fill("<p class=\"warn bad\">This swap is large for the pools: its price is {}% worse than for a small one.</p>", &[&bad]);
+    }
+    warning
+}
+
+/// What a website's swap does, from the call alone.
+fn explain_trade(s: &Swap, out: &mut Html, app: &App) {
+    let known = app.swappable();
+    for (label, token, v, limit) in [("Gives", &s.give, s.most(), !s.exact_in), ("Gets", &s.get, s.least(), s.exact_in)] {
+        out.fill("<div><dt>{}</dt><dd>", &[label]);
+        if limit {
+            out.raw(if label == "Gives" { "at most " } else { "at least " });
+        }
+        match known.iter().find(|t| t.address == *token) {
+            Some(t) => out.fill("{} {}", &[&units(v, t.decimals as usize), &t.symbol]),
+            None => out.fill("{} units of a token that you haven\u{2019}t added", &[&units(v, 0)]),
+        };
+        if *token != YIN {
+            out.fill("<code>{}</code>", &[&hex::encode0x(token)]);
+        }
+        out.raw("</dd></div>");
+    }
+    if app.sender().map(|a| a.address) != Some(s.to) {
+        out.raw("</dl><p class=\"warn bad\">What it gets doesn\u{2019}t go to you, but to ");
+        who(out, app, &s.to);
+        out.raw(".</p><dl class=\"facts\">");
+    }
+}
+
 fn fact(out: &mut Html, label: &'static str, value: &str) {
     out.fill("<div><dt>{}</dt><dd>{}</dd></div>", &[label, value]);
 }
@@ -585,6 +663,9 @@ fn explain(d: &Draft, q: &Quote, out: &mut Html, app: &App) {
         None => format!("{} units of the token", units(v, 0)),
     };
     let given = |s: [u8; 4]| selector == Some(&s[..]);
+    if let Some(s) = d.to.and_then(|to| Swap::read(&Call { to, value: d.value, data: d.data.clone() })) {
+        return explain_trade(&s, out, app);
+    }
     match words {
         // For stakes, the second word is a number and not an amount.
         (Some(to), Some(id)) if given(APPROVE) && d.to == Some(TIME) && !to.is_zero() => {
@@ -629,7 +710,8 @@ fn review(app: &App, out: &mut Html) {
         out.fill("<p class=\"origin\">{}</p><h1>asks you to sign a transaction</h1>", &[&a.origin]);
     } else {
         let time = app.draft.as_ref().is_some_and(|d| d.to == Some(TIME) || d.to == Some(STAKING));
-        title(out, if time { "stakes" } else { "send" }, "Check and sign");
+        let swaps = app.draft.as_ref().is_some_and(|d| d.wish.is_some());
+        title(out, if time { "stakes" } else if swaps { "swap" } else { "send" }, "Check and sign");
     }
     let d = match &app.draft {
         Some(d) => d,
@@ -649,6 +731,9 @@ fn review(app: &App, out: &mut Html) {
             Some(TimeNote::Give(s, _)) => format!("Stake {}", s.id),
             _ => String::from("0 YIN"),
         },
+        _ if d.wish.is_some() => {
+            d.wish.as_ref().map_or(String::new(), |w| format!("{} {}", units(w.amount, w.give.decimals as usize), w.give.symbol))
+        }
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
         (None, None) if d.all => String::from("Everything"),
         _ => format!("{} YIN", units(d.value, 18)),
@@ -677,7 +762,10 @@ fn review(app: &App, out: &mut Html) {
             out.raw("</dl>");
         }
         Some(q) => {
-            let warning = time.map(|t| explain_time(t, out));
+            let warning = match &d.wish {
+                Some(w) => Some(explain_swap(w, out)),
+                None => time.map(|t| explain_time(t, out)),
+            };
             if asked && !d.data.is_empty() && d.to.is_some() && warning.is_none() {
                 explain(d, q, out, app);
             }

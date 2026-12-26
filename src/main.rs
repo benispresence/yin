@@ -14,12 +14,16 @@ mod conformance;
 mod crypto;
 mod ethash;
 mod evm;
+mod exchange;
+#[cfg(test)]
+mod exchange_tests;
 mod hex;
 mod history;
 mod html;
 mod json;
 mod keys;
 mod ledger;
+mod market;
 mod node;
 mod p2p;
 mod phrase;
@@ -38,7 +42,9 @@ mod store;
 mod tests;
 #[cfg(test)]
 mod time_tests;
+mod ticks;
 mod timestake;
+mod trade;
 mod trie;
 mod tx;
 mod u256;

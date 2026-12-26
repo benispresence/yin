@@ -4,7 +4,7 @@
 
 use crate::account::{Address, DEPLOY, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
 use crate::crypto::leansphincs::{PUBLIC_KEY_SIZE, SIGNATURE_SIZE};
-use crate::tx::{Frame, Tx, APPROVE_EXECUTION, APPROVE_PAYMENT, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
+use crate::tx::{Frame, Tx, APPROVE_EXECUTION, APPROVE_PAYMENT, ATOMIC_BATCH, FRAME_TYPE, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
 
 pub type Public = [u8; PUBLIC_KEY_SIZE];
@@ -33,11 +33,20 @@ fn approval() -> Frame {
 
 /// The frames of a call or, without a recipient, of a contract's deployment.
 pub fn call(key: &Public, to: Option<Address>, value: U256, input: Vec<u8>, gas: u64) -> Vec<Frame> {
-    let mut data = input;
-    if to.is_none() {
-        data.insert(0, DEPLOY);
+    batch(key, vec![(to, value, input, gas)])
+}
+
+/// The frames of several calls, of which either all happen or none.
+pub fn batch(key: &Public, calls: Vec<(Option<Address>, U256, Vec<u8>, u64)>) -> Vec<Frame> {
+    let mut out = vec![proof(key), approval()];
+    let last = calls.len().saturating_sub(1);
+    for (i, (to, value, mut data, gas)) in calls.into_iter().enumerate() {
+        if to.is_none() {
+            data.insert(0, DEPLOY);
+        }
+        out.push(frame(MODE_SENDER, if i < last { ATOMIC_BATCH } else { 0 }, to, gas, value, data));
     }
-    vec![proof(key), approval(), frame(MODE_SENDER, 0, to, gas, value, data)]
+    out
 }
 
 /// The frames that hand the old key's account to a new key.

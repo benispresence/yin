@@ -20,7 +20,9 @@ use crate::crypto::keccak::keccak256_parts;
 use crate::ethash::Ethash;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::Env;
+use crate::exchange;
 use crate::ledger::Ledger;
+use crate::market::Market;
 use crate::pool::Pool;
 use crate::schedule;
 use crate::stake::{self, Finality, Set, Validator, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
@@ -78,6 +80,8 @@ pub struct Entry {
     pub set: Arc<Set>,
     /// The new coins that it made for its miner, or for all validators.
     pub reward: U256,
+    /// The coins that the exchange burned with it.
+    pub burned: U256,
     pub receipts: Vec<Receipt>,
     /// Where it is in the file of blocks.
     pub place: Option<u64>,
@@ -115,6 +119,8 @@ pub struct Chain {
     evidence: Vec<Evidence>,
     /// Every stake, also those that are over.
     pub stakes: Ledger,
+    /// The exchange's pools. Whoever reads them keeps a copy of this pointer.
+    pub market: Arc<Market>,
     store: Option<Store>,
     /// The next block comes from the node's own disk.
     loading: bool,
@@ -128,6 +134,7 @@ struct Ran {
     finality: Finality,
     set: Arc<Set>,
     reward: U256,
+    burned: U256,
     /// If the block is a checkpoint, what the votes for it can earn.
     pot: Option<U256>,
 }
@@ -200,6 +207,7 @@ impl Chain {
             finality: Finality::genesis(hash, set.clone()),
             set,
             reward: U256::ZERO,
+            burned: U256::ZERO,
             receipts: Vec::new(),
             place: None,
         };
@@ -218,6 +226,7 @@ impl Chain {
             seen_headers: HashMap::new(),
             evidence: Vec::new(),
             stakes: Ledger::new(world.get(&TIME)),
+            market: Arc::new(Market::new()),
             store: None,
             loading: false,
             archive,
@@ -522,9 +531,11 @@ impl Chain {
         payload: &Payload,
         parent: &Entry,
         ran: (State, Vec<Receipt>, Vec<u32>),
+        env: &Env,
         trusted: bool,
     ) -> Result<Ran, &'static str> {
         let (mut state, receipts, mut changed) = ran;
+        let from_exchange = exchange::burn(&mut state, env);
         let mut finality = parent.finality.clone();
         for v in &payload.votes {
             if !self.check_vote(v, parent, &finality, trusted) {
@@ -534,7 +545,7 @@ impl Chain {
             stake::pay_vote(&mut state, v, earned, &header.coinbase);
         }
         let used = receipts.last().map_or(0, |r| r.cumulative_gas);
-        let mut burned = header.base_fee.wmul(U256::from_u64(used));
+        let mut burned = header.base_fee.wmul(U256::from_u64(used)).wadd(from_exchange);
         let today = timestake::today(&mut state);
         for e in &payload.evidence {
             let v = self.guilty(e, parent, &mut state).ok_or("invalid evidence")?;
@@ -570,7 +581,7 @@ impl Chain {
         }
         let encoded: Vec<Vec<u8>> = receipts.iter().map(|r| r.encode()).collect();
         header.receipt_root = list_root(&encoded);
-        Ok(Ran { header, world, receipts, finality, set, reward, pot })
+        Ok(Ran { header, world, receipts, finality, set, reward, burned: from_exchange, pot })
     }
 
     /// Checks a block and adds it. Returns whether it is the new head.
@@ -610,7 +621,7 @@ impl Chain {
             receipts.push(receipt(tx, done, used));
         }
         let ran = self
-            .finish(h.clone(), &block.payload, &parent, (state, receipts, changed), trusted)
+            .finish(h.clone(), &block.payload, &parent, (state, receipts, changed), &env, trusted)
             .map_err(Refused::Invalid)?;
         if ran.header != *h {
             return Err(Refused::Invalid(if ran.header.state_root != h.state_root {
@@ -646,6 +657,7 @@ impl Chain {
             finality,
             set: ran.set,
             reward: ran.reward,
+            burned: ran.burned,
             receipts: ran.receipts,
             block,
         });
@@ -699,13 +711,20 @@ impl Chain {
             // It is on a side chain now, and those stay in memory.
             self.entries.insert(hash, old);
         }
+        if self.canonical.len() > keep {
+            Arc::make_mut(&mut self.market).cut(keep as u64);
+        }
         self.canonical.truncate(keep);
         if let Some(s) = self.store.as_mut().filter(|s| s.next() > keep as u64) {
             s.cut(keep as u64);
         }
         for e in fresh.iter().rev() {
             self.canonical.push(e.hash);
-            self.stakes.add(&e.receipts, e.block.header.timestamp);
+            let h = &e.block.header;
+            self.stakes.add(&e.receipts, h.timestamp);
+            if !e.receipts.is_empty() || !e.burned.is_zero() {
+                Arc::make_mut(&mut self.market).add(&e.receipts, e.burned, h.number, h.timestamp);
+            }
             for (i, tx) in e.block.txs.iter().enumerate() {
                 self.tx_index.insert(tx.hash, (e.hash, i));
                 self.pool.remove(tx);
@@ -912,7 +931,7 @@ impl Chain {
             base_fee: env.base_fee,
             requests: payload.hash(),
         };
-        let ran = self.finish(header, &payload, &parent, (state, receipts, changed), true).ok()?;
+        let ran = self.finish(header, &payload, &parent, (state, receipts, changed), &env, true).ok()?;
         Some(Block { header: ran.header, txs, payload, seal: Vec::new() })
     }
 

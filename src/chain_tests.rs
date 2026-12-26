@@ -19,12 +19,12 @@ use crate::u256::U256;
 use crate::{ethash, hex, rules, schedule, shares, wallet};
 use std::sync::Arc;
 
-fn big(v: u64) -> U256 {
+pub fn big(v: u64) -> U256 {
     U256::from_u64(v)
 }
 
 /// Runs a test with the stack that the node's threads have.
-fn deep(test: fn()) {
+pub fn deep(test: fn()) {
     let t = std::thread::Builder::new().stack_size(crate::evm::THREAD_STACK).spawn(test).unwrap();
     assert!(t.join().is_ok());
 }
@@ -81,32 +81,32 @@ fn ethash_accepts_ethereums_first_block() {
 }
 
 /// A chain with four validators whose clock the test moves.
-struct Net {
-    chain: Chain,
-    signers: Vec<Signer>,
+pub struct Net {
+    pub chain: Chain,
+    pub signers: Vec<Signer>,
 }
 
 impl Net {
-    fn new(transition: u64) -> Net {
+    pub fn new(transition: u64) -> Net {
         let chain = Chain::new(Config::dev(transition, 12, 4), true);
         let signers = (0..4).map(|i| Signer::from_seed(dev_seed(i), Profile::Standard)).collect();
         Net { chain, signers }
     }
 
     /// Whether the next block should be staked.
-    fn staked_next(&self) -> bool {
+    pub fn staked_next(&self) -> bool {
         self.chain.is_stake_height(&self.chain.head())
     }
 
     /// Mines the next block. The proof of work is left out: such blocks go in as
     /// trusted.
-    fn mine(&mut self, coinbase: u8, after: u64) -> Option<Block> {
+    pub fn mine(&mut self, coinbase: u8, after: u64) -> Option<Block> {
         let time = self.chain.head().block.header.timestamp + after;
         self.chain.build([coinbase; 20], time, b"test", false)
     }
 
     /// Makes the next block, sealed if it is proof of stake.
-    fn make(&mut self, coinbase: u8, after: u64) -> Block {
+    pub fn make(&mut self, coinbase: u8, after: u64) -> Block {
         let time = self.chain.head().block.header.timestamp + after;
         let mut block = self.chain.build([coinbase; 20], time, b"test", self.staked_next()).unwrap();
         if block.header.is_stake() {
@@ -118,7 +118,7 @@ impl Net {
         block
     }
 
-    fn add(&mut self, block: Block) -> Result<bool, Refused> {
+    pub fn add(&mut self, block: Block) -> Result<bool, Refused> {
         let trusted = !block.header.is_stake();
         let done = self.chain.import(block, trusted);
         // No block makes or loses a coin that the chain doesn't count.
@@ -136,11 +136,11 @@ impl Net {
         done
     }
 
-    fn time(&self) -> Totals {
+    pub fn time(&self) -> Totals {
         Totals::read(self.chain.head_world().get(&TIME)).unwrap()
     }
 
-    fn vote(&mut self) {
+    pub fn vote(&mut self) {
         for i in 0..self.signers.len() {
             let ballot = self.chain.ballot(i as u32);
             let id = self.chain.config.chain_id;
@@ -150,7 +150,7 @@ impl Net {
         }
     }
 
-    fn run(&mut self, blocks: usize) {
+    pub fn run(&mut self, blocks: usize) {
         for _ in 0..blocks {
             let block = self.make(1, 12);
             assert_eq!(self.add(block), Ok(true));
@@ -158,7 +158,7 @@ impl Net {
         }
     }
 
-    fn staked(&self) -> U256 {
+    pub fn staked(&self) -> U256 {
         self.chain.head_world().get(&STAKING).unwrap().balance
     }
 }
@@ -476,7 +476,7 @@ fn blocks_come_back_from_disk() {
 }
 
 /// Two chains have the same blocks, and know the same about them.
-fn same(a: &Chain, b: &Chain) {
+pub fn same(a: &Chain, b: &Chain) {
     assert_eq!(a.head().hash, b.head().hash);
     for n in 0..=b.head().block.header.number {
         let (x, y) = (a.at(n).unwrap(), b.at(n).unwrap());
@@ -585,14 +585,14 @@ fn old_blocks_leave_the_memory() {
 
 // Transactions
 
-const ME: usize = 0;
+pub const ME: usize = 0;
 const PAYER: usize = 1;
 
-fn key(i: usize) -> Signer {
+pub fn key(i: usize) -> Signer {
     Signer::from_seed(dev_account_seed(i), Profile::Standard)
 }
 
-fn owner(i: usize) -> Address {
+pub fn owner(i: usize) -> Address {
     Config::dev(10, 12, 0).alloc[i].0
 }
 
@@ -981,7 +981,7 @@ fn the_full_dataset_agrees_with_the_cache() {
 
 // Staking
 
-fn coins(n: u64) -> U256 {
+pub fn coins(n: u64) -> U256 {
     COIN.wmul(big(n))
 }
 

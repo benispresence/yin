@@ -449,7 +449,7 @@ pub fn start(v: &View, q: &Fields) -> Result<Done, String> {
     let days = days.ok_or("A stake is for 1 to 5555 full days.")?;
     let call = rpc::a_call(sender(q)?, Some(TIME), value, timestake::call("stakeStart(uint256)", days));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, call)?)));
+        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, &[call])?)));
     }
     let t = rpc::time_totals(v.node).ok_or("This network has no staking.")?;
     let more = t.units_for(value, days);
@@ -471,7 +471,7 @@ pub fn start(v: &View, q: &Fields) -> Result<Done, String> {
     ]);
     warning.raw("Once it is over, collect it within 14 days, or it begins to lose coins.</p>");
     let fields = ["from", "amount", "days"].map(|n| (n, q.get(n)));
-    review_with(v, "Start this stake?", "/stakes/start", &call, &fields, &facts, &warning)
+    review_with(v, "Start this stake?", "/stakes/start", &[call], &fields, &facts, &warning)
 }
 
 pub fn end(v: &View, q: &Fields) -> Result<Done, String> {
@@ -480,7 +480,7 @@ pub fn end(v: &View, q: &Fields) -> Result<Done, String> {
     let x = mine.find(|x| x.stake.id == id).ok_or("None of your accounts has this stake.")?;
     let call = rpc::a_call(x.stake.owner, Some(TIME), U256::ZERO, timestake::call("stakeEnd(uint256)", id));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, call)?)));
+        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, &[call])?)));
     }
     let t = rpc::time_totals(v.node).ok_or("This network has no staking.")?;
     let mut facts = Html::new();
@@ -502,7 +502,7 @@ pub fn end(v: &View, q: &Fields) -> Result<Done, String> {
     } else if x.stake.state(t.today) == "pending" {
         title = "Take this stake back?";
     }
-    review_with(v, title, "/stakes/end", &call, &[("id", q.get("id"))], &facts, &warning)
+    review_with(v, title, "/stakes/end", &[call], &[("id", q.get("id"))], &facts, &warning)
 }
 
 pub fn give(v: &View, q: &Fields) -> Result<Done, String> {
@@ -514,7 +514,7 @@ pub fn give(v: &View, q: &Fields) -> Result<Done, String> {
     let data = timestake::call_with("safeTransferFrom(address,address,uint256)", &words);
     let call = rpc::a_call(x.stake.owner, Some(TIME), U256::ZERO, data);
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, call)?)));
+        return Ok(Done::Go("/stakes", sent(&rpc::spend(v.node, &[call])?)));
     }
     let mut facts = Html::new();
     fact(&mut facts, "Stake", &format!("Number {}, {} YIN for {}", id, units(x.stake.amount, 18), length(x.stake.days)));
@@ -524,5 +524,5 @@ pub fn give(v: &View, q: &Fields) -> Result<Done, String> {
     warning.raw("<p class=\"warn\">The new owner gets the coins and everything they have earned. This can't be undone, and ");
     warning.raw("if no Yin wallet made the address, the coins are lost.</p>");
     let fields = ["id", "to"].map(|n| (n, q.get(n)));
-    review_with(v, "Give this stake away?", "/stakes/give", &call, &fields, &facts, &warning)
+    review_with(v, "Give this stake away?", "/stakes/give", &[call], &fields, &facts, &warning)
 }

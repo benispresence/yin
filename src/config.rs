@@ -1,5 +1,6 @@
 //! The parameters of a network.
 
+use crate::account;
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::predeploys;
@@ -152,6 +153,13 @@ impl Config {
         };
         deploy(STAKING, predeploys::STAKING);
         deploy(timestake::TIME, predeploys::STAKES);
+        deploy(account::BURN, predeploys::BURN);
+        deploy(account::WYIN, predeploys::WYIN);
+        deploy(account::SYMMETRICAL, predeploys::SYMMETRICAL);
+        deploy(account::ASYMMETRICAL, predeploys::ASYMMETRICAL);
+        deploy(account::ROUTER, predeploys::ROUTER);
+        deploy(account::POSITIONS, predeploys::POSITIONS);
+        deploy(account::QUOTER, predeploys::QUOTER);
         deploy(hex::address("ca11bde05977b3631167028862be2a173976ca11").expect("an address"), predeploys::MULTICALL3);
         deploy(hex::address("4e59b44847b379578588920ca78fbf26c0b4956c").expect("an address"), predeploys::CREATE2_FACTORY);
         deploy(crate::evm::EXPIRY_VERIFIER, predeploys::EXPIRY);

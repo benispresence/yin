@@ -6,6 +6,7 @@ pub mod Coins
 pub mod Finality
 pub mod Lottery
 pub mod Money
+pub mod Pool
 pub mod Schedule
 pub mod Time
 from Rattle.yin.crate.needs use schedule-units-overflow_add-result-else-n-t-2-goal

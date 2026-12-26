@@ -109,7 +109,8 @@ everything together:
 - **Miners** get the pay of their blocks in full. The pot of a day is spread over its blocks, so faster blocks pay less each.
 - **Validators and stakes** get less than their part, by the square root of how many shares they have of all that there
   could be. [STAKING.md](STAKING.md#the-rules) has the table. The rest is never made.
-- **Burning** lowers the sum further: base fees, half of all penalties, bonds, and pay for missing votes.
+- **Burning** lowers the sum further: base fees, a part of every swap's fee on the [exchange](EXCHANGE.md#burning), half of all
+  penalties, bonds, and pay for missing votes.
 
 **The launch is the exception.** Yin starts without any coins, and 3.69% of nothing is nothing. So in the first year, each
 mined or staked block makes some more: 4 YIN at first, and evenly less with every block, down to 0 at block 2,628,000. That is

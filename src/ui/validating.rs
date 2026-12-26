@@ -254,12 +254,12 @@ pub fn begin(v: &View, q: &Fields) -> Result<Done, String> {
     let words = [key, U256::from_u64(fee), U256::from_u64(s.id)];
     let tx = rpc::a_call(s.owner, Some(STAKING), bond, call_with("register(bytes32,uint256,uint256)", &words));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, tx)?)));
+        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, &[tx])?)));
     }
     let mut facts = outlook(v, &t, &s, 0);
     fact(&mut facts, "Your fee", &format!("{}% of what lent stakes earn", hundredths(fee)));
     let fields = ["stake", "key", "fee", "bond"].map(|n| (n, q.get(n)));
-    review_with(v, "Begin this validator?", "/validating/begin", &tx, &fields, &facts, &risk(true))
+    review_with(v, "Begin this validator?", "/validating/begin", &[tx], &fields, &facts, &risk(true))
 }
 
 pub fn lend(v: &View, q: &Fields) -> Result<Done, String> {
@@ -277,7 +277,7 @@ pub fn lend(v: &View, q: &Fields) -> Result<Done, String> {
     let words = [U256::from_u64(index as u64), U256::from_u64(s.id)];
     let tx = rpc::a_call(s.owner, Some(STAKING), bond, call_with("join(uint256,uint256)", &words));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, tx)?)));
+        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, &[tx])?)));
     }
     let mut facts = outlook(v, &t, &s, validator.fee);
     let operator: Address = validator.operator;
@@ -285,7 +285,7 @@ pub fn lend(v: &View, q: &Fields) -> Result<Done, String> {
     facts.raw("</dd></div>");
     fact(&mut facts, "Its fee", &format!("{}%", hundredths(validator.fee)));
     let fields = ["stake", "validator", "bond"].map(|n| (n, q.get(n)));
-    review_with(v, "Lend this stake?", "/validating/lend", &tx, &fields, &facts, &risk(false))
+    review_with(v, "Lend this stake?", "/validating/lend", &[tx], &fields, &facts, &risk(false))
 }
 
 fn find(v: &View, q: &Fields) -> Result<Bond, String> {
@@ -298,11 +298,11 @@ pub fn collect(v: &View, q: &Fields) -> Result<Done, String> {
     let b = find(v, q)?;
     let tx = rpc::a_call(b.position.owner, Some(STAKING), U256::ZERO, call("claim(uint256)", b.position.id));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, tx)?)));
+        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, &[tx])?)));
     }
     let mut facts = Html::new();
     fact(&mut facts, "You get", &format!("{} YIN", about(b.earned, 18, 6)));
-    review_with(v, "Collect this?", "/validating/claim", &tx, &[("id", q.get("id"))], &facts, &Html::new())
+    review_with(v, "Collect this?", "/validating/claim", &[tx], &[("id", q.get("id"))], &facts, &Html::new())
 }
 
 pub fn leave(v: &View, q: &Fields) -> Result<Done, String> {
@@ -310,7 +310,7 @@ pub fn leave(v: &View, q: &Fields) -> Result<Done, String> {
     let t = rpc::time_totals(v.node).ok_or("This network has no staking.")?;
     let tx = rpc::a_call(b.position.owner, Some(STAKING), U256::ZERO, call("leave(uint256)", b.position.id));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, tx)?)));
+        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, &[tx])?)));
     }
     let last = t.today + stake::DELAY;
     let mut facts = Html::new();
@@ -321,21 +321,21 @@ pub fn leave(v: &View, q: &Fields) -> Result<Done, String> {
         warning.raw("<p class=\"warn\">This closes the validator, also for everybody who lent it a stake. Keep it running ");
         warning.raw("until then.</p>");
     }
-    review_with(v, "Stop validating?", "/validating/leave", &tx, &[("id", q.get("id"))], &facts, &warning)
+    review_with(v, "Stop validating?", "/validating/leave", &[tx], &[("id", q.get("id"))], &facts, &warning)
 }
 
 pub fn withdraw(v: &View, q: &Fields) -> Result<Done, String> {
     let b = find(v, q)?;
     let tx = rpc::a_call(b.position.owner, Some(STAKING), U256::ZERO, call("withdraw(uint256)", b.position.id));
     if q.get("sure") == "yes" {
-        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, tx)?)));
+        return Ok(Done::Go("/validating", sent(&rpc::spend(v.node, &[tx])?)));
     }
     let bond = if b.lost { U256::ZERO } else { b.position.bond };
     let mut facts = Html::new();
     fact(&mut facts, "Bond", &format!("{} YIN{}", units(bond, 18), if b.lost { ", as it was burned" } else { "" }));
     fact(&mut facts, "Earned", &format!("{} YIN", about(b.earned, 18, 6)));
     fact(&mut facts, "You get", &format!("{} YIN", about(bond.wadd(b.earned), 18, 6)));
-    review_with(v, "Take this back?", "/validating/withdraw", &tx, &[("id", q.get("id"))], &facts, &Html::new())
+    review_with(v, "Take this back?", "/validating/withdraw", &[tx], &[("id", q.get("id"))], &facts, &Html::new())
 }
 
 /// What one share more would earn in 365 days, in hundredths of a percent of the

@@ -190,6 +190,34 @@ try {
   await keep("one");
   check(true, "and lends it to a validator");
 
+  // A swap on Yin's own exchange: a token, a pool of 1000 YIN and 500 of it, and 1 YIN for it
+  const mined = (hash) => until(() => rpc("eth_getTransactionReceipt", hash), "a receipt");
+  const word = (v) => BigInt(v).toString(16).padStart(64, "0");
+  const code = "0x" + fs.readFileSync(path.join(import.meta.dirname, "vectors/Token.hex"), "utf8").trim();
+  const token = (await mined(await rpc("eth_sendTransaction", { from: rich, data: code }))).contractAddress;
+  const router = "0x" + "94c".padStart(40, "0");
+  await mined(await rpc("eth_sendTransaction", { from: rich, to: token, data: "0x095ea7b3" + word(router) + word(500e6) }));
+  const both = "0x23790216" + [word(0), word(token), word(10n ** 21n), word(500e6), word(0), word(0), word(rich), word(2n ** 60n)].join("");
+  await mined(await rpc("eth_sendTransaction", { from: rich, to: router, value: "0x" + (10n ** 21n).toString(16), data: both }));
+  await press("go", "stakes");
+  await press("go", "home");
+  await press("go", "swap");
+  await shows("First add the token");
+  await press("go", "token");
+  await fill("token", { address: token });
+  await shows("Added JADE");
+  await press("go", "home");
+  await press("go", "swap");
+  await until(() => run(() => Boolean(document.querySelector("#give"))), "the form of a swap");
+  await keep("swap");
+  await fill("swap", { give: "0x" + "0".repeat(40), get: token, amount: "1" });
+  await shows("and at least 0.49");
+  await until(() => run(() => Boolean(document.querySelector('button[data-do="sign"]'))), "the fee");
+  await keep("swap-review");
+  await press("sign");
+  await until(async () => BigInt(await rpc("eth_call", { to: token, data: "0x70a08231" + word(me) }, "latest")) > 495000n, "the swapped tokens");
+  check(BigInt((await rpc("yin_exchange")).burned) > 0n, "the phone swaps, and that burns YIN");
+
   // Android may stop an app at any time.
   shell("am", "force-stop", "yin.wallet");
   open();

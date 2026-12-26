@@ -57,6 +57,8 @@ button.net, span.net {
 .stack { display: grid; }
 .stack button { margin-top: 12px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.three { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.three button { padding-inline: 8px; }
 .warn { margin: 16px 0; }
 .warn button.quiet { min-height: 0; padding: 0; }
 

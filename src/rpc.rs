@@ -1,11 +1,15 @@
 //! JSON-RPC over HTTP, as Ethereum's wallets and tools speak it, and the same
 //! methods as tools for AI agents over the Model Context Protocol (/mcp).
 
+use crate::account::{BURN, POSITIONS, ROUTER, WYIN};
 use crate::block::{Header, Receipt};
 use crate::chain::{next_base_fee, now, Entry};
 use crate::crypto::keccak::keccak256;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::{frames, Env, MAX_TX_GAS};
+use crate::exchange::{self, Asker};
+use crate::market::{Market, Pool};
+use crate::trade::{self, Call};
 use crate::json::{data, object, quantity, text, Json};
 use crate::node::{spawn, Node};
 use crate::state::{Account, Address, Log, State, World};
@@ -131,6 +135,10 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_stakes", &["address", "block?"], "An account's stakes, and what ending each one would pay now."),
     ("yin_stake", &["id"], "One stake, also if it has ended: who started it, what it earned, and what it was worth."),
     ("yin_quoteStake", &["amount", "days"], "What a new stake would get: its shares, its end, and what a day pays if nothing else changes."),
+    ("yin_exchange", &[], "The native exchange: the YIN that it burned, what was swapped in the last day, and its contracts."),
+    ("yin_pools", &["address?"], "The exchange's pools, those with the most YIN first, or only those of one token. `price` is what one of the second token costs in the first, in units of 10^-18."),
+    ("yin_quoteSwap", &["give", "get", "amount", "exact?", "address?", "slippageBps?"], "The best way to swap, through symmetrical and asymmetrical pools. `amount` is what to give, or what to get if `exact` is out. With an address, `calls` are the transactions for it, in order."),
+    ("yin_liquidity", &["address"], "An account's liquidity in the exchange, and the fees that it has earned."),
     ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
 ];
 
@@ -142,6 +150,14 @@ fn arg<'a>(params: &'a [Json], i: usize) -> Option<&'a Json> {
 
 fn arg_address(params: &[Json], i: usize) -> Result<Address, Fault> {
     arg(params, i).and_then(|v| v.str()).and_then(hex::address).ok_or_else(|| invalid("expected an address"))
+}
+
+/// A token, or YIN itself.
+fn arg_token(params: &[Json], i: usize) -> Result<Address, Fault> {
+    match arg(params, i).and_then(|v| v.str()) {
+        Some(s) if s.eq_ignore_ascii_case("YIN") => Ok(trade::YIN),
+        _ => arg_address(params, i).map_err(|_| invalid("expected a token's address, or YIN")),
+    }
 }
 
 fn arg_hash(params: &[Json], i: usize) -> Result<H256, Fault> {
@@ -365,6 +381,9 @@ fn show_block(e: &Entry, full: bool) -> Json {
         out.push(("proposer", quantity(h.proposer().unwrap_or(0) as u64)));
         out.push(("round", quantity(h.nonce)));
     }
+    if !e.burned.is_zero() {
+        out.push(("exchangeBurned", big(e.burned)));
+    }
     out.push(("votes", quantity(e.block.payload.votes.len() as u64)));
     out.push(("slashings", quantity(e.block.payload.evidence.len() as u64)));
     object(out)
@@ -530,13 +549,6 @@ fn estimate(node: &Node, params: &[Json]) -> Result<u64, Fault> {
     least_gas(tx, &world, &env)
 }
 
-/// Runs a call after the latest block. It changes nothing.
-fn on_head(node: &Node, call: Tx) -> Result<(Tx, World, Env), Fault> {
-    let from = data(&call.sender);
-    let (_, world, env) = prepare_call(node, &[object(vec![("from", from)])])?;
-    Ok((Tx { gas: MAX_TX_GAS, ..call }, world, env))
-}
-
 /// A call or, without a recipient, a deployment.
 pub fn a_call(from: Address, to: Option<Address>, value: U256, input: Vec<u8>) -> Tx {
     Tx { kind: 2, sender: from, to, value, data: input, ..Tx::default() }
@@ -544,17 +556,17 @@ pub fn a_call(from: Address, to: Option<Address>, value: U256, input: Vec<u8>) -
 
 /// What a token calls itself, and how many decimal places it has.
 pub fn token_info(node: &Node, token: &Address) -> Option<(String, u8)> {
-    let ask = |selector: [u8; 4]| {
-        let (mut tx, world, env) = on_head(node, a_call([0; 20], Some(*token), U256::ZERO, selector.to_vec())).ok()?;
-        tx.gas = 200_000;
-        simulate(&tx, &world, &env).ok().filter(|d| d.success).map(|d| d.output)
-    };
-    let decimals = U256::from_be(ask([0x31, 0x3c, 0xe5, 0x67])?.get(..32)?).to_u64().filter(|d| *d <= 36)?;
-    let symbol = json::abi_text(&ask([0x95, 0xd8, 0x9b, 0x41])?)?;
-    Some((symbol.chars().filter(|c| !c.is_control()).take(16).collect(), decimals as u8))
+    let t = asker(node)?.token(token)?;
+    Some((if *token == WYIN { String::from("WYIN") } else { t.symbol }, t.decimals))
 }
 
-/// What a transaction would cost.
+/// The chain after its latest block, for questions to contracts.
+pub fn asker(node: &Node) -> Option<Asker> {
+    let (world, env) = next_block(node, None).ok()?;
+    Some(Asker { world, env })
+}
+
+/// What a transaction would cost, and what it does.
 pub struct Quote {
     pub gas: u64,
     /// The highest fee, which the account needs. What is left over comes back.
@@ -563,7 +575,9 @@ pub struct Quote {
     pub likely: U256,
     tip: U256,
     price: U256,
-    call_gas: u64,
+    call_gas: Vec<u64>,
+    /// What the last call returns.
+    pub output: Vec<u8>,
 }
 
 /// The tip and the highest price per gas, with room for the base fee to double.
@@ -573,13 +587,33 @@ fn usual_price(node: &Node) -> (U256, U256) {
     (tip, base.wadd(tip).wmul(U256::from_u64(2)))
 }
 
-pub fn quote(node: &Node, call: &Tx) -> Result<Quote, String> {
-    let (tx, world, env) = on_head(node, call.clone()).map_err(|e| e.message)?;
-    let call_gas = least_gas(tx, &world, &env).map_err(|e| e.message)?.saturating_add(wallet::EXTRA_GAS).min(MAX_TX_GAS);
+/// The frames of one account's calls, with the gas for each.
+fn frames_of(key: &wallet::Public, calls: &[Tx], gas: &[u64]) -> Vec<crate::tx::Frame> {
+    let one = |(c, gas): (&Tx, &u64)| (c.to, c.value, c.data.clone(), *gas);
+    wallet::batch(key, calls.iter().zip(gas).map(one).collect())
+}
+
+/// Tries calls of one account, each after the others.
+pub fn quote(node: &Node, calls: &[Tx]) -> Result<Quote, String> {
+    let sender = calls.first().ok_or("there is nothing to do")?.sender;
+    let (mut call_gas, mut output) = (Vec::new(), Vec::new());
+    let Asker { mut world, env } = asker(node).ok_or("the node has no state")?;
+    for call in calls {
+        let mut tx = Tx { gas: MAX_TX_GAS, chain_id: None, ..call.clone() };
+        tx.gas = least_gas(tx.clone(), &world, &env).map_err(|e| {
+            let output = e.data.as_ref().and_then(|d| d.bytes()).unwrap_or_default();
+            exchange::reason(&output).map_or(e.message, String::from)
+        })?;
+        // A pool's price can move past more ticks until a block has this.
+        let more = if call.to.is_some_and(|t| t == ROUTER || t == POSITIONS) { tx.gas / 4 } else { 0 };
+        call_gas.push(tx.gas.saturating_add(wallet::EXTRA_GAS + more).min(MAX_TX_GAS));
+        let mut state = State::new(world);
+        output = execute(&mut state, &env, &tx, Checks::Simulate)?.output;
+        world = state.commit();
+    }
     let (tip, price) = usual_price(node);
-    let frames = wallet::call(&[1; 40], call.to, call.value, call.data.clone(), call_gas);
-    let tx = wallet::build(1, call.sender, 1, tip, price, frames);
-    Ok(Quote { gas: tx.gas, most: tx.fee, likely: tx.fee.shr(1), tip, price, call_gas })
+    let tx = wallet::build(1, sender, 1, tip, price, frames_of(&[1; 40], calls, &call_gas));
+    Ok(Quote { gas: tx.gas, most: tx.fee, likely: tx.fee.shr(1), tip, price, call_gas, output })
 }
 
 /// Signs frames with the keys of `account`, and sends them.
@@ -602,12 +636,13 @@ fn sign_and_send(
 }
 
 /// Spends from one of the owner's accounts, for the control pages.
-pub fn spend(node: &Node, call: Tx) -> Result<H256, String> {
-    let q = quote(node, &call)?;
+pub fn spend(node: &Node, calls: &[Tx]) -> Result<H256, String> {
+    let q = quote(node, calls)?;
+    let sender = calls.first().ok_or("there is nothing to do")?.sender;
     let mut accounts = node.accounts.lock().unwrap();
-    let key = accounts.iter_mut().find(|k| k.signer.account() == call.sender).ok_or("this node doesn't have the key")?;
-    let frames = wallet::call(&key.signer.public(), call.to, call.value, call.data, q.call_gas);
-    sign_and_send(node, call.sender, None, (q.tip, q.price), frames, &mut [&mut key.signer])
+    let key = accounts.iter_mut().find(|k| k.signer.account() == sender).ok_or("this node doesn't have the key")?;
+    let frames = frames_of(&key.signer.public(), calls, &q.call_gas);
+    sign_and_send(node, sender, None, (q.tip, q.price), frames, &mut [&mut key.signer])
 }
 
 /// Hands an account to a new key.
@@ -1313,6 +1348,127 @@ fn quote_time_stake(node: &Node, params: &[Json]) -> Answer {
     ]))
 }
 
+/// The chain after its latest block, and the exchange's pools.
+pub fn exchange_now(node: &Node) -> Option<(Asker, Arc<Market>)> {
+    let market = node.chain.lock().unwrap().market.clone();
+    Some((asker(node)?, market))
+}
+
+fn exchange_or_fault(node: &Node) -> Result<(Asker, Arc<Market>), Fault> {
+    exchange_now(node).ok_or_else(|| server("the node has no state"))
+}
+
+/// Calls of the exchange as transactions of an account.
+pub fn as_txs(from: &Address, calls: Vec<Call>) -> Vec<Tx> {
+    calls.into_iter().map(|c| a_call(*from, Some(c.to), c.value, c.data)).collect()
+}
+
+fn the_exchange(node: &Node) -> Answer {
+    let (a, m) = exchange_or_fault(node)?;
+    let day = now().saturating_sub(86_400);
+    let swapped = m.pools.iter().filter(|p| p.has_yin()).fold(U256::ZERO, |s, p| s.wadd(p.past.since(day)[0]));
+    Ok(object(vec![
+        ("burned", big(a.slot(&BURN, &U256::ZERO))),
+        ("burnedLastDay", big(m.burned.since(day)[0])),
+        ("swappedLastDay", big(swapped)),
+        ("symmetricalPools", quantity(m.pools.iter().filter(|p| p.fee.is_none()).count() as u64)),
+        ("asymmetricalPools", quantity(m.pools.iter().filter(|p| p.fee.is_some()).count() as u64)),
+        ("router", data(&ROUTER)),
+        ("positions", data(&POSITIONS)),
+        ("wrappedYin", data(&WYIN)),
+        ("burn", data(&BURN)),
+    ]))
+}
+
+fn show_token(a: &Asker, token: &Address) -> Json {
+    let known = a.token(token);
+    object(vec![
+        ("address", data(token)),
+        ("symbol", known.as_ref().map_or(Json::Null, |t| text(&t.symbol))),
+        ("decimals", known.as_ref().map_or(Json::Null, |t| quantity(t.decimals as u64))),
+    ])
+}
+
+fn show_pool(a: &Asker, p: &Pool) -> Vec<(&'static str, Json)> {
+    let now = a.look(p);
+    let places = p.tokens.map(|t| a.token(&t).map_or(18, |t| t.decimals));
+    let past = p.past.since(crate::chain::now().saturating_sub(86_400));
+    vec![
+        ("pool", data(&p.at)),
+        ("kind", text(if p.fee.is_none() { "symmetrical" } else { "asymmetrical" })),
+        ("feePpm", quantity(p.fee.unwrap_or(crate::market::SYMMETRICAL_FEE) as u64)),
+        ("tokens", Json::Array(p.tokens.iter().map(|t| show_token(a, t)).collect())),
+        ("holds", Json::Array(now.held.map(big).to_vec())),
+        ("price", now.price(places).map_or(Json::Null, big)),
+        ("swappedLastDay", Json::Array(past.map(big).to_vec())),
+    ]
+}
+
+fn pools(node: &Node, params: &[Json]) -> Answer {
+    let (a, m) = exchange_or_fault(node)?;
+    let only = arg(params, 0).map(|_| arg_address(params, 0)).transpose()?.map(|t| trade::in_pools(&t));
+    let list = a.deepest(&m, only.as_ref());
+    Ok(Json::Array(list.iter().take(200).map(|p| object(show_pool(&a, p))).collect()))
+}
+
+fn quote_swap(node: &Node, params: &[Json]) -> Answer {
+    let (give, get) = (arg_token(params, 0)?, arg_token(params, 1)?);
+    let amount = arg(params, 2).and_then(|v| v.u256()).ok_or_else(|| invalid("expected an amount"))?;
+    let exact_in = match arg(params, 3).and_then(|v| v.str()) {
+        None | Some("in") => true,
+        Some("out") => false,
+        Some(_) => return Err(invalid("`exact` is in or out")),
+    };
+    let (a, m) = exchange_or_fault(node)?;
+    let route = a.route(&m, &give, &get, amount, exact_in);
+    let r = route.ok_or_else(|| server("no pool can do this swap, or the pools have too little"))?;
+    let parts = r.parts().iter().map(|p| object(vec![("amount", big(p.amount)), ("path", data(&p.path))])).collect();
+    let burned = r.burned.iter().map(|(t, v)| object(vec![("token", data(t)), ("amount", big(*v))])).collect();
+    let mut out = vec![
+        ("give", show_token(&a, &give)),
+        ("get", show_token(&a, &get)),
+        ("paid", big(r.paid)),
+        ("got", big(r.got)),
+        ("impactBps", r.impact.map_or(Json::Null, quantity)),
+        ("parts", Json::Array(parts)),
+        ("burned", Json::Array(burned)),
+    ];
+    if arg(params, 4).is_some() {
+        let who = arg_address(params, 4)?;
+        let slippage = if arg(params, 5).is_some() { arg_number(params, 5)? } else { 50 };
+        if slippage > 5000 {
+            return Err(invalid("the slippage is in hundredths of a percent, up to 5000"));
+        }
+        let limit = r.limit(slippage);
+        let calls = a.swap(&who, &give, &get, &r, limit, now() + trade::PATIENCE);
+        // Trying them says how much gas each takes, or why one fails.
+        let tried = quote(node, &as_txs(&who, calls.clone()));
+        out.push(("gas", tried.as_ref().map_or(Json::Null, |t| Json::Array(t.call_gas.iter().map(|g| quantity(*g)).collect()))));
+        out.push(("problem", tried.err().map_or(Json::Null, |e| text(&e))));
+        let show = |c: &Call| object(vec![("to", data(&c.to)), ("value", big(c.value)), ("data", data(&c.data))]);
+        out.push(("allowance", if give == trade::YIN { Json::Null } else { big(a.allowance(&give, &who, &ROUTER)) }));
+        out.push(("limit", big(limit)));
+        out.push(("calls", Json::Array(calls.iter().map(show).collect())));
+    }
+    Ok(object(out))
+}
+
+fn liquidity(node: &Node, params: &[Json]) -> Answer {
+    let (a, m) = exchange_or_fault(node)?;
+    let show = |h: &exchange::Holding| {
+        let mut out = show_pool(&a, &h.pool);
+        out.push(("position", h.id.map_or(Json::Null, quantity)));
+        out.push(("liquidity", big(h.liquidity)));
+        out.push(("amounts", Json::Array(h.amounts.map(big).to_vec())));
+        out.push(("fees", if h.id.is_some() { Json::Array(h.fees.map(big).to_vec()) } else { Json::Null }));
+        let end = |t: i32| Json::Number(format!("{}", t));
+        out.push(("ticks", h.range.map_or(Json::Null, |(low, high)| Json::Array(vec![end(low), end(high)]))));
+        out.push(("inUse", Json::Bool(h.in_use())));
+        object(out)
+    };
+    Ok(Json::Array(a.holdings(&m, &arg_address(params, 0)?).iter().map(show).collect()))
+}
+
 fn schedule_of(node: &Node, params: &[Json]) -> Answer {
     let (from, count) = (arg_number(params, 0)?, arg_number(params, 1)?.min(1000));
     let t = node.chain.lock().unwrap().config.transition;
@@ -1340,6 +1496,8 @@ fn schema(name: &str) -> Json {
             ("description", text("Any of fromBlock, toBlock, blockHash, address, topics")),
         ]),
         "amount" => string("An amount in wei, in decimal or in hexadecimal with 0x"),
+        "give" | "get" => string("A token's address, or YIN"),
+        "exact" => string("in if the amount is what to give, or out if it is what to get"),
         "stateOverrides" => object(vec![("type", text("object"))]),
         "slots" | "rewardPercentiles" => object(vec![("type", text("array"))]),
         _ => any("A number, in decimal or in hexadecimal with 0x"),
@@ -1570,6 +1728,10 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_stakes" => time_stakes(node, params)?,
         "yin_stake" => one_stake(node, params)?,
         "yin_quoteStake" => quote_time_stake(node, params)?,
+        "yin_exchange" => the_exchange(node)?,
+        "yin_pools" => pools(node, params)?,
+        "yin_quoteSwap" => quote_swap(node, params)?,
+        "yin_liquidity" => liquidity(node, params)?,
         "yin_getTransactions" => transactions_of(node, params)?,
         _ => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
     })

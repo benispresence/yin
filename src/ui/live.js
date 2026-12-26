@@ -2,12 +2,17 @@
 "use strict";
 const parts = () => [...document.querySelectorAll("[data-live]")];
 let busy = false;
+let again = false;
 
 // A part in use, such as an open field, stays as it is.
-const inUse = (part) => part.contains(document.activeElement) || part.querySelector("details[open]") || part.matches(":hover");
+const inUse = (part) => {
+  if ("quick" in part.dataset) return false;
+  return part.contains(document.activeElement) || part.querySelector("details[open]") || part.matches(":hover");
+};
 
 async function refresh() {
-  if (busy || document.hidden || parts().every((p) => p.dataset.live === "none")) return;
+  if (document.hidden || parts().every((p) => p.dataset.live === "none")) return;
+  if (busy) return;
   busy = true;
   try {
     const here = location.href.replace(/([?&])(done|problem)=[^&#]*/g, "$1");
@@ -27,8 +32,26 @@ async function refresh() {
     // The node is away. The next try may find it.
   } finally {
     busy = false;
+    if (again) {
+      again = false;
+      refresh();
+    }
   }
 }
+
+// A form with a preview keeps its fields in the page's address, so that the node
+// can show what they come to.
+let typing;
+document.addEventListener("input", (event) => {
+  const form = event.target.closest("form[data-preview]");
+  if (!form) return;
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(new FormData(form))}`);
+    if (busy) again = true;
+    else refresh();
+  }, 250);
+});
 
 // How long it is until something, in the units that matter.
 function spell(ms) {
@@ -77,4 +100,9 @@ if (parts().length) setInterval(refresh, 3000);
 tick();
 setInterval(tick, 200);
 // A message is for once: a reload should not show it again.
-if (/[?&](done|problem)=/.test(location.search)) history.replaceState(null, "", location.pathname);
+if (/[?&](done|problem)=/.test(location.search)) {
+  const rest = new URLSearchParams(location.search);
+  rest.delete("done");
+  rest.delete("problem");
+  history.replaceState(null, "", location.pathname + (rest.size ? `?${rest}` : ""));
+}

@@ -5,10 +5,10 @@
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; }
 .net { font-size: 13px; padding: 2px 10px; border-radius: 12px; background: #dfae55; color: var(--black); }
 .top nav { display: flex; flex-wrap: wrap; gap: 0 4px; }
-.top nav a { padding: 10px 9px; border-bottom: 3px solid transparent; }
+.top nav a { padding: 10px 7px; border-bottom: 3px solid transparent; }
 .top nav a:hover { border-color: #6d6a5c; }
 .top nav a[aria-current="page"] { border-color: #dfae55; }
-.find { margin-left: auto; flex: 1 1 170px; max-width: 290px; }
+.find { margin-left: auto; flex: 1 1 140px; max-width: 290px; }
 .find input { background: #2a2a22; border-color: #55534a; color: var(--white); }
 .find ::placeholder { color: #b9b6a8; }
 
@@ -75,7 +75,7 @@ td details { margin: 0; }
 .acts form { display: inline-block; margin: 0 8px 4px 0; }
 form + .warn { margin-top: 16px; }
 .steps { counter-reset: step; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; }
-.said { max-width: none; margin: 0; padding: 14px max(20px, 3vw); background: var(--panel); font-weight: 600; }
+.said { max-width: none; margin: 0; padding: 14px calc(max(0px, (100vw - 1200px) / 2) + max(20px, 3vw)); background: var(--panel); font-weight: 600; }
 
 .curve { display: block; width: 100%; max-width: 900px; margin: 12px 0; }
 .curve text { font-size: 13px; fill: var(--dim); dominant-baseline: middle; }
@@ -111,6 +111,24 @@ footer .in { display: flex; gap: 24px; padding-block: 18px; color: var(--dim); f
 table.fit { width: auto; min-width: min(100%, 640px); }
 .rules { max-width: 70ch; }
 
+.pick { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 6px; }
+.pick .check { margin: 6px 0; min-height: 32px; }
+input[type="radio"] { width: 20px; min-height: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--act); }
+fieldset { margin: 16px 0 0; padding: 0; border: 0; }
+legend { font-weight: 600; padding: 0; }
+.pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 14px; }
+.pair label { font-weight: 400; margin-top: 6px; }
+.adding:has(option[value="symmetrical"]:checked) .range { display: none; }
+.holding { border-bottom: 1px solid var(--rule); padding-bottom: 20px; }
+.holding .acts { align-items: center; gap: 14px; }
+.holding .acts form { display: flex; gap: 8px; margin: 0; }
+.holding .acts select { width: auto; min-height: 44px; }
+.holding h2 .dim { font-weight: 400; font-size: 16px; }
+p.acts { max-width: none; }
+.two + p { margin-top: 28px; }
+input + .dim { margin-top: 6px; }
+[data-live] + p.dim { margin-top: 14px; }
+
 .cards.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; max-width: none; }
 .tabs a { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 6px 16px; border: 1.5px solid var(--rule); border-radius: 22px; text-decoration: none; font-weight: 600; }
@@ -143,6 +161,6 @@ td.time small { white-space: nowrap; }
   .stakes thead { display: none; }
   .stakes tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; padding: 14px 0; border-bottom: 1px solid var(--rule); }
   .stakes td { padding: 0; border: 0; text-align: left; white-space: normal; }
-  .stakes td:first-child::before { content: "No. "; }
+  .stakes:not(.pools) td:first-child::before { content: "No. "; }
   .stakes td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--dim); }
 }

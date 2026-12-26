@@ -1,11 +1,12 @@
 //! The block explorer.
 
-use super::{stakes, Fields, Page, View};
-use crate::account::{Address, EXPIRY_VERIFIER};
+use super::{exchange, stakes, Fields, Page, View};
+use crate::account::{Address, EXPIRY_VERIFIER, POSITIONS, ROUTER};
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
 use crate::html::{about, ago, count, date, short, units, Html};
 use crate::state::Account;
+use crate::trade::{Call, Swap};
 use crate::trie::H256;
 use crate::tx::{Tx, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
@@ -21,6 +22,9 @@ const AHEAD: u64 = 5;
 const LISTED: usize = 25;
 
 pub fn page(v: &View, path: &str, q: &Fields) -> Page {
+    if let Some(rest) = path.strip_prefix("/exchange") {
+        return exchange::page(v, rest.trim_matches('/'), q);
+    }
     let mut parts = path.trim_matches('/').split('/');
     let (kind, what) = (parts.next().unwrap_or(""), parts.next());
     if parts.next().is_some() {
@@ -286,9 +290,12 @@ fn status_mark(ok: bool) -> &'static str {
 
 /// What a transaction does, in a few words.
 fn action(tx: &Tx) -> &'static str {
-    let calls = tx.frames.iter().filter(|f| f.mode == MODE_SENDER).count();
     let (to, _, input) = tx.main_call();
+    // Approvals before the call that matters don't count.
+    let calls = if to.is_some() { 1 } else { tx.frames.iter().filter(|f| f.mode == MODE_SENDER).count() };
     match (calls, to) {
+        (1, Some(ROUTER)) if input.len() > 4 => if Swap::is_one(input) { "Swap" } else { "Liquidity" },
+        (1, Some(POSITIONS)) if input.len() > 4 => "Liquidity",
         (0, _) => "No call",
         (1, None) => "Contract deployment",
         (1, Some(a)) if a == tx.sender && input.first() == Some(&1) => "New key",
@@ -396,6 +403,9 @@ fn block(v: &View, which: &str) -> Page {
     row(&mut out, "Gas", &plain(&used));
     let burned = h.base_fee.wmul(U256::from_u64(h.gas_used));
     row(&mut out, "Base fee", &plain(&format!("{}, {} YIN burned", gwei(h.base_fee), about(burned, 18, 9))));
+    if !e.burned.is_zero() {
+        row(&mut out, "Exchange", &plain(&format!("{} YIN burned from swaps", about(e.burned, 18, 9))));
+    }
     let payload = &e.block.payload;
     if !payload.votes.is_empty() {
         let mut votes = Html::new();
@@ -485,6 +495,10 @@ fn transaction(v: &View, hash: &H256) -> Page {
         row(&mut out, "To", &v.account(&a));
     }
     row(&mut out, "Amount", &plain(&format!("{} YIN", units(value, 18))));
+    let swap = to.and_then(|to| Swap::read(&Call { to, value, data: input.to_vec() }));
+    if let Some(words) = swap.and_then(|s| exchange::swap_words(v, &s)) {
+        row(&mut out, "Swaps", &plain(&words));
+    }
     if let Some((e, i)) = &place {
         let r = &e.receipts[*i];
         if let Some(c) = &r.created {

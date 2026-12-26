@@ -69,6 +69,20 @@ Before you sign, the wallet asks the node what the transaction does, and says un
 costs, and what can burn. Websites that ask for any of this get the same explanations. [STAKING.md](STAKING.md) has
 the rules.
 
+## Swaps
+
+"Swap" exchanges YIN and the tokens that you have added, on Yin's own [exchange](EXCHANGE.md). The node looks for the
+best way through the pools, and the wallet makes the transaction itself. So whatever the node says, the wallet gives no
+more than your amount, and the swap fails if you would get less than the least that you saw. If the token needs an
+approval, it is for just this amount, and in the same transaction.
+
+- **Check the token's address** before you sign. Anybody can make a token with any name. One that calls itself YIN shows up as
+  "not-YIN".
+- **A price that is 3% worse or more** than for a small swap comes with a warning.
+- **A dishonest node** could still offer you a bad price. Compare it with another source before a large swap.
+
+To give liquidity, use the [node's page](EXCHANGE.md#how-to-use-it).
+
 ## Websites
 
 The extension is an EIP-1193 provider, announced as EIP-6963 has it, and also at `window.yin`. It is at
@@ -78,7 +92,7 @@ The extension is an EIP-1193 provider, announced as EIP-6963 has it, and also at
 |---|---|
 | The state of the chain | The node answers |
 | `eth_requestAccounts` | You choose an account, or refuse |
-| `eth_sendTransaction` | You see the website, the recipient, the amount, the fee and, for token transfers and approvals, what they mean. Approvals come with a warning |
+| `eth_sendTransaction` | You see the website, the recipient, the amount, the fee and, for token transfers and approvals, what they mean. Swaps show what goes out, the least that comes back, and to whom. Approvals come with a warning |
 | `wallet_watchAsset` | You see the token's name as its contract gives it |
 | `personal_sign`, `eth_signTypedData` and the like | Refused, with code 4200 |
 | Another network | Refused. Only you change it |

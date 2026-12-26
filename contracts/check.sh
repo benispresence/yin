@@ -4,12 +4,12 @@
 # Needs solc 0.8.26: set SOLC to its path if it is not on the PATH.
 set -euo pipefail
 cd "$(dirname "$0")"
-for pair in YinValidating:STAKING YinStake:STAKES; do
-    contract=${pair%:*}
+while read -r file contract name; do
     built=$("${SOLC:-solc}" --optimize --optimize-runs 200 --evm-version cancun --metadata-hash none \
-        --no-cbor-metadata --bin-runtime "$contract.sol" 2>/dev/null | tail -n 1)
-    [ -n "$built" ] || { echo "$contract.sol does not compile"; exit 1; }
-    CODE=$built python3 - "${pair#*:}" "$contract.sol" "${1:-}" <<'P'
+        --no-cbor-metadata --bin-runtime "$file" 2>/dev/null |
+        awk -v want="======= $file:$contract =======" '$0 == want { on = 1 } on && /^[0-9a-f]+$/ { print; exit }')
+    [ -n "$built" ] || { echo "$contract in $file does not compile"; exit 1; }
+    CODE=$built python3 - "$name" "$contract" "${1:-}" <<'P'
 import os, re, sys
 name, contract, mode = sys.argv[1:]
 path = "../src/predeploys.rs"
@@ -22,4 +22,14 @@ elif "".join(re.findall(r'"([0-9a-f]*)"', found[2])) != built:
     sys.exit(f"src/predeploys.rs does not match {contract}: run contracts/check.sh --write")
 print(f"ok: {len(built)} hexadecimal digits of {contract}")
 P
-done
+done <<'LIST'
+YinValidating.sol YinValidating STAKING
+YinStake.sol YinStake STAKES
+exchange/YinBurn.sol YinBurn BURN
+exchange/WrappedYin.sol WrappedYin WYIN
+exchange/Symmetrical.sol SymmetricalFactory SYMMETRICAL
+exchange/Asymmetrical.sol AsymmetricalFactory ASYMMETRICAL
+exchange/Router.sol YinRouter ROUTER
+exchange/Positions.sol YinPositions POSITIONS
+exchange/Quoter.sol YinQuoter QUOTER
+LIST

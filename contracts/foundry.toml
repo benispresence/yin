@@ -1,0 +1,20 @@
+# For the tests of the exchange: contracts/test.sh
+[profile.default]
+src = "exchange"
+test = "test"
+out = "../target/forge/out"
+cache_path = "../target/forge/cache"
+libs = []
+solc_version = "0.8.26"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+bytecode_hash = "none"
+cbor_metadata = false
+offline = true
+gas_limit = "18446744073709551615"
+
+[fuzz]
+runs = 1000
+seed = "0x946"
+failure_persist_dir = "../target/forge/failures"

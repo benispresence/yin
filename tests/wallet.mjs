@@ -124,6 +124,66 @@ out = press("go", "home");
 const did = (to, name) => ({ hash: "0x" + "44".repeat(32), blockNumber: "0x6", timestamp: hex(now - 9), from: me, to, value: "0x0", nonce: "0x3", status: "0x1", hasData: true, function: name, transfers: [] });
 html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(staking, "0x379607f5"), did(staking.replace("946", "947"), "0x23b872dd")], next: null }).view.html;
 check(html.includes("Collected from blocks") && html.includes("Gave a stake away"), "the history names them");
+// Swaps: the wallet makes the calls itself, and checks what the node says
+const w32 = (x) => x.replace("0x", "").padStart(64, "0");
+const gold = "0x" + "60".repeat(20);
+const exchange = "0x" + "94c".padStart(40, "0");
+check(press("go", "swap").view.html.includes("First add the token"), "there is nothing to swap yet");
+press("go", "token");
+const symbol = (s) => "0x" + w32("20") + w32(hex(s.length)) + Buffer.from(s).toString("hex").padEnd(64, "0");
+out = press("token", "", { address: gold });
+check(reply(out.rpc, "0x3b2", symbol("W-YIN"), "0x" + w32("12")).view.html.includes("Added not-YIN"), "a token can't pass for YIN");
+press("hide", gold);
+press("go", "token");
+out = press("token", "", { address: gold });
+store = reply(out.rpc, "0x3b2", symbol("GOLD"), "0x" + w32("6")).save;
+const zero = "0x" + "0".repeat(40);
+press("go", "swap");
+check(press("swap", "", { give: gold, get: gold, amount: "1" }).view.html.includes("two different tokens"), "a token isn't swapped for itself");
+const way = (from, to, fee) => "0x" + [from, fee.toString(16).padStart(6, "0"), to].map((x) => x.replace("0x", "")).join("");
+const wrapped = "0x" + "949".padStart(40, "0");
+const swapped = (give, get, amount, answer) => {
+  press("go", "swap");
+  out = press("swap", "", { give, get, amount });
+  const asked = JSON.parse(out.rpc.body)[1];
+  check(asked.method === "yin_quoteSwap" && asked.params[4] === me, "the node finds the way");
+  out = reply(out.rpc, "0x3b2", answer, "0x1", "0x3b9aca00", "0x4", hex(9e18), "0x1", "0x6001");
+  return out.view.html;
+};
+const route = { got: hex(2e6), impactBps: "0x15e", parts: [{ amount: hex(1e18), path: way(wrapped, gold, 0) }, { amount: hex(5e17), path: way(wrapped, gold, 3000) }], allowance: null, gas: ["0x60000"], problem: null };
+html = swapped(zero, gold, "1.5", route);
+check(["1.5 YIN", "about 2 GOLD, and at least 1.99 GOLD", "3.5% worse", gold, 'data-do="sign"'].every((t) => html.includes(t)), "what a swap means");
+check(html.includes("large for the pools"), "a large swap warns");
+press("sign");
+out = tell({ type: "locked", store });
+const swap = JSON.parse(out.rpc.body)[0].params[0];
+check(swap.includes("1928da04") && swap.includes(exchange.slice(2)) && !swap.includes("095ea7b3"), "one call to the exchange");
+store = out.save;
+check(reply(out.rpc, store.sent.at(-1).hash).view.html.includes("1.5 YIN for GOLD"), "it is on its way");
+// The other way needs an approval, for exactly this much and in the same transaction.
+const back = { got: hex(7e17), impactBps: "0x0", parts: [{ amount: hex(15e5), path: way(gold, wrapped, 0) }], allowance: "0x5", gas: ["0x10000", "0x10000", "0x60000"], problem: null };
+check(swapped(gold, zero, "1.5", { ...back, impactBps: null }).includes("too few digits"), "a price change that nobody can tell");
+html = swapped(gold, zero, "1.5", back);
+check(html.includes("at least 0.6965 YIN") && html.includes('data-do="sign"'), "what the swap back means");
+press("sign");
+out = tell({ type: "locked", store });
+const approve = (amount) => "095ea7b3" + w32(exchange) + w32(hex(amount));
+const twice = JSON.parse(out.rpc.body)[0].params[0];
+check(twice.indexOf(approve(0)) > 0 && twice.indexOf(approve(0)) < twice.indexOf(approve(15e5)) && twice.indexOf(approve(15e5)) < twice.indexOf("1928da04"), "approvals come before the swap");
+store = out.save;
+// A node that lies about the amount gets no signature, and neither does a swap that would fail.
+for (const [lie, why] of [
+  [{ ...back, parts: [{ ...back.parts[0], amount: hex(16e5) }] }, "not complete"],
+  [{ ...back, parts: [{ ...back.parts[0], amount: "0x1" + "0".repeat(63) }, { ...back.parts[0], amount: hex(15e5) }] }, "not complete"],
+  [{ ...back, gas: ["0x60000"] }, "not complete"],
+  [{ ...back, gas: null, problem: "there is too little" }, "would fail: there is too little"],
+  [null, "not complete"],
+  [{ ...back, parts: [] }, "not complete"],
+]) check(((h) => h.includes(why) && !h.includes('data-do="sign"'))(swapped(gold, zero, "1.5", lie)), `no signature: ${why}`);
+out = press("go", "home");
+const trade = { ...did(exchange, "0x1928da04"), value: hex(1e18), transfers: [{ token: gold, from: exchange, to: me, amount: hex(3e6), unique: false }] };
+html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [trade], next: null }, "0x" + w32("0")).view.html;
+check(html.includes("Swapped") && html.includes("+3 GOLD"), "the history names a swap");
 press("account");
 check(tell({ type: "later", name: "account" }).save.accounts.length === 2, "a second account");
 press("lock");
@@ -151,7 +211,7 @@ out = reply(out.rpc, "0x3b2", "0x5208", "0x1", "0x3b9aca00", "0x1", hex(3e18), "
 check(out.view.html.includes(origin), "the window names the website");
 press("sign");
 out = tell({ type: "locked", store });
-check(out.save.accounts[0].used === "0x2", "the second signature is counted");
+check(Number(out.save.accounts[0].used) === Number(store.accounts[0].used) + 1, "the signature for the website is counted");
 check(reply(out.rpc, "0x" + "22".repeat(32)).answer.result.startsWith("0x"), "the website gets the hash");
 // A website that wants a stake: the owner sees what it means.
 out = tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to: "0x" + "947".padStart(40, "0"), value: hex(1e18), data: "0x675592ba" + "15b3".padStart(64, "0") }] } });
@@ -159,7 +219,6 @@ out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), 
 check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's stake is explained");
 // Websites can also want to lend it, take it, or begin a validator with it.
 const want2 = (to, data, value = "0x0") => tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to, value, data }] } });
-const w32 = (x) => x.replace("0x", "").padStart(64, "0");
 const time = staking.replace("946", "947");
 out = quote(want2(staking, "0x79e66b46" + w32("3") + w32("7"), hex(125e16)).rpc, null, null, [stake], [validator]);
 check(out.view.html.includes("all of it is burned"), "a website's lending is explained");
@@ -169,6 +228,14 @@ out = quote(want2(time, "0x095ea7b3" + w32(other) + w32("7")).rpc, null, null);
 check(out.view.html.includes("stake number 7"), "a website that may take a stake later is explained");
 out = quote(want2(staking, "0xc2d6b020" + "33".repeat(32) + w32("0") + w32("7"), hex(32e18)).rpc, null, null);
 check(out.view.html.includes("Only sign this if the key is yours"), "a website's validator is explained");
+// Its swap is explained from the call alone, and who gets the tokens too.
+const wanted = (to, extra = "") => "0x1928da04" + [w32("20"), w32(zero), w32(gold), w32("c0"), w32(hex(5e6)), w32(to), w32(hex(now + 900)), w32("1"), w32("20"), w32(hex(1e18)), w32("40"), w32("2b")].join("") + way(wrapped, gold, 0).slice(2).padEnd(128, "0") + extra;
+out = quote(want2(exchange, wanted(me), hex(1e18)).rpc, null, null);
+check(out.view.html.includes("Gives") && out.view.html.includes("at least 5 GOLD") && !out.view.html.includes("go to you"), "a website's swap is explained");
+out = quote(want2(exchange, wanted(other), hex(1e18)).rpc, null, null);
+check(out.view.html.includes("go to you, but to"), "a swap for somebody else warns");
+out = quote(want2(exchange, wanted(me, "00".repeat(32)), hex(1e18)).rpc, null, null);
+check(!out.view.html.includes("at least 5 GOLD"), "a swap with more in it isn't explained as one");
 // Numbers that don't fit must not stop it either.
 for (const [to, data] of [[time, "0x23b872dd" + "ff".repeat(96)], [staking, "0x79e66b46" + "ff".repeat(64)], [time, "0x675592ba" + "ff".repeat(32)], [time, "0x23b872dd" + "00".repeat(33)]]) quote(want2(to, data).rpc, null, null);
 // What nobody should send must not stop the wallet.

@@ -1,0 +1,72 @@
+-- The exchange: burning a part of each swap's fee never takes from those who gave the liquidity.
+--
+-- The model takes its arithmetic from `swap` and `_burnFee` in contracts/exchange/Symmetrical.sol,
+-- with the same rounding. `b0` and `b1` are what the pool has once a swap was paid, and `in0` and
+-- `in1` what came in of that.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Nat use div-mul-le_self, mul-le-mul_left, mul-le-mul_right, le_of_mul-le-mul_left
+from std.Path use ◌≡◌
+
+-- The check of a swap: without 0.29% of what came in, the product is still what it was.
+abbrev pub Paid : (r0 r1 b0 b1 in0 in1 : ℕ) → Type 0
+Paid r0 r1 b0 b1 in0 in1 = r0 * r1 * 100000000 ≤ (b0 * 10000 - in0 * 29) * (b1 * 10000 - in1 * 29)
+
+-- What is burned of an input.
+abbrev pub part : ℕ → ℕ
+part amount = amount * 7 / 10000
+
+-- Whatever the parts are, as long as they are no more than 0.07%.
+room : (r0 r1 b0 b1 in0 in1 u v : ℕ) → in0 ≤ b0 → in1 ≤ b1 → Paid r0 r1 b0 b1 in0 in1
+    → u * 10000 ≤ in0 * 7 → v * 10000 ≤ in1 * 7 → r0 * r1 + u * b1 + v * b0 ≤ b0 * b1
+room r0 r1 b0 b1 in0 in1 u v some0 some1 paid small0 small1 =
+    let x = b0 * 10000 - in0 * 29 in
+    let y = b1 * 10000 - in1 * 29 in
+    let left : x + in0 * 29 ≡ b0 * 10000 = omega in
+    let right : y + in1 * 29 ≡ b1 * 10000 = omega in
+    let both : (x + in0 * 29) * (y + in1 * 29) ≡ (b0 * 10000) * (b1 * 10000) = grind_qf (left, right) in
+    let a : u * 10000 * b1 ≤ in0 * 7 * b1 = mul-le-mul_right b1 small0 in
+    let b : v * 10000 * b0 ≤ in1 * 7 * b0 = mul-le-mul_right b0 small1 in
+    let c : in0 * in1 ≤ in0 * b1 = mul-le-mul_left in0 some1 in
+    let d : in0 * (y + in1 * 29) ≡ in0 * (b1 * 10000) = grind_qf right in
+    let e : in1 * (x + in0 * 29) ≡ in1 * (b0 * 10000) = grind_qf left in
+    let all : 100000000 * (r0 * r1 + u * b1 + v * b0) ≤ 100000000 * (b0 * b1) =
+        grind_qf (paid, both, a, b, c, d, e) in
+    le_of_mul-le-mul_left {k = 100000000} all grind
+
+-- In a pool with YIN, both parts leave in YIN: the other token's at the price after the swap. The
+-- pool has enough for that, and the product of what stays is no less than before the swap.
+pub the_pool_never_shrinks : (r0 r1 b0 b1 in0 in1 : ℕ) → in0 ≤ b0 → in1 ≤ b1 → 0 < b1
+    → Paid r0 r1 b0 b1 in0 in1
+    → let burned = part in0 + part in1 * b0 / b1 in
+      (burned * b1 ≤ b0 * b1) × (r0 * r1 ≤ (b0 - burned) * b1)
+the_pool_never_shrinks r0 r1 b0 b1 in0 in1 some0 some1 real paid =
+    let u = part in0 in
+    let v = part in1 in
+    let w = v * b0 / b1 in
+    let enough : r0 * r1 + u * b1 + v * b0 ≤ b0 * b1 =
+        room r0 r1 b0 b1 in0 in1 u v some0 some1 paid (div-mul-le_self (in0 * 7) 10000) (div-mul-le_self (in1 * 7) 10000) in
+    let priced : w * b1 ≤ v * b0 = div-mul-le_self (v * b0) b1 in
+    let sum : r0 * r1 + (u + w) * b1 ≤ b0 * b1 = grind_qf (enough, priced) in
+    let covered : (u + w) * b1 ≤ b0 * b1 = grind_qf sum in
+    let fits : u + w ≤ b0 = le_of_mul-le-mul_left {k = b1} (grind_qf covered) real in
+    let rest = b0 - (u + w) in
+    let whole : rest + (u + w) ≡ b0 = omega fits in
+    let split : (rest + (u + w)) * b1 ≡ b0 * b1 = grind_qf whole in
+    (covered, grind_qf (sum, split))
+
+-- In a pool of two other tokens, each part leaves in its own token.
+pub nor_do_the_others : (r0 r1 b0 b1 in0 in1 : ℕ) → in0 ≤ b0 → in1 ≤ b1 → Paid r0 r1 b0 b1 in0 in1
+    → r0 * r1 ≤ (b0 - part in0) * (b1 - part in1)
+nor_do_the_others r0 r1 b0 b1 in0 in1 some0 some1 paid =
+    let u = part in0 in
+    let v = part in1 in
+    let enough : r0 * r1 + u * b1 + v * b0 ≤ b0 * b1 =
+        room r0 r1 b0 b1 in0 in1 u v some0 some1 paid (div-mul-le_self (in0 * 7) 10000) (div-mul-le_self (in1 * 7) 10000) in
+    let x = b0 - u in
+    let y = b1 - v in
+    let left : x + u ≡ b0 = omega (div-mul-le_self (in0 * 7) 10000) in
+    let right : y + v ≡ b1 = omega (div-mul-le_self (in1 * 7) 10000) in
+    let one : (x + u) * (y + v) ≡ b0 * b1 = grind_qf (left, right) in
+    let two : u * (y + v) ≡ u * b1 = grind_qf right in
+    let three : v * (x + u) ≡ v * b0 = grind_qf left in
+    grind_qf (enough, one, two, three)
