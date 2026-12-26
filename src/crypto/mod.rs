@@ -1,6 +1,8 @@
 pub mod blake2;
 pub mod bn254;
+pub mod chacha;
 pub mod curve;
+pub mod curve25519;
 pub mod keccak;
 pub mod leansphincs;
 pub mod modexp;

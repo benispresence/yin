@@ -17,21 +17,24 @@ pub const TIME: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 /// The contract of the validators and their bonds: 0x..0946.
 pub const STAKING: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x46];
 
-/// A contract of the exchange that genesis places at 0x..09 and this byte.
-const fn exchange(last: u8) -> Address {
+/// A contract that genesis places at 0x..09 and this byte.
+const fn native(last: u8) -> Address {
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, last]
 }
 
 /// Every block burns the YIN that this contract has.
-pub const BURN: Address = exchange(0x48);
+pub const BURN: Address = native(0x48);
 /// YIN as a token, for the pools.
-pub const WYIN: Address = exchange(0x49);
+pub const WYIN: Address = native(0x49);
 /// The factories of the pools, and what people use to reach them.
-pub const SYMMETRICAL: Address = exchange(0x4a);
-pub const ASYMMETRICAL: Address = exchange(0x4b);
-pub const ROUTER: Address = exchange(0x4c);
-pub const POSITIONS: Address = exchange(0x4d);
-pub const QUOTER: Address = exchange(0x4e);
+pub const SYMMETRICAL: Address = native(0x4a);
+pub const ASYMMETRICAL: Address = native(0x4b);
+pub const ROUTER: Address = native(0x4c);
+pub const POSITIONS: Address = native(0x4d);
+pub const QUOTER: Address = native(0x4e);
+/// Where memes are proposed and launched, and the registry of tokens' images.
+pub const MEME: Address = native(0x4f);
+pub const IMAGES: Address = native(0x50);
 
 /// The longest stake, in days.
 pub const MAX_DAYS: u64 = 5555;

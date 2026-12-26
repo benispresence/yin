@@ -16,7 +16,7 @@ work=${1:-$root/build/prove/$what}
 rm -rf "$work/src" "$work/specs" "$work/proofs"
 mkdir -p "$work"
 cp -R "$root/src" "$root/verified/specs" "$root/verified/proofs" "$work/"
-rm "$work/src/tests.rs" "$work/src/chain_tests.rs" "$work/src/time_tests.rs" "$work/src/exchange_tests.rs" "$work/src/conformance.rs"
+rm "$work/src/tests.rs" "$work/src/chain_tests.rs" "$work/src/time_tests.rs" "$work/src/exchange_tests.rs" "$work/src/meme_tests.rs" "$work/src/conformance.rs"
 if [ "$what" = wallet ]; then
     # The prover wants a crate's files in one folder. Only what the wallet names
     # is a part of it.

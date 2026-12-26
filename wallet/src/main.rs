@@ -6,6 +6,8 @@
 
 #[path = "../../src/account.rs"]
 mod account;
+#[path = "../../src/cid.rs"]
+mod cid;
 #[path = "../../src/crypto/mod.rs"]
 mod crypto;
 #[path = "../../src/hex.rs"]
@@ -14,6 +16,8 @@ mod hex;
 mod html;
 #[path = "../../src/json.rs"]
 mod json;
+#[path = "../../src/meme.rs"]
+mod meme;
 #[path = "../../src/phrase.rs"]
 mod phrase;
 #[path = "../../src/rlp.rs"]
@@ -30,6 +34,7 @@ mod wallet;
 mod wide;
 
 mod app;
+mod memes;
 mod provider;
 mod screens;
 mod store;

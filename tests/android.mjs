@@ -6,8 +6,10 @@
 // PHONE_NODE_URL is the node as the phone sees it (default: an emulator's name
 // for this computer). SHOTS=FOLDER keeps pictures.
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 const adbPath = path.join(process.env.ANDROID_HOME, "platform-tools/adb");
 const adb = (...a) => execFileSync(adbPath, a, { maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
 const shell = (...a) => adb("shell", ...a).toString().trim();
@@ -228,6 +230,39 @@ try {
   await press("sign");
   await until(async () => BigInt(await rpc("eth_call", { to: token, data: "0x70a08231" + word(me) }, "latest")) > 495000n, "the swapped tokens");
   check(BigInt((await rpc("yin_exchange")).burned) > 0n, "the phone swaps, and that burns YIN");
+
+  // A meme with a picture, and YIN for it from the phone
+  const memes = "0x" + "94f".padStart(40, "0");
+  const png = zlib.deflateSync(Buffer.concat(Array.from({ length: 64 }, (_, y) => Buffer.from([0, ...Array.from({ length: 64 }, (_, x) => ((x - 32) ** 2 + (y - 32) ** 2 < 600 ? [240, 150, 40] : [40, 90, 120])).flat()]))));
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.from([0, 0, 0, 64, 0, 0, 0, 64, 8, 2, 0, 0, 0]);
+  const file = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", png), chunk("IEND", Buffer.alloc(0))]);
+  await rpc("yin_addImage", "0x" + file.toString("hex"));
+  const texts = ["Orange Moon", "MOON", "", ""].map((s) => word(s.length) + (s ? Buffer.from(s).toString("hex").padEnd(64, "0") : ""));
+  const heads = texts.map((_, i) => word(160 + texts.slice(0, i).join("").length / 2));
+  const image = crypto.createHash("sha256").update(file).digest("hex");
+  await mined(await rpc("eth_sendTransaction", { from: rich, to: memes, value: "0xde0b6b3a7640000", data: "0x539448e6" + heads.join("") + image + texts.join("") }));
+  await press("go", "home");
+  await press("go", "memes");
+  await shows("Orange Moon");
+  await until(() => run(() => document.querySelector("img[data-cid]")?.naturalWidth === 64), "the picture of a meme");
+  await keep("memes");
+  await press("meme");
+  await until(() => run(() => Boolean(document.querySelector('form[data-do="commit"]'))), "the form for committing");
+  await keep("meme");
+  await fill("commit", { amount: "1.5" });
+  await shows("may lose their value");
+  await until(() => run(() => Boolean(document.querySelector('button[data-do="sign"]'))), "the fee");
+  await keep("meme-commit");
+  await press("sign");
+  await until(async () => BigInt((await rpc("yin_memes", "mine", me)).memes[0]?.committed ?? 0) === 15n * 10n ** 17n, "the commitment");
+  check(true, "the phone shows a meme's picture, and commits YIN to it");
 
   // Android may stop an app at any time.
   shell("am", "force-stop", "yin.wallet");

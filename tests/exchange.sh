@@ -88,7 +88,7 @@ one=$(burned)
 [ "$one" != 0x0 ] || fail "a swap burned nothing"
 block=$(value blockNumber <"$dir/receipt")
 page "$url/block/$((block))" >"$dir/r"
-text "$dir/r" | grep -q "YIN burned from swaps" || fail "the block doesn't say what burned"
+text "$dir/r" | grep -q "YIN from swaps and memes" || fail "the block doesn't say what burned"
 review "" -d "from=$a" -d "give=$token" -d get=YIN -d receive=5 -d slip=100
 text "$dir/r" | grep -qE "You pay not-YIN ~[0-9.]+ You receive YIN 5 " || fail "no swap for an exact amount"
 confirm ""

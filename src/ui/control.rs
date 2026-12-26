@@ -1,6 +1,6 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, pools, stakes, swap, validating, Fields, Page, View};
+use super::{explorer, meme, pools, stakes, swap, validating, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
@@ -18,11 +18,11 @@ pub enum Done {
     /// Goes to a page and says what was done.
     Go(&'static str, String),
     /// Goes to a page with fields, one of which is the transaction that was sent.
-    Sent(&'static str, Fields),
+    Sent(String, Fields),
     /// Goes to a page and says what went wrong.
     Failed(&'static str, String),
     /// The same, with the form as it was filled in.
-    Again(&'static str, String),
+    Again(String, String),
 }
 
 pub fn page(v: &View, path: &str, q: &Fields) -> Page {
@@ -154,6 +154,8 @@ fn overview(v: &View) -> Html {
     card("validating", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
         if running == 0 { String::from("Earn more with a stake") } else { String::from("Validators on this node") }
     });
+    let (leader, how) = meme::card(v);
+    card("meme", "Meme", leader, how);
     card("network", "Peers", count(peers as u64), {
         if peers == 0 && v.node.expects_others() {
             String::from("Looking for others")
@@ -761,6 +763,18 @@ fn network(v: &View) -> Html {
     line(&mut out, "Blocks", &count(blocks));
     line(&mut out, "For wallets", &format!("http://{}", setup.rpc));
     line(&mut out, "For nodes", &setup.p2p);
+    let (here, missing, bytes) = v.node.images.lock().unwrap().sums();
+    let lack = if missing == 0 { String::new() } else { format!(", and {} to come", count(missing as u64)) };
+    line(&mut out, "Pictures of tokens", &format!("{} files, {} MB{}", count(here as u64), units(U256::from_u64(bytes / 10_000), 2), lack));
+    let (on, reached, told, id) = {
+        let i = v.node.ipfs.lock().unwrap();
+        (i.on, i.is_reached(), i.announced(), i.name())
+    };
+    line(&mut out, "On IPFS", &match (on, reached) {
+        (false, _) => String::from("Off"),
+        (_, false) => String::from("Nodes that others can reach do this. Nobody has come to this one over the internet yet."),
+        _ => format!("Announced {} of them, as {}", count(told as u64), id),
+    });
     line(&mut out, "Files", setup.dir.as_deref().unwrap_or("None: everything is in memory"));
     line(&mut out, "Genesis", &hex::encode0x(&genesis));
     out.raw("</dl></section></div><h2>Stop the node</h2><p>Mining and staking stop too. These pages work again once ");
@@ -836,9 +850,10 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/stakes/start" => shown("/stakes", stakes::start(v, q)),
         "/stakes/end" => shown("/stakes", stakes::end(v, q)),
         "/stakes/give" => shown("/stakes", stakes::give(v, q)),
-        "/swap" => swap::swap(v, q).unwrap_or_else(|why| Done::Again("/swap", why)),
-        "/swap/add" => pools::add(v, q).unwrap_or_else(|why| Done::Again("/swap/add", why)),
+        "/swap" => swap::swap(v, q).unwrap_or_else(|why| Done::Again(String::from("/swap"), why)),
+        "/swap/add" => pools::add(v, q).unwrap_or_else(|why| Done::Again(String::from("/swap/add"), why)),
         "/swap/take" => shown("/swap/liquidity", pools::take(v, q)),
+        _ if path.starts_with("/meme/") => meme::act(v, &path[6..], q),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

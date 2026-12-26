@@ -2,7 +2,8 @@
 //! contracts/exchange do all of the trading. The node only burns what they
 //! send to the burn contract, with every block and without a transaction.
 
-use crate::account::{BURN, POSITIONS, QUOTER, ROUTER, WYIN};
+use crate::account::{H256, BURN, IMAGES, POSITIONS, QUOTER, ROUTER, WYIN};
+use crate::battle;
 use crate::crypto::keccak::keccak256;
 use crate::evm::transaction::{execute, Checks};
 use crate::evm::{Env, Evm, Exit, Message, MAX_TX_GAS};
@@ -31,24 +32,35 @@ const WORK_GAS: u64 = 3_000_000;
 /// it into YIN, and takes all of its coins out of the world. Returns how many
 /// they were. This runs after the last transaction of every block.
 pub fn burn(state: &mut State, env: &Env) -> U256 {
-    let tx = Tx { sender: CLIENT, ..Tx::default() };
-    let done = Evm::new(state, env, &tx, env.base_fee).call(Message {
-        caller: CLIENT,
-        address: BURN,
-        code_address: BURN,
-        value: U256::ZERO,
-        transfers: false,
-        input: WORK.to_vec(),
-        gas: WORK_GAS,
-        is_static: false,
-        depth: 0,
-    });
+    let output = client_call(state, env, &BURN, WORK.to_vec(), WORK_GAS);
     // It can't fail. If it did, its coins would go anyway, and the rest later.
-    debug_assert!(matches!(done.exit, Exit::Success(_)));
+    debug_assert!(output.is_some());
     let burned = state.balance(&BURN);
     state.debit(&BURN, burned);
     state.end_transaction();
     burned
+}
+
+/// Calls one of genesis's contracts for the client, which nobody pays for.
+/// Returns what it answers, or None if it fails, which changes nothing.
+pub fn client_call(state: &mut State, env: &Env, to: &Address, input: Vec<u8>, gas: u64) -> Option<Vec<u8>> {
+    let tx = Tx { sender: CLIENT, ..Tx::default() };
+    let done = Evm::new(state, env, &tx, env.base_fee).call(Message {
+        caller: CLIENT,
+        address: *to,
+        code_address: *to,
+        value: U256::ZERO,
+        transfers: false,
+        input,
+        gas,
+        is_static: false,
+        depth: 0,
+    });
+    state.end_transaction();
+    match done.exit {
+        Exit::Success(output) => Some(output),
+        _ => None,
+    }
 }
 
 // Asking the contracts
@@ -69,6 +81,8 @@ pub struct Token {
     pub at: Address,
     pub symbol: String,
     pub decimals: u8,
+    /// Its picture in the registry.
+    pub image: Option<H256>,
 }
 
 pub fn power(n: u64) -> U256 {
@@ -104,12 +118,13 @@ impl Asker {
     /// What a token calls itself, and how many decimal places it has.
     pub fn token(&self, at: &Address) -> Option<Token> {
         if *at == YIN || *at == WYIN {
-            return Some(Token { at: *at, symbol: String::from("YIN"), decimals: 18 });
+            return Some(Token { at: *at, symbol: String::from("YIN"), decimals: 18, image: None });
         }
         let ask = |function: &str| self.ask(&[0; 20], at, trade::input(function, &[]), 200_000);
         let decimals = words(&ask("decimals()")?).first()?.to_u64().filter(|d| *d <= 36)? as u8;
         let symbol = crate::json::abi_text(&ask("symbol()")?)?;
-        Some(Token { at: *at, symbol: trade::symbol(at, &symbol), decimals })
+        let image = battle::image_of(self.world.get(&IMAGES), at);
+        Some(Token { at: *at, symbol: trade::symbol(at, &symbol), decimals, image })
     }
 
     /// The tokens that pools have, with how much YIN is in their pools. Those
@@ -317,6 +332,12 @@ pub fn reason(output: &[u8]) -> Option<&'static str> {
         ("TooMuch()", "the amount is too large"),
         ("WrongTokens()", "these two tokens can't be swapped"),
         ("NotOwner()", "the account doesn't own this"),
+        ("Launched()", "this meme has launched"),
+        ("Closed()", "YIN can only be taken back in the days after a launch"),
+        ("NoSuchMeme()", "there is no such meme"),
+        ("BadText()", "a name or a text is too long, empty or has unusual characters"),
+        ("WrongPrice()", "this costs exactly 1 YIN"),
+        ("NotAllowed()", "this account can't do that, or it is done already"),
     ];
     known.iter().find(|k| is(k.0)).map(|k| k.1)
 }

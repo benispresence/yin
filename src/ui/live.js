@@ -49,7 +49,7 @@ async function refresh() {
 // A form with a preview keeps its fields in the page's address, so that the node
 // can show what they come to.
 export function change(form, by) {
-  const fields = [...new FormData(form, by)].filter(([, value]) => value);
+  const fields = [...new FormData(form, by)].filter(([, value]) => value && typeof value === "string");
   history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   clearTimeout(typing);
   typing = 0;
@@ -122,7 +122,7 @@ function settle() {
   const form = document.querySelector("form[data-preview]");
   if (form && /[?&]press=/.test(location.search)) {
     // The button did its work, and now the fields say it.
-    const fields = [...new FormData(form)].filter(([, value]) => value);
+    const fields = [...new FormData(form)].filter(([, value]) => value && typeof value === "string");
     history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   }
   document.dispatchEvent(new Event("settled"));

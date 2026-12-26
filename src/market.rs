@@ -3,6 +3,7 @@
 //! nothing on the chain.
 
 use crate::account::{Address, ASYMMETRICAL, SYMMETRICAL, WYIN};
+use crate::battle::Launch;
 use crate::block::Receipt;
 use crate::crypto::keccak::keccak256;
 use crate::trade::{in_pools, Part};
@@ -124,7 +125,12 @@ impl Market {
     }
 
     /// Adds what a new block of the chain did.
-    pub fn add(&mut self, receipts: &[Receipt], burned: U256, number: u64, time: u64) {
+    pub fn add(&mut self, launch: Option<&Launch>, receipts: &[Receipt], burned: U256, number: u64, time: u64) {
+        // A launch comes first in its block. Its pool has no event, since no
+        // transaction made it, unless somebody did before.
+        if let Some(l) = launch.filter(|l| !self.places.contains_key(&l.pool)) {
+            self.open(l.pool, None, [WYIN, l.token].map(|t| U256::from_address(&t)), number);
+        }
         for l in receipts.iter().flat_map(|r| &r.logs) {
             let word = |i: usize| l.data.get(32 * i..32 * i + 32).map_or(U256::ZERO, U256::from_be);
             let topic = |i: usize| l.topics.get(i).map_or(U256::ZERO, |t| U256::from_be(t));

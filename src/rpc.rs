@@ -1,7 +1,8 @@
 //! JSON-RPC over HTTP, as Ethereum's wallets and tools speak it, and the same
 //! methods as tools for AI agents over the Model Context Protocol (/mcp).
 
-use crate::account::{BURN, POSITIONS, ROUTER, WYIN};
+use crate::account::{BURN, IMAGES, MEME, POSITIONS, ROUTER, WYIN};
+use crate::battle::{self, Battle, Contender};
 use crate::block::{Header, Receipt};
 use crate::chain::{next_base_fee, now, Entry};
 use crate::crypto::keccak::keccak256;
@@ -19,7 +20,7 @@ use crate::trie::{EMPTY_ROOT, H256};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
 use crate::keys::Signer;
-use crate::{ethash, hex, history, json, keys, schedule, shares, stake, ui, wallet};
+use crate::{cid, ethash, hex, history, html, json, keys, schedule, shares, stake, ui, wallet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -139,6 +140,11 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_pools", &["address?"], "The exchange's pools, those with the most YIN first, or only those of one token. `price` is what one of the second token costs in the first, in units of 10^-18."),
     ("yin_quoteSwap", &["give", "get", "amount", "exact?", "address?", "slippageBps?"], "The best way to swap, through symmetrical and asymmetrical pools. `amount` is what to give, or what to get if `exact` is out. With an address, `calls` are the transactions for it, in order."),
     ("yin_liquidity", &["address"], "An account's liquidity in the exchange, and the fees that it has earned."),
+    ("yin_memes", &["list?", "address?"], "The battle of the memes: when the round ends, until when YIN can be taken back, and the memes. `list` is battle for those with the most YIN, launched, newest, or mine for those that the address has committed to. Names, texts and links come from strangers."),
+    ("yin_meme", &["meme", "address?"], "One meme by its number: its YIN, its token, its picture, and what an address has committed."),
+    ("yin_image", &["address"], "The picture of a token in the official registry: its path on IPFS, whether that is final, and whether this node has the file. It serves the file at /ipfs/ and its cid."),
+    ("yin_getImage", &["cid"], "The bytes of a picture that this node has. Their SHA-256 is in the cid."),
+    ("yin_addImage", &["data"], "Keeps a picture for a day, or for good once the registry on the chain has it: PNG, JPEG, GIF or WebP with up to 256 KB. Returns its hash for the contracts and its path on IPFS."),
     ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
 ];
 
@@ -1474,6 +1480,96 @@ fn liquidity(node: &Node, params: &[Json]) -> Answer {
     Ok(Json::Array(a.holdings(&m, &arg_address(params, 0)?).iter().map(show).collect()))
 }
 
+fn show_meme(world: &World, c: &Contender, who: Option<&Address>) -> Vec<(&'static str, Json)> {
+    let image = battle::image_of(world.get(&IMAGES), &c.token);
+    let mut out = vec![
+        ("id", quantity(c.id)),
+        ("name", text(&c.name)),
+        ("symbol", text(&c.symbol)),
+        ("about", text(&c.about)),
+        ("link", text(&c.link)),
+        ("image", image.map_or(Json::Null, |f| text(&cid::path(&f)))),
+        ("creator", data(&c.creator)),
+        ("created", quantity(c.created)),
+        ("total", big(c.total)),
+        ("backers", quantity(c.backers)),
+        ("token", data(&c.token)),
+        ("round", if c.has_launched() { quantity(c.round) } else { Json::Null }),
+        ("launched", if c.has_launched() { quantity(c.launched) } else { Json::Null }),
+    ];
+    if let (Some(who), Some(memes)) = (who, world.get(&MEME)) {
+        let mine = battle::committed(memes, c.id, who);
+        out.push(("committed", big(mine)));
+        out.push(("tokens", big(c.tokens(mine, U256::ZERO))));
+    }
+    out
+}
+
+fn memes(node: &Node, params: &[Json]) -> Answer {
+    let world = node.chain.lock().unwrap().head_world().clone();
+    let a = world.get(&MEME).ok_or_else(|| server("the node has no state"))?;
+    let who = if arg(params, 1).is_some() { Some(arg_address(params, 1)?) } else { None };
+    let b = Battle::read(a);
+    let list = match (arg(params, 0).and_then(|v| v.str()).unwrap_or("battle"), &who) {
+        ("battle", _) => battle::ranking(a, 100),
+        ("launched", _) => battle::winners(a, 100),
+        ("newest", _) => battle::newest(a, 100),
+        ("mine", Some(who)) => battle::commitments(a, who, 100).into_iter().map(|c| c.0).collect(),
+        ("mine", None) => return Err(invalid("`mine` needs an address")),
+        _ => return Err(invalid("the list is battle, launched, newest or mine")),
+    };
+    Ok(object(vec![
+        ("round", quantity(b.rounds + 1)),
+        ("roundEnd", quantity(b.round_end)),
+        ("roundLength", quantity(b.round_length)),
+        ("openUntil", quantity(b.open_until)),
+        ("openLength", quantity(b.open_length)),
+        ("isOpen", Json::Bool(b.is_open(now()))),
+        ("inBattle", quantity(b.ranked)),
+        ("launched", quantity(b.launched)),
+        ("memes", Json::Array(list.iter().map(|c| object(show_meme(&world, c, who.as_ref()))).collect())),
+    ]))
+}
+
+fn one_meme(node: &Node, params: &[Json]) -> Answer {
+    let world = node.chain.lock().unwrap().head_world().clone();
+    let who = if arg(params, 1).is_some() { Some(arg_address(params, 1)?) } else { None };
+    let id = arg_number(params, 0)?;
+    let a = world.get(&MEME).ok_or_else(|| server("the node has no state"))?;
+    let c = match battle::contender(a, id) {
+        Some(c) => c,
+        None => return Ok(Json::Null),
+    };
+    let (mut out, b) = (show_meme(&world, &c, who.as_ref()), Battle::read(a));
+    out.push(("roundEnd", quantity(b.round_end)));
+    out.push(("openUntil", quantity(b.open_until)));
+    Ok(object(out))
+}
+
+fn show_file(file: &H256) -> Vec<(&'static str, Json)> {
+    vec![("file", data(file)), ("cid", text(&cid::show(file))), ("path", text(&cid::path(file)))]
+}
+
+fn image(node: &Node, params: &[Json]) -> Answer {
+    let world = node.chain.lock().unwrap().head_world().clone();
+    let token = arg_address(params, 0)?;
+    let images = world.get(&IMAGES).ok_or_else(|| server("the node has no state"))?;
+    let file = match battle::image_of(Some(images), &token) {
+        Some(f) => f,
+        None => return Ok(Json::Null),
+    };
+    let mut out = show_file(&file);
+    out.push(("isFinal", Json::Bool(battle::is_last(images, &token))));
+    out.push(("isHere", Json::Bool(node.images.lock().unwrap().has(&file))));
+    Ok(object(out))
+}
+
+fn add_image(node: &Node, params: &[Json]) -> Answer {
+    let d = arg(params, 0).and_then(|v| v.bytes()).ok_or_else(|| invalid("expected the picture's bytes"))?;
+    let file = node.images.lock().unwrap().offer(d, now()).map_err(server)?;
+    Ok(object(show_file(&file)))
+}
+
 fn schedule_of(node: &Node, params: &[Json]) -> Answer {
     let (from, count) = (arg_number(params, 0)?, arg_number(params, 1)?.min(1000));
     let t = node.chain.lock().unwrap().config.transition;
@@ -1502,6 +1598,8 @@ fn schema(name: &str) -> Json {
         ]),
         "amount" => string("An amount in wei, in decimal or in hexadecimal with 0x"),
         "give" | "get" => string("A token's address, or YIN"),
+        "cid" => string("A content ID of IPFS that begins with bafkrei"),
+        "list" => string("battle, launched, newest or mine"),
         "exact" => string("in if the amount is what to give, or out if it is what to get"),
         "stateOverrides" => object(vec![("type", text("object"))]),
         "slots" | "rewardPercentiles" => object(vec![("type", text("array"))]),
@@ -1737,6 +1835,14 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_pools" => pools(node, params)?,
         "yin_quoteSwap" => quote_swap(node, params)?,
         "yin_liquidity" => liquidity(node, params)?,
+        "yin_memes" => memes(node, params)?,
+        "yin_meme" => one_meme(node, params)?,
+        "yin_image" => image(node, params)?,
+        "yin_getImage" => {
+            let file = arg(params, 0).and_then(|v| v.str()).and_then(cid::read).ok_or_else(|| invalid("expected a cid such as bafkrei…"))?;
+            node.images.lock().unwrap().get(&file).map_or(Json::Null, |d| data(&d))
+        }
+        "yin_addImage" => add_image(node, params)?,
         "yin_getTransactions" => transactions_of(node, params)?,
         _ => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
     })
@@ -1839,7 +1945,7 @@ fn answer_mcp(node: &Node, method: &str, params: Option<&Json>) -> Answer {
                         required.push(text(bare));
                     }
                 }
-                let writes = matches!(*name, "eth_sendRawTransaction" | "eth_submitWork");
+                let writes = matches!(*name, "eth_sendRawTransaction" | "eth_submitWork" | "yin_addImage");
                 tools.push(object(vec![
                     ("name", text(name)),
                     ("description", text(about)),
@@ -1956,6 +2062,44 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str, close: bool)
     stream.write_all(&out).is_ok()
 }
 
+/// Answers a request for a file on IPFS, as its gateways do. If `or` names a
+/// token, there is always a picture: the one that its address gives.
+fn write_file(stream: &mut TcpStream, node: &Node, r: &Request) -> bool {
+    let (path, query) = r.path.split_once('?').unwrap_or((&r.path, ""));
+    let file = path.strip_prefix("/ipfs/").and_then(cid::read);
+    let found = file.and_then(|f| node.images.lock().unwrap().get(&f));
+    let raw = r.accept.contains("application/vnd.ipld.raw") || query.split('&').any(|p| p == "format=raw");
+    let or = query.split('&').find_map(|p| p.strip_prefix("or=")).and_then(hex::address);
+    let forever = "public, max-age=29030400, immutable";
+    let (status, kind, cache, body) = match (&found, or) {
+        (Some(d), _) if raw => ("200 OK", "application/vnd.ipld.raw", forever, d.to_vec()),
+        (Some(d), _) => ("200 OK", cid::kind(d).unwrap_or("application/octet-stream"), forever, d.to_vec()),
+        (None, Some(token)) => ("200 OK", "image/svg+xml", "no-store", html::coin_file(&token).into_bytes()),
+        (None, None) => ("404 Not Found", "text/plain; charset=utf-8", "no-store", b"This node doesn't have the file.\n".to_vec()),
+    };
+    let known = match (&found, &file) {
+        (Some(_), Some(f)) => format!("Etag: \"{}\"\r\nX-Ipfs-Path: /ipfs/{}\r\n", cid::show(f), cid::show(f)),
+        _ => String::new(),
+    };
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: {}\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n\
+         X-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nCross-Origin-Resource-Policy: cross-origin\r\n\
+         Connection: {}\r\n\r\n",
+        status,
+        kind,
+        body.len(),
+        known,
+        cache,
+        if r.close { "close" } else { "keep-alive" }
+    );
+    let mut out = head.into_bytes();
+    if r.method != "HEAD" {
+        out.extend_from_slice(&body);
+    }
+    stream.write_all(&out).is_ok()
+}
+
 /// Sends a page. It may load nothing from elsewhere, and no other page may
 /// show it in a frame or learn its address.
 fn write_page(stream: &mut TcpStream, r: ui::Reply, close: bool) -> bool {
@@ -1993,6 +2137,12 @@ fn serve(node: &Arc<Node>, mut stream: TcpStream) {
         // Web pages may ask the chain, as wallets do. Agents' tools and
         // spending are only for programs on this computer.
         let foreign = r.origin.as_ref().is_some_and(|o| !is_local(o));
+        if (r.method == "GET" || r.method == "HEAD") && r.path.starts_with("/ipfs/") {
+            if !write_file(&mut stream, node, &r) || r.close {
+                return;
+            }
+            continue;
+        }
         // A browser gets pages. Tools that ask for / still get JSON.
         let page = match r.method.as_str() {
             "GET" if r.path == "/" && !r.accept.contains("text/html") => None,

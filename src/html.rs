@@ -188,9 +188,10 @@ pub fn position(a: &Address, class: &'static str) -> Html {
 /// A token's picture: stones on a small round board, by its address. Tokens with
 /// the same name look different. YIN, which has no address, is half a black stone
 /// and half a white one.
-pub fn coin(a: &Address) -> Html {
+pub fn coin(a: &Address, class: &str) -> Html {
     let mut out = Html::new();
-    out.raw("<svg class=\"coin\" viewBox=\"0 0 36 36\" aria-hidden=\"true\"><circle class=\"kaya\" cx=\"18\" cy=\"18\" r=\"18\"/>");
+    out.fill("<svg class=\"{}\" viewBox=\"0 0 36 36\" aria-hidden=\"true\">", &[class]);
+    out.raw("<circle class=\"kaya\" cx=\"18\" cy=\"18\" r=\"18\"/>");
     if *a == [0; 20] {
         out.raw("<circle class=\"white\" cx=\"18\" cy=\"18\" r=\"11.5\"/><path class=\"half\" d=\"M18 6.5a11.5 11.5 0 0 0 0 23z\"/></svg>");
         return out;
@@ -205,5 +206,20 @@ pub fn coin(a: &Address) -> Html {
         }
     }
     out.raw("</svg>");
+    out
+}
+
+/// The same picture as a file of its own, where the page's styles don't reach.
+pub fn coin_file(a: &Address) -> String {
+    let mut out = coin(a, "").show().replacen("<svg class=\"\"", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1);
+    for (class, style) in [
+        ("kaya", "fill=\"#dfae55\""),
+        ("grid", "stroke=\"#6d4f1a\" stroke-width=\"0.8\" fill=\"none\""),
+        ("black", "fill=\"#15150f\""),
+        ("half", "fill=\"#15150f\""),
+        ("white", "fill=\"#fbfaf6\" stroke=\"#7d7868\""),
+    ] {
+        out = out.replace(&format!("class=\"{}\"", class), style);
+    }
     out
 }

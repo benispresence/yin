@@ -32,4 +32,6 @@ exchange/Asymmetrical.sol AsymmetricalFactory ASYMMETRICAL
 exchange/Router.sol YinRouter ROUTER
 exchange/Positions.sol YinPositions POSITIONS
 exchange/Quoter.sol YinQuoter QUOTER
+meme/YinMeme.sol YinMeme MEME
+meme/YinImages.sol YinImages IMAGES
 LIST

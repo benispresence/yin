@@ -1,4 +1,4 @@
-// Lets a visitor swap with the Yin wallet in their browser. The node has already
+// Lets a visitor swap and commit with the Yin wallet in their browser. The node has already
 // made the calls, and the wallet shows what each of them does before it signs.
 import { change } from "./live.js";
 
@@ -50,12 +50,14 @@ async function press() {
   const [from, calls] = [form.elements.from.value, JSON.parse(dataset.calls)];
   for (const [i, call] of calls.entries()) {
     const last = i === calls.length - 1;
-    doing = last ? "Confirm the swap in your wallet" : "Allow the token in your wallet";
+    doing = last ? "Confirm in your wallet" : "Allow the token in your wallet";
     label();
     const hash = await wallet.request({ method: "eth_sendTransaction", params: [{ from, ...call }] });
     if (last) {
       form.elements.sent.value = hash;
-      form.elements.pay.value = form.elements.receive.value = "";
+      for (const name of ["pay", "receive", "name", "symbol", "about", "link", "image"]) {
+        if (form.elements[name]) form.elements[name].value = "";
+      }
     } else {
       doing = "Waiting for a block";
       label();

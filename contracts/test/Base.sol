@@ -14,6 +14,9 @@ import {YinBurn} from "../exchange/YinBurn.sol";
 interface Vm {
     function etch(address at, bytes calldata code) external;
     function deal(address who, uint256 amount) external;
+    function store(address at, bytes32 slot, bytes32 value) external;
+    function load(address at, bytes32 slot) external view returns (bytes32);
+    function setNonceUnsafe(address who, uint64 nonce) external;
     function prank(address who) external;
     function startPrank(address who) external;
     function stopPrank() external;

@@ -7,6 +7,8 @@
 
 use crate::block::{Block, Vote};
 use crate::chain::{now, Refused, TOO_OLD};
+use crate::images;
+use crate::ipfs;
 use crate::node::{spawn, Node};
 use crate::rlp::{self, Item};
 use crate::trie::H256;
@@ -19,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 const STATUS: u8 = 0;
 const GET_BLOCKS: u8 = 1;
 const BLOCKS: u8 = 2;
@@ -27,6 +29,8 @@ const NEW_BLOCK: u8 = 3;
 const TXS: u8 = 4;
 const VOTES: u8 = 5;
 const PEERS: u8 = 6;
+const GET_IMAGES: u8 = 7;
+const IMAGE: u8 = 8;
 
 const MAX_MESSAGE: usize = 24 << 20;
 const MAX_QUEUE: usize = 64 << 20;
@@ -54,7 +58,7 @@ pub struct Known {
 }
 
 /// Whether an address is one of the whole internet, not of a home or a computer.
-fn is_public(ip: &IpAddr) -> bool {
+pub fn is_public(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let [x, y, ..] = a.octets();
@@ -136,6 +140,21 @@ pub fn votes(votes: &[Vote]) -> Vec<u8> {
         p.extend_from_slice(&v.encode());
     }
     frame(VOTES, &p)
+}
+
+/// Asks for the files of images by their hashes.
+pub fn ask_images(files: &[H256]) -> Vec<u8> {
+    let mut p = Vec::new();
+    for f in files {
+        rlp::put_bytes(&mut p, f);
+    }
+    frame(GET_IMAGES, &p)
+}
+
+fn image(data: &[u8]) -> Vec<u8> {
+    let mut p = Vec::new();
+    rlp::put_bytes(&mut p, data);
+    frame(IMAGE, &p)
 }
 
 fn status(node: &Node) -> Vec<u8> {
@@ -452,6 +471,19 @@ fn handle(node: &Node, peer: &Peer, kind: u8, item: &Item) -> Option<()> {
                 }
             }
         }
+        GET_IMAGES => {
+            for f in list.iter().take(images::ASKED) {
+                let found = node.images.lock().unwrap().get(&f.array::<32>()?);
+                if let Some(data) = found {
+                    peer.send(image(&data));
+                }
+            }
+        }
+        IMAGE => {
+            let data = list.first()?.bytes()?.to_vec();
+            let world = node.chain.lock().unwrap().head_world().clone();
+            node.images.lock().unwrap().receive(data, &world, now());
+        }
         _ => return None,
     }
     Some(())
@@ -479,7 +511,17 @@ pub fn listen(node: Arc<Node>, listener: TcpListener) {
             }
             let served = node.clone();
             let started = spawn(move || {
-                serve(&served, stream, None);
+                // A program of IPFS speaks first, and so does a node of Yin.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                let mut first = [0];
+                if stream.peek(&mut first).is_ok_and(|n| n == 1) {
+                    if first[0] == ipfs::FIRST {
+                        ipfs::serve(&served, stream);
+                    } else {
+                        served.ipfs.lock().unwrap().reach(&stream);
+                        serve(&served, stream, None);
+                    }
+                }
                 served.callers.fetch_sub(1, Ordering::SeqCst);
             });
             if !started {

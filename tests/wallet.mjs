@@ -7,6 +7,7 @@
 // PROGRAM can also be the one that Rattle made and proved. With RECORD=FOLDER
 // it runs no program, and writes the session there to be played elsewhere.
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
@@ -25,8 +26,13 @@ function tell(event) {
   const length = core.handle(at, bytes.length);
   const answer = new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.effects(), length));
   answers.push(answer);
-  const all = {};
-  for (const effect of JSON.parse(answer)) Object.assign(all, effect);
+  const all = { rpcs: [] };
+  for (const effect of JSON.parse(answer)) {
+    if (effect.rpc) all.rpcs.push(effect.rpc);
+    Object.assign(all, effect);
+  }
+  // The account's own state comes first, before memes and pictures.
+  if (all.rpcs.length) all.rpc = all.rpcs[0];
   return all;
 }
 const press = (name, value = "", fields = {}) => tell({ type: "do", name, value, fields, random: "0x" + "5a".repeat(32) });
@@ -206,6 +212,74 @@ out = press("go", "home");
 const trade = { ...did(exchange, "0x1928da04"), value: hex(1e18), transfers: [{ token: gold, from: exchange, to: me, amount: hex(3e6), unique: false }] };
 html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [trade], next: null }, "0x" + w32("0")).view.html;
 check(html.includes("Swapped") && html.includes("+3 GOLD"), "the history names a swap");
+// Memes: the battle, their pictures, committing YIN and taking it back
+const memes = "0x" + "94f".padStart(40, "0");
+const registry = "0x" + "950".padStart(40, "0");
+const asks4 = (list, method) => list.find((r) => JSON.parse(r.body).some((q) => q.method === method));
+const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(60, 7)]);
+const digest = crypto.createHash("sha256").update(png).digest();
+const cidOf = (d) => {
+  const bits = [1, 0x55, 0x12, 0x20, ...d].map((b) => b.toString(2).padStart(8, "0")).join("");
+  return "b" + bits.match(/.{1,5}/g).map((x) => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(x.padEnd(5, "0"), 2)]).join("");
+};
+const cid = cidOf(digest);
+const honk = { id: "0x3", name: "Harbour <b>Goose", symbol: "HONK", about: "Loud & proud", link: "", image: `ipfs://${cid}`, creator: other, created: "0x1", total: hex(3e18), backers: "0x2", token: "0x" + "ab".repeat(20), round: null, launched: null, committed: hex(1e18), tokens: "0x0" };
+const battle = (list, open = 0) => ({ round: "0x4", roundEnd: hex(now + 90000), openUntil: hex(open), memes: list });
+out = press("go", "memes");
+const asked2 = asks4(out.rpcs, "yin_memes");
+check(JSON.parse(asked2.body).filter((q) => q.method === "yin_memes").map((q) => q.params[0]).join() === "battle,mine", "the wallet asks for the battle and for the owner's memes");
+out = reply(asked2, "0x3b2", battle([honk, { ...honk, id: "0x4", image: null, total: "junk" }]), battle([honk]));
+html = out.view.html;
+check(["Round 4", "launches in 1 d", "Harbour &lt;b&gt;Goose", ">3 YIN<", ">1 YIN<", "Yours"].every((t) => html.includes(t)), "the battle, with every name escaped");
+check(!html.includes("<img"), "no picture before it came");
+const wants = asks4(out.rpcs, "yin_getImage");
+check(JSON.parse(wants.body)[1].params[0] === cid, "the picture is asked for by its hash");
+check(!reply(wants, "0x3b2", "0x" + Buffer.concat([png, Buffer.from("x")]).toString("hex")).picture, "a file with another hash is not shown");
+now += 61;
+out = press("go", "memes");
+const second = asks4(out.rpcs, "yin_getImage");
+reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([honk]), battle([honk], now + 100));
+out = reply(second, "0x3b2", "0x" + png.toString("hex"));
+check(out.picture.cid === cid && out.picture.kind === "image/png", "the right file is shown, with its own kind");
+check(press("go", "memes").view.html.includes(`data-cid="${cid}"`), "the picture is in the list");
+const open = (until) => {
+  out = press("meme", "3");
+  return reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([honk], until), battle([honk], until), { ...honk, roundEnd: "0x1", openUntil: "0x0" }).view.html;
+};
+html = open(0);
+check(/166.?666.?666/.test(html), "what the owner would get");
+check(html.includes("Your YIN stays in until the round ends") && !html.includes('data-do="back"'), "nothing to take back during the round");
+check(press("commit", "", { amount: "0" }).view.html.includes("must be a number"), "nobody commits nothing");
+out = press("commit", "", { amount: "3" });
+check(called().to === memes && called().value === hex(3e18) && called().data.endsWith("3".padStart(64, "0")) && called().data.length === 74, "the call that commits");
+const commitCall = called().data;
+const told = { ...honk, roundEnd: hex(1831507200), openUntil: "0x0" };
+out = quote(out.rpc, told);
+check(["HONK", "333", "until 2028-01-15", "may lose their value", 'data-do="sign"'].every((t) => out.view.html.includes(t)), "what committing means");
+press("sign");
+out = tell({ type: "locked", store });
+store = out.save;
+check(reply(out.rpc, store.sent.at(-1).hash).view.html.includes("3 YIN"), "it is on its way");
+check(open(now + 1000).includes('data-do="back"'), "the button that takes it back, while that is possible");
+out = press("back");
+check(called().to === memes && called().value === "0x0" && called().data.endsWith("3".padStart(64, "0") + w32(hex(1e18))), "the call that takes it back");
+const backCall = called().data.slice(0, 10);
+out = quote(out.rpc, told);
+check(out.view.html.includes("+1 YIN") && out.view.html.includes("number 3"), "what taking back means");
+html = (() => {
+  out = press("meme", "3");
+  const done = { ...honk, launched: "0x5", round: "0x3" };
+  return reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([]), battle([done]), done).view.html;
+})();
+check(html.includes('data-do="keep"') && !html.includes('data-do="commit"'), "a launched meme takes no YIN");
+out = press("keep");
+check(out.save.tokens.some((t) => t.symbol === "HONK" && t.address === honk.token), "its token joins the owner's tokens");
+store = out.save;
+for (const junk of ["", "-1", "99999999999999999999999"]) press("meme", junk);
+out = press("go", "home");
+html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(memes, backCall), did(registry, "0xaa054240")], next: null }).view.html;
+check(html.includes("Took YIN back from a meme") && html.includes("picture"), "the history names both");
+press("hide", honk.token);
 press("account");
 check(tell({ type: "later", name: "account" }).save.accounts.length === 2, "a second account");
 press("lock");
@@ -258,6 +332,13 @@ out = quote(want2(exchange, wanted(other), hex(1e18)).rpc, null, null);
 check(out.view.html.includes("go to you, but to"), "a swap for somebody else warns");
 out = quote(want2(exchange, wanted(me, "00".repeat(32)), hex(1e18)).rpc, null, null);
 check(!out.view.html.includes("at least 5 GOLD"), "a swap with more in it isn't explained as one");
+// And what it wants with memes and pictures
+out = quote(want2(memes, commitCall, hex(2e18)).rpc, null, null, told);
+check(out.view.html.includes("HONK") && out.view.html.includes("may lose their value"), "a website's commitment is explained");
+out = quote(want2(memes, commitCall + "00", hex(2e18)).rpc, null, null, told);
+check(!out.view.html.includes("may lose their value"), "one with more in it isn't explained as one");
+out = quote(want2(registry, "0xaa054240" + w32(gold) + digest.toString("hex"), hex(1e18)).rpc, null, null);
+check(out.view.html.includes(cid) && out.view.html.includes("1 YIN burns"), "a website's picture for a token is explained");
 // Numbers that don't fit must not stop it either.
 for (const [to, data] of [[time, "0x23b872dd" + "ff".repeat(96)], [staking, "0x79e66b46" + "ff".repeat(64)], [time, "0x675592ba" + "ff".repeat(32)], [time, "0x23b872dd" + "00".repeat(33)]]) quote(want2(to, data).rpc, null, null);
 // What nobody should send must not stop the wallet.

@@ -4,6 +4,8 @@ use crate::block::{Block, Vote};
 use crate::chain::{now, Chain, Refused};
 use crate::ethash::Full;
 use crate::evm::THREAD_STACK;
+use crate::images::{self, Images};
+use crate::ipfs::{self, Ipfs};
 use crate::keys::Signer;
 use crate::p2p::{self, Known, Peer};
 use crate::rpc::Filter;
@@ -88,6 +90,8 @@ pub struct Node {
     pub dag: AtomicBool,
     full: Mutex<Option<Arc<Full>>>,
     pub filters: Mutex<BTreeMap<u64, Filter>>,
+    pub images: Mutex<Images>,
+    pub ipfs: Mutex<Ipfs>,
     pub quiet: bool,
     pub accounts: Mutex<Vec<Owned>>,
     pub validators: Mutex<Vec<Running>>,
@@ -130,6 +134,8 @@ impl Node {
             dag: AtomicBool::new(false),
             full: Mutex::new(None),
             filters: Mutex::new(BTreeMap::new()),
+            ipfs: Mutex::new(Ipfs::new(&ipfs::seed(&setup.dir))),
+            images: Mutex::new(Images::new(setup.dir.as_ref().map(|d| format!("{}/images", d)), images::ROOM)),
             quiet,
             accounts: Mutex::new(Vec::new()),
             validators: Mutex::new(Vec::new()),

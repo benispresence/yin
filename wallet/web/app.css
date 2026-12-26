@@ -132,3 +132,14 @@ main .desk { padding: 6px; margin-inline: -6px; width: auto; }
 .rate b { font-weight: 600; }
 .desk .said-so:last-child { margin: 0; }
 .sheet .plain { width: 100%; margin-top: 10px; }
+
+/* Memes */
+img.coin { object-fit: cover; border-radius: 50%; }
+.items .coin { width: 40px; height: 40px; }
+.items .me .grow { flex: 1 1 auto; }
+.items .me .n { flex: none; }
+.fighter { display: flex; align-items: center; gap: 16px; margin: 14px 0; }
+.fighter h2, .fighter p { margin: 0; }
+.fighter .coin { width: 96px; height: 96px; }
+.fighter img.coin { border-radius: 20px; }
+main h2 { margin: 20px 0 4px; }

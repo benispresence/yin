@@ -13,8 +13,9 @@ arch=$(ssh "$host" uname -m)
 program=build/server/yin-$arch
 [ -f "$program" ] || { echo "$program is missing: run scripts/build-server.sh $arch"; exit 1; }
 scp -q "$program" "$host:/usr/local/bin/yin.new"
-# There are two files, for blocks and for receipts, and each can have half.
-ssh "$host" bash -s -- "$((${disk%G} * 512))M" <<'R'
+# Pictures of tokens can have 512 MB of that. The rest is for two files, for blocks
+# and for receipts, and each can have half.
+ssh "$host" bash -s -- "$((${disk%G} * 512 - 256))M" <<'R'
 set -euo pipefail
 chmod 755 /usr/local/bin/yin.new
 /usr/local/bin/yin.new version
@@ -26,7 +27,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64
+ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64 --images 512
 Restart=on-failure
 RestartSec=30
 # What the rest of the server is safe from

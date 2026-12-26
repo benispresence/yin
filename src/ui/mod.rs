@@ -9,6 +9,7 @@
 
 mod control;
 mod explorer;
+mod meme;
 mod pools;
 mod stakes;
 mod swap;
@@ -25,6 +26,7 @@ const NODE_CSS: &str = include_str!("node.css");
 const SCRIPT: &str = include_str!("live.js");
 const MORPH: &str = include_str!("morph.js");
 const WALLET_SCRIPT: &str = include_str!("wallet.js");
+const UPLOAD: &str = include_str!("upload.js");
 
 pub struct Reply {
     pub status: &'static str,
@@ -73,6 +75,39 @@ impl Fields {
         let one = |f: &(String, String)| format!("{}={}", encode(&f.0), encode(&f.1));
         self.0.iter().map(one).collect::<Vec<String>>().join("&")
     }
+}
+
+/// Reads a form that brings a picture. The node keeps the file, and the form then
+/// has its path in the field `image`, or in `wrong-picture` why it doesn't work.
+fn in_parts(node: &Node, body: &[u8]) -> Fields {
+    let find = |from: usize, what: &[u8]| body.get(from..)?.windows(what.len()).position(|w| w == what).map(|i| from + i);
+    let mut out = Fields(Vec::new());
+    let line = match find(0, b"\r\n").filter(|n| (3..=100).contains(n)) {
+        Some(n) => body[..n].to_vec(),
+        None => return out,
+    };
+    let mark = [b"\r\n", &line[..]].concat();
+    let mut at = line.len() + 2;
+    // Each part has lines about it, an empty line, and what it is.
+    while let (Some(begin), Some(end)) = (find(at, b"\r\n\r\n"), find(at, &mark)) {
+        if begin + 4 > end || out.0.len() > 100 {
+            break;
+        }
+        let about = String::from_utf8_lossy(&body[at..begin]).into_owned();
+        let what = &body[begin + 4..end];
+        let name = about.split("; name=\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("");
+        if !about.contains("; filename=\"") {
+            out.0.push((String::from(name), String::from_utf8_lossy(what).into_owned()));
+        } else if !what.is_empty() {
+            let kept = node.images.lock().unwrap().offer(what.to_vec(), chain::now());
+            match kept {
+                Ok(file) => out.set("image", &crate::cid::show(&file)),
+                Err(why) => out.set("wrong-picture", why),
+            }
+        }
+        at = end + mark.len() + 2;
+    }
+    out
 }
 
 fn decode(text: &str) -> String {
@@ -135,6 +170,8 @@ impl<'a> View<'a> {
             "000000000000000000000000000000000000094c" => "Swap",
             "000000000000000000000000000000000000094d" => "Liquidity positions",
             "000000000000000000000000000000000000094e" => "Swap prices",
+            "000000000000000000000000000000000000094f" => "Meme",
+            "0000000000000000000000000000000000000950" => "Token images",
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
@@ -195,6 +232,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
         link("blocks", "Blocks");
     }
     link("swap", "Swap");
+    link("meme", "Meme");
     link("stakes", "Stake");
     if !v.owner {
         link("validators", "Validators");
@@ -260,6 +298,7 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
         "/ui/live.js" => return found("text/javascript; charset=utf-8", String::from(SCRIPT)),
         "/ui/morph.js" => return found("text/javascript; charset=utf-8", String::from(MORPH)),
         "/ui/wallet.js" => return found("text/javascript; charset=utf-8", String::from(WALLET_SCRIPT)),
+        "/ui/upload.js" => return found("text/javascript; charset=utf-8", String::from(UPLOAD)),
         "/ui/mark.svg" => {
             return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
         }
@@ -307,7 +346,8 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
             };
         }
     };
-    let fields = Fields::read(&String::from_utf8_lossy(body));
+    // With a file in it, a form comes in parts.
+    let fields = if body.starts_with(b"--") { in_parts(node, body) } else { Fields::read(&String::from_utf8_lossy(body)) };
     let v = view(node, base, true);
     match control::act(&v, path, &fields) {
         control::Done::Page(title, main) => {
@@ -317,7 +357,7 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
         control::Done::Sent(to, fields) => go(format!("{}{}?{}", v.base, to, fields.query())),
         control::Done::Again(to, why) => {
             // What was hidden in a review belongs to that review.
-            let own = |f: &&(String, String)| !["sure", "limit", "plan", "done", "problem"].contains(&f.0.as_str());
+            let own = |f: &&(String, String)| !["sure", "limit", "plan", "done", "problem", "wrong-picture"].contains(&f.0.as_str());
             let kept = fields.0.iter().filter(own).map(|(k, x)| format!("{}={}&", encode(k), encode(x)));
             go(format!("{}{}?{}problem={}", v.base, to, kept.collect::<String>(), encode(&why)))
         }

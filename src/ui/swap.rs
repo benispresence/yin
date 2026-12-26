@@ -4,17 +4,18 @@
 //! script, which only puts the new parts in place.
 
 use super::control::{confirm, held, hidden, options, sender, Done, Held, Question};
-use super::pools;
+use super::{meme, pools};
 use super::stakes::fact;
 use super::{Fields, Page, View};
-use crate::account::{Address, BURN, ROUTER, WYIN};
+use crate::account::{Address, H256, BURN, POSITIONS, ROUTER, WYIN};
 use crate::exchange::{power, Asker, Token};
 use crate::html::{coin, digits, parse_units, short, units, Html};
 use crate::market::{Market, Pool, Route, SYMMETRICAL_FEE};
+use crate::meme::Act;
 use crate::ticks::mul_div;
 use crate::trade::{in_pools, Call, Swap, PATIENCE, YIN};
 use crate::u256::U256;
-use crate::{hex, history, rpc};
+use crate::{cid, hex, history, rpc};
 
 /// How many tokens a list offers.
 const OFFERED: usize = 60;
@@ -63,7 +64,7 @@ pub fn kind(fee: Option<u32>) -> &'static str {
 
 /// A token of a pool, also if it doesn't say what it is.
 pub fn token(a: &Asker, at: &Address) -> Token {
-    a.token(at).unwrap_or(Token { at: *at, symbol: String::from("units"), decimals: 0 })
+    a.token(at).unwrap_or(Token { at: *at, symbol: String::from("units"), decimals: 0, image: None })
 }
 
 /// How forms and addresses of pages name a token.
@@ -75,9 +76,19 @@ pub fn named(text: &str) -> Option<Address> {
     if text.eq_ignore_ascii_case("YIN") { Some(YIN) } else { hex::address(text).map(|a| if a == WYIN { YIN } else { a }) }
 }
 
+/// A token's picture from the registry, or else one that its address gives.
+pub fn picture(image: &Option<H256>, token: &Address, class: &str) -> Html {
+    let mut out = Html::new();
+    match image {
+        Some(f) => out.fill("<img class=\"{}\" src=\"/ipfs/{}?or={}\" alt=\"\">", &[class, &cid::show(f), &hex::encode0x(token)]),
+        None => out.add(&coin(token, class)),
+    };
+    out
+}
+
 /// The picture of a token that may be YIN inside of a pool.
-pub fn coin_of(t: &Address) -> Html {
-    coin(if *t == WYIN { &YIN } else { t })
+pub fn coin_of(t: &Token) -> Html {
+    picture(&t.image, if t.at == WYIN { &YIN } else { &t.at }, "coin")
 }
 
 /// Says which tokens these really are, since their names prove nothing.
@@ -102,7 +113,7 @@ pub struct Offer {
 /// YIN, the tokens that the account has, and then those with the most YIN in
 /// their pools.
 pub fn offers(a: &Asker, m: &Market, who: Option<&Address>) -> Vec<Offer> {
-    let yin = Token { at: YIN, symbol: String::from("YIN"), decimals: 18 };
+    let yin = Token { at: YIN, symbol: String::from("YIN"), decimals: 18, image: None };
     let has = |t: &Token| who.map(|w| a.balance(&t.at, w));
     let mut out: Vec<Offer> = std::iter::once(yin).chain(a.tokens(m, OFFERED).into_iter().map(|t| t.0)).map(|t| Offer { has: has(&t), token: t }).collect();
     out.sort_by_key(|o| if o.token.at == YIN { 0 } else if o.has.is_some_and(|h| !h.is_zero()) { 1 } else { 2 });
@@ -219,7 +230,7 @@ pub struct Side<'a> {
 fn face(t: Option<&Token>) -> Html {
     let mut out = Html::new();
     match t {
-        Some(t) => out.add(&coin_of(&t.at)).fill("<b>{}</b>", &[&t.symbol]),
+        Some(t) => out.add(&coin_of(t)).fill("<b>{}</b>", &[&t.symbol]),
         None => out.raw("<b>Choose a token</b>"),
     };
     out
@@ -289,7 +300,7 @@ pub fn token_sheet(out: &mut Html, act: &str, field: &str, title: &str, list: &[
     out.raw("aria-label=\"Name or address of a token\" autocomplete=\"off\" spellcheck=\"false\"><ul class=\"tokens\">");
     for o in list {
         let t = &o.token;
-        let mut row = coin_of(&t.at);
+        let mut row = coin_of(t);
         row.fill("<span><b>{}</b>", &[&t.symbol]);
         if t.at == YIN {
             row.raw("<small>The coin of this chain</small></span>");
@@ -381,14 +392,32 @@ pub fn news(out: &mut Html, v: &View, a: &Asker, q: &Fields) {
             let chain = v.node.chain.lock().unwrap();
             (chain.find_tx(&hash), chain.pool.get(&hash).cloned())
         };
+        let did = place.as_ref().and_then(|(e, i)| {
+            let (to, value, input) = e.block.txs[*i].main_call();
+            Act::read(&Call { to: to?, value, data: input.to_vec() })
+        });
+        let mut next = None;
         let (state, words) = match (&place, &waiting) {
-            (Some((e, i)), _) if e.receipts[*i].success => ("on", done(a, &e.block.txs[*i], &history::transfers(e, *i))),
-            (Some(_), _) => ("late", String::from("This didn't work, and only the network fee is gone. The price may have moved too much.")),
+            (Some((e, i)), _) if e.receipts[*i].success => match &did {
+                Some(act) => {
+                    let (words, to) = meme::told(v, act, &e.receipts[*i]);
+                    next = Some(to);
+                    ("on", words)
+                }
+                None => ("on", done(a, &e.block.txs[*i], &history::transfers(e, *i))),
+            },
+            (Some((e, i)), _) => {
+                let priced = e.block.txs[*i].main_call().0.is_some_and(|to| to == ROUTER || to == POSITIONS);
+                let why = if priced { " The price may have moved too much." } else { "" };
+                ("late", format!("This didn't work, and only the network fee is gone.{}", why))
+            }
             (None, Some(_)) => ("", String::from("Sent. It waits for the next block.")),
             (None, None) => ("late", String::from("The node doesn't know this transaction any more.")),
         };
         out.fill("<p class=\"news\" role=\"status\"><span class=\"state {}\">{}</span>", &[state, &words]);
-        if place.is_some() || waiting.is_some() {
+        if let Some(to) = next {
+            out.fill(" <a href=\"{}{}\">See it</a>", &[&v.base, &to]);
+        } else if place.is_some() || waiting.is_some() {
             out.fill(" <a href=\"{}/tx/{}\">Look at it</a>", &[&v.base, &hex::encode0x(&hash)]);
         }
         out.raw("</p>");
@@ -654,7 +683,7 @@ fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         let calls = wish.as_ref().ok().zip(who).filter(|_| on);
         let calls = calls.map(|(w, who)| a.swap(&who, &w.give.at, &w.get.at, &w.route, limit, v.now + PATIENCE));
         hidden(out, "from", &who.map_or(String::new(), |w| hex::encode0x(&w)));
-        visitor(out, v, &label, who.is_some(), &calls.unwrap_or_default());
+        visitor(out, v, &label, "To swap here", who.is_some(), &calls.unwrap_or_default());
     } else if accounts.is_empty() {
         out.fill("<a class=\"button main\" href=\"{}/accounts\">Make an account first</a>", &[&v.base]);
     } else {
@@ -677,24 +706,24 @@ fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         }
         out.raw("</p>");
     } else {
-        out.fill("<p class=\"under\" data-live=\"burned\">Swaps have burned {} YIN so far. ", &[&digits(a.slot(&BURN, &U256::ZERO), 18, 4)]);
+        out.fill("<p class=\"under\" data-live=\"burned\">Swaps and memes have burned {} YIN so far. ", &[&digits(a.slot(&BURN, &U256::ZERO), 18, 4)]);
         out.fill("<a href=\"{}/swap/pools\">How it works</a></p>", &[&v.base]);
     }
 }
 
 /// The button for somebody who has no accounts on this node. With the Yin wallet
 /// in the browser, the script hands it these calls to sign.
-fn visitor(out: &mut Html, v: &View, label: &str, connected: bool, calls: &[Call]) {
+pub fn visitor(out: &mut Html, v: &View, label: &str, here: &str, connected: bool, calls: &[Call]) {
     let one = |c: &Call| format!("{{\"to\":\"{}\",\"value\":\"{}\",\"data\":\"{}\"}}", hex::encode0x(&c.to), c.value.to_hex(), hex::encode0x(&c.data));
     let calls = format!("[{}]", calls.iter().map(one).collect::<Vec<String>>().join(","));
     let chain = U256::from_u64(v.node.chain.lock().unwrap().config.chain_id).to_hex();
-    out.fill("<button class=\"main\" data-wallet=\"{}\" data-chain=\"{}\" data-text=\"{}\" data-calls=\"{}\">Show the price</button>", &[
+    out.fill("<button class=\"main\" data-wallet=\"{}\" data-chain=\"{}\" data-text=\"{}\" data-calls=\"{}\">Show what it comes to</button>", &[
         if connected { "on" } else { "" },
         &chain,
         label,
         &calls,
     ]);
-    out.raw("<p class=\"dim no-wallet\">To swap here, use a browser with the Yin wallet, or the pages of your own node.</p>");
+    out.fill("<p class=\"dim no-wallet\">{}, use a browser with the Yin wallet, or the pages of your own node.</p>", &[here]);
     out.raw("<script type=\"module\" src=\"/ui/wallet.js\"></script>");
 }
 
@@ -714,7 +743,7 @@ pub fn swap(v: &View, q: &Fields) -> Result<Done, String> {
         let hash = rpc::spend(v.node, &calls)?;
         let mut to = q.only(&["from", "give", "get", "slip", "own"]);
         to.set("sent", &hex::encode0x(&hash));
-        return Ok(Done::Sent("/swap", to));
+        return Ok(Done::Sent(String::from("/swap"), to));
     }
     enough(&a, &from, &[(&w.give, w.most(limit))])?;
     let (mut top, mut facts, mut warning) = (Html::new(), Html::new(), Html::new());

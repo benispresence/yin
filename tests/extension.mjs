@@ -5,73 +5,11 @@
 //   PUPPETEER=$PWD/build/npm/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js \
 //   CHROME=/path/to/chrome-for-testing NODE_URL=http://127.0.0.1:8545 node tests/extension.mjs
 // SHOTS=FOLDER keeps pictures of every screen.
-import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
-const puppeteer = (await import(process.env.PUPPETEER ?? "puppeteer-core")).default;
-const extension = path.resolve(import.meta.dirname, "../build/extension");
-const node = process.env.NODE_URL ?? "http://127.0.0.1:8545";
-const password = "correct horse";
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-let checks = 0;
-const check = (good, what) => {
-  if (!good) throw new Error(`failed: ${what}`);
-  checks++;
-  console.log("ok:", what);
-};
-async function until(f, what, seconds = 15) {
-  for (let i = 0; i < seconds * 5; i++) {
-    const value = await f().catch(() => null);
-    if (value) return value;
-    await sleep(200);
-  }
-  throw new Error(`timed out: ${what}`);
-}
-async function rpc(method, ...params) {
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
-  const answer = await (await fetch(node, { method: "POST", headers: { "Content-Type": "application/json" }, body })).json();
-  if (answer.error) throw new Error(`${method}: ${answer.error.message}`);
-  return answer.result;
-}
-const mined = (hash) => until(() => rpc("eth_getTransactionReceipt", hash), `receipt of ${hash}`);
+import { browser, check, fill, keep, mined, node, password, play, popup, press, rpc, shop, shows, text, until, watch } from "./browser.mjs";
 
-const site = http.createServer((_, answer) => answer.setHeader("Content-Type", "text/html").end("<!doctype html><title>Shop</title><h1>Shop</h1>"));
-await new Promise((done) => site.listen(0, "127.0.0.1", done));
-const shop = `http://127.0.0.1:${site.address().port}/`;
-
-const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME,
-  headless: process.env.HEADFUL ? false : true,
-  pipe: true,
-  enableExtensions: [extension],
-  args: ["--no-first-run"],
-  protocolTimeout: 40000,
-});
-let shot = 0;
-const watch = (p) => p.on("pageerror", (e) => console.log("page error:", e.message)).on("console", (m) => m.type() === "error" && console.log("console:", m.text()));
-const keep = async (p, name) => {
-  if (!process.env.SHOTS) return;
-  fs.mkdirSync(process.env.SHOTS, { recursive: true });
-  await p.screenshot({ path: path.join(process.env.SHOTS, `${String(++shot).padStart(2, "0")}-${name}.png`) });
-};
-const text = (p) => p.$eval("#app", (e) => e.innerText);
-const shows = (p, what, seconds) => until(async () => (await text(p)).includes(what), `"${what}" on the screen`, seconds);
-const press = async (p, name, value) => {
-  const button = `button[data-do="${name}"]${value === undefined ? "" : `[data-value="${value}"]`}`;
-  await p.waitForSelector(button, { timeout: 10000 });
-  await p.evaluate((b) => document.querySelector(b).click(), button);
-};
-const fill = async (p, form, fields) => {
-  await p.waitForSelector(`form[data-do="${form}"]`, { timeout: 10000 });
-  // All at once, because the screen may be drawn again at any time.
-  await p.evaluate((name, values) => {
-    const f = document.querySelector(`form[data-do="${name}"]`);
-    for (const [field, value] of Object.entries(values)) f.elements[field].value = value;
-    f.querySelector("button:not([type=button])").click();
-  }, form, fields);
-};
-
-try {
+await play(async () => {
   // The wallet opens by itself after it is installed.
   const target = await browser.waitForTarget((t) => t.url().endsWith("app.html#tab"), { timeout: 10000 });
   const app = target.url().split("#")[0];
@@ -254,14 +192,6 @@ try {
   check((await ask("yin_shutdown", [])).code === 4200, "unknown methods are refused");
   await s.evaluate(() => { window.seen = []; for (const n of ["accountsChanged", "chainChanged"]) window.yin.on(n, (v) => window.seen.push([n, v])); });
 
-  const popup = async (f) => {
-    const old = new Set(browser.targets());
-    const answer = f();
-    const made = await browser.waitForTarget((t) => !old.has(t) && t.url().includes("#ask="), { timeout: 10000 });
-    const w = watch(await made.asPage());
-    await w.setViewport({ width: 420, height: 700 });
-    return [w, answer];
-  };
   let [w, answer] = await popup(() => ask("eth_requestAccounts"));
   await shows(w, "wants to see an account");
   check((await text(w)).includes(shop.slice(0, -1)), "the window names the website");
@@ -556,12 +486,4 @@ try {
   await fill(p, "unlock", { password });
   await shows(p, "From a key file");
   check(true, "and the vault keeps it");
-  console.log(`all ${checks} checks passed`);
-} catch (error) {
-  for (const [i, p] of (await browser.pages()).entries()) await p.screenshot({ path: path.join(process.env.SHOTS ?? ".", `failed-${i}.png`) }).catch(() => {});
-  console.error(error);
-  process.exitCode = 1;
-} finally {
-  await browser.close();
-  site.close();
-}
+});

@@ -2,17 +2,20 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, MAX_DAYS, POSITIONS, ROUTER, STAKING, TIME, WYIN};
+use crate::account::{address_of, Address, H256, IMAGES, MAX_DAYS, MEME, POSITIONS, ROUTER, STAKING, TIME, WYIN};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
+use crate::crypto::sha2::sha256;
 use crate::html::{self, parse_units, units};
 use crate::json::{self, abi_text, data, number, object, quantity, text, Json};
+use crate::meme::{self, Act};
+use crate::memes::{self, Battle, Meme};
 use crate::provider;
 use crate::screens;
 use crate::store::{Account, Network, Secret, Sent, Site, Store, Token, LIMIT};
 use crate::trade::{self, Call, Part, Swap, YIN};
 use crate::u256::U256;
-use crate::{hex, phrase, wallet};
+use crate::{cid, hex, phrase, wallet};
 
 /// Where the wallet is.
 #[derive(Clone, PartialEq)]
@@ -35,6 +38,9 @@ pub enum Screen {
     One(u64),
     Lend(u64),
     Give(u64),
+    /// The battle of the memes, and one of them.
+    Memes,
+    Meme(u64),
     Send,
     Swap,
     Review,
@@ -173,6 +179,8 @@ pub struct Quote {
     /// The recipient's symbol and decimals, if it is a token.
     pub token: Option<(String, u8)>,
     pub time: Option<TimeNote>,
+    /// The meme that this is about, and when the round ends.
+    pub meme: Option<(Meme, u64)>,
 }
 
 /// A stake of the account that validates, or did until its bond is back.
@@ -272,6 +280,11 @@ impl Draft {
         }
     }
 
+    /// What this does with memes or pictures.
+    pub fn act(&self) -> Option<Act> {
+        Act::read(&Call { to: self.to?, value: self.value, data: self.data.clone() })
+    }
+
     pub fn time_call(&self) -> Option<TimeCall> {
         let at = self.to.filter(|a| *a == TIME || *a == STAKING)?;
         if self.data.len() < 36 || self.data.len() % 32 != 4 {
@@ -324,6 +337,10 @@ pub struct Seen {
     pub tokens: Vec<(Address, U256)>,
     pub stakes: Vec<Stake>,
     pub bonds: Vec<Bond>,
+    pub battle: Option<Battle>,
+    /// The memes that the owner has committed to, and the one on the screen.
+    pub mine: Vec<Meme>,
+    pub shown: Option<Meme>,
     pub problem: Option<String>,
 }
 
@@ -333,6 +350,11 @@ enum Purpose {
     Refresh(Address, u64),
     Quote,
     Glimpse,
+    /// The battle for an account on a chain, and maybe one meme.
+    Memes(Address, u64),
+    /// Which pictures tokens have in the registry.
+    Coins(Vec<Address>),
+    Picture(H256),
     /// What was sent, and its hash.
     Submit(String, String),
     Token(Address),
@@ -353,6 +375,10 @@ pub struct App {
     pub seen: Seen,
     pub draft: Option<Draft>,
     pub glimpse: Option<Glimpse>,
+    /// The pictures of the owner's tokens, as the registry has them.
+    coins: Vec<(u64, Address, Option<H256>)>,
+    /// The files that were asked for, when, and whether they came.
+    pictures: Vec<(H256, u64, bool)>,
     pub ask: Option<Ask>,
     /// What the fields hold when a screen comes back.
     pub fields: Vec<(String, String)>,
@@ -519,6 +545,8 @@ impl App {
             seen: Seen::default(),
             draft: None,
             glimpse: None,
+            coins: Vec::new(),
+            pictures: Vec::new(),
             ask: None,
             fields: Vec::new(),
             fresh: None,
@@ -701,7 +729,7 @@ impl App {
                 if self.secret.is_some() && !self.store.vault.is_null() && self.now >= self.until {
                     self.lock();
                     draw = true;
-                } else if matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Swap) && self.now >= self.last_refresh + 4 {
+                } else if matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Swap | Screen::Memes | Screen::Meme(_)) && self.now >= self.last_refresh + 4 {
                     self.refresh();
                     if self.screen == Screen::Swap {
                         self.look();
@@ -745,7 +773,7 @@ impl App {
     /// Asks for what a screen shows.
     fn enter(&mut self) {
         match self.screen {
-            Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) => self.refresh(),
+            Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) | Screen::Memes | Screen::Meme(_) => self.refresh(),
             Screen::Review if self.ask.is_some() && self.draft.is_none() => self.read_ask(),
             Screen::Watch => {
                 let token = self.ask.as_ref().and_then(|a| a.params.first()).and_then(|p| p.get("options"));
@@ -803,6 +831,7 @@ impl App {
                     "tokens" => Screen::Tokens,
                     "stakes" => Screen::Stakes,
                     "stake" => Screen::Stake,
+                    "memes" => Screen::Memes,
                     "send" => Screen::Send,
                     "swap" => Screen::Swap,
                     "receive" => Screen::Receive,
@@ -823,7 +852,7 @@ impl App {
                 }
                 // Back from its review, a swap is as it was.
                 let same = to == Screen::Swap && self.screen == Screen::Review;
-                if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake) {
+                if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake | Screen::Memes) {
                     self.draft = None;
                     if !same {
                         self.fields = Vec::new();
@@ -941,6 +970,37 @@ impl App {
                         "lend" => Screen::Lend(s),
                         _ => Screen::Give(s),
                     });
+                }
+            }
+            "meme" => {
+                if let Ok(id) = value.parse::<u64>() {
+                    self.draft = None;
+                    self.seen.shown = None;
+                    self.go(Screen::Meme(id));
+                }
+            }
+            "commit" => {
+                if let Screen::Meme(id) = self.screen {
+                    match parse_units(&f("amount"), 18).filter(|v| !v.is_zero() && v.bits() <= 128) {
+                        Some(amount) => self.call_meme(Act::Commit { id, amount }),
+                        None => self.say(false, "The amount must be a number such as 1.5, with up to 18 decimal places."),
+                    }
+                }
+            }
+            "back" => {
+                if let Screen::Meme(id) = self.screen {
+                    if let Some(amount) = self.meme(id).map(|m| m.mine).filter(|v| !v.is_zero()) {
+                        self.call_meme(Act::TakeBack { id, amount });
+                    }
+                }
+            }
+            "keep" => {
+                if let Screen::Meme(id) = self.screen {
+                    let found = self.meme(id).map(|m| (m.token, m.symbol.clone()));
+                    if let Some((address, symbol)) = found {
+                        self.add_token(Token { chain: self.store.net().chain, address, symbol: trade::symbol(&address, &symbol), decimals: 18 });
+                        self.go(Screen::Tokens);
+                    }
                 }
             }
             "claim" | "leave" | "withdraw" => {
@@ -1248,6 +1308,78 @@ impl App {
         calls.push(call("yin_bonds", vec![data(&me)]));
         let chain = self.store.net().chain;
         self.ask_net(Purpose::Refresh(me, chain), calls);
+        if let Screen::Memes | Screen::Meme(_) = self.screen {
+            self.waiting.retain(|w| !matches!(w.1, Purpose::Memes(..)));
+            let list = |which: &str| call("yin_memes", vec![text(which), data(&me)]);
+            let mut calls = vec![call("eth_chainId", Vec::new()), list("battle"), list("mine")];
+            if let Screen::Meme(id) = self.screen {
+                calls.push(call("yin_meme", vec![quantity(id), data(&me)]));
+            }
+            self.ask_net(Purpose::Memes(me, chain), calls);
+        }
+        // Once for each token: a picture hardly ever changes.
+        let new = |t: &Token| !self.coins.iter().any(|c| (c.0, c.1) == (chain, t.address));
+        let new: Vec<Address> = self.store.tokens_here().iter().filter(|t| new(t)).map(|t| t.address).collect();
+        if !new.is_empty() && !self.waiting.iter().any(|w| matches!(w.1, Purpose::Coins(_))) {
+            let mut calls = vec![call("eth_chainId", Vec::new())];
+            calls.extend(new.iter().map(|a| call("yin_image", vec![data(a)])));
+            self.ask_net(Purpose::Coins(new), calls);
+        }
+        self.ask_pictures();
+    }
+
+    /// Asks for the files of the pictures that are on the screen or could be soon,
+    /// a few at a time.
+    fn ask_pictures(&mut self) {
+        let known = self.seen.battle.iter().flat_map(|b| b.list.iter().take(20)).chain(&self.seen.mine).chain(&self.seen.shown);
+        let signs = self.draft.iter().filter_map(|d| memes::file_of(&d.act()?));
+        let files: Vec<H256> = signs.chain(known.filter_map(|m| m.image)).chain(self.coins.iter().filter_map(|c| c.2)).collect();
+        let mut some = self.waiting.iter().filter(|w| matches!(w.1, Purpose::Picture(_))).count();
+        for f in files {
+            // One that didn't come may be there a minute later.
+            if some >= 4 || self.pictures.iter().any(|p| p.0 == f && (p.2 || p.1 + 60 > self.now)) {
+                continue;
+            }
+            self.pictures.retain(|p| p.0 != f);
+            self.pictures.push((f, self.now, false));
+            self.ask_net(Purpose::Picture(f), vec![call("eth_chainId", Vec::new()), call("yin_getImage", vec![text(&cid::show(&f))])]);
+            some += 1;
+        }
+    }
+
+    /// Takes a picture if it is the file that the chain names, and no other.
+    fn on_picture(&mut self, file: H256, answer: Option<&Result<Json, String>>) {
+        let bytes = answer.and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes()).filter(|b| sha256(b) == file);
+        if let Some((b, kind)) = bytes.as_ref().and_then(|b| Some((b, cid::kind(b)?))) {
+            if let Some(p) = self.pictures.iter_mut().find(|p| p.0 == file) {
+                p.2 = true;
+            }
+            self.effect("picture", object(vec![("cid", text(&cid::show(&file))), ("kind", text(kind)), ("data", data(b))]));
+        }
+        self.ask_pictures();
+    }
+
+    pub fn has_picture(&self, file: &H256) -> bool {
+        self.pictures.iter().any(|p| p.0 == *file && p.2)
+    }
+
+    /// The picture that the registry has for one of the owner's tokens.
+    pub fn image_of(&self, token: &Address) -> Option<&H256> {
+        let chain = self.store.net().chain;
+        self.coins.iter().find(|c| (c.0, c.1) == (chain, *token)).and_then(|c| c.2.as_ref())
+    }
+
+    /// A meme that the node has told of.
+    pub fn meme(&self, id: u64) -> Option<&Meme> {
+        let known = self.seen.shown.iter().chain(&self.seen.mine).chain(self.seen.battle.iter().flat_map(|b| b.list.iter()));
+        known.into_iter().find(|m| m.id == id)
+    }
+
+    fn call_meme(&mut self, act: Act) {
+        let c = act.call();
+        self.draft = Some(Draft::new(Some(c.to), c.value, c.data));
+        self.ask_quote();
+        self.screen = Screen::Review;
     }
 
     fn look_up_token(&mut self, token: Address) {
@@ -1384,6 +1516,26 @@ impl App {
                     _ => self.say(false, "There is no token at this address."),
                 }
             }
+            Purpose::Memes(me, chain) => {
+                if self.store.account().map(|a| a.address) != Some(me) || self.store.net().chain != chain {
+                    return;
+                }
+                let part = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok());
+                self.seen.battle = part(1).and_then(memes::read_battle);
+                self.seen.mine = part(2).and_then(memes::read_battle).map_or(Vec::new(), |b| b.list);
+                self.seen.shown = part(3).and_then(memes::read_meme);
+                self.ask_pictures();
+            }
+            Purpose::Coins(tokens) => {
+                let chain = self.store.net().chain;
+                for (i, t) in tokens.iter().enumerate() {
+                    if let Some(Ok(v)) = answers.get(i + 1) {
+                        self.coins.push((chain, *t, cid::read(field(v, "cid"))));
+                    }
+                }
+                self.ask_pictures();
+            }
+            Purpose::Picture(file) => self.on_picture(file, answers.get(1)),
             Purpose::Quote => self.on_quote(&answers),
             Purpose::Glimpse => self.on_glimpse(answers.get(1).unwrap_or(&Err(String::from("no answer")))),
             Purpose::Submit(what, hash) => match &answers[0] {
@@ -1406,6 +1558,7 @@ impl App {
             Purpose::Refresh(..) => self.seen.problem = Some(what),
             Purpose::Quote => self.fail_quote(what),
             Purpose::Glimpse => self.on_glimpse(&Err(what)),
+            Purpose::Memes(..) | Purpose::Coins(_) | Purpose::Picture(_) => {}
             // It may have arrived all the same, so nobody should sign another.
             Purpose::Submit(..) => self.on_rejected(String::from(
                 "The node did not answer, but it may have the transaction. Look at your activity before you try again.",
@@ -1479,6 +1632,10 @@ impl App {
             if traded {
                 let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
                 item.what = String::from(if Swap::is_one(&function) { "Swapped" } else { "Changed liquidity" });
+            }
+            if out && (to == Some(MEME) || to == Some(IMAGES)) {
+                let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
+                item.what = String::from(meme::did(&function));
             }
             // A known token's transfer says more than the call behind it.
             for m in t.get("transfers").and_then(|t| t.array()).unwrap_or(&[]) {
@@ -1807,6 +1964,9 @@ impl App {
             }
             None => {}
         }
+        if let Some(Act::Commit { id, .. } | Act::TakeBack { id, .. } | Act::SetImage { id, .. }) = d.act() {
+            calls.push(call("yin_meme", vec![quantity(id), data(&me)]));
+        }
         self.waiting.retain(|w| !matches!(w.1, Purpose::Quote));
         self.ask_net(Purpose::Quote, calls);
     }
@@ -1878,6 +2038,7 @@ impl App {
             (Some(TimeCall::Withdraw(id)), Some(v)) => bond_of(v, id).map(TimeNote::Withdraw),
             _ => None,
         };
+        let about = if d.act().is_some() { told.and_then(|v| Some((memes::read_meme(v)?, v.get("roundEnd")?.u64()?))) } else { None };
         let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| trade::symbol(&d.to.unwrap_or(YIN), &s));
         let decimals = bytes(9).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64()).filter(|d| *d <= 36);
         let code = bytes(7).is_some_and(|c| !c.is_empty());
@@ -1898,7 +2059,9 @@ impl App {
             contract: code,
             token: symbol.zip(decimals.map(|d| d as u8)),
             time,
+            meme: about,
         });
+        self.ask_pictures();
     }
 
     /// Signs the draft. The page calls this while no other page can, and gives
@@ -1954,6 +2117,10 @@ impl App {
             }),
             (Some((t, v, _)), _) => format!("−{} {}", html::about(*v, t.decimals as usize, 5), t.symbol),
             (None, None) => String::from("New contract"),
+            (None, Some(_)) if d.value.is_zero() && d.act().is_some() => String::from(match d.act() {
+                Some(Act::TakeBack { .. }) => "YIN back from a meme",
+                _ => "A picture for a token",
+            }),
             (None, Some(_)) if d.value.is_zero() && d.time_call().is_some() => String::from(match d.time_call() {
                 Some(TimeCall::Give(..)) => "A stake given away",
                 Some(TimeCall::Leave(_)) => "End of validating",

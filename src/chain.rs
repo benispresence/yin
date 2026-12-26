@@ -21,6 +21,7 @@ use crate::ethash::Ethash;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::Env;
 use crate::exchange;
+use crate::battle::{self, Launch};
 use crate::ledger::Ledger;
 use crate::market::Market;
 use crate::pool::Pool;
@@ -82,6 +83,8 @@ pub struct Entry {
     pub reward: U256,
     /// The coins that the exchange burned with it.
     pub burned: U256,
+    /// The meme that it launched before its transactions.
+    pub launch: Option<Launch>,
     pub receipts: Vec<Receipt>,
     /// Where it is in the file of blocks.
     pub place: Option<u64>,
@@ -208,6 +211,7 @@ impl Chain {
             set,
             reward: U256::ZERO,
             burned: U256::ZERO,
+            launch: None,
             receipts: Vec::new(),
             place: None,
         };
@@ -612,6 +616,7 @@ impl Chain {
         let env = self.env(&parent, h.coinbase, h.timestamp, h.gas_limit);
         let mut state = State::new(world);
         let changed = timestake::open_day(&mut state, h.timestamp);
+        let launch = battle::end_round(&mut state, &env);
         let mut receipts: Vec<Receipt> = Vec::new();
         let mut used = 0;
         for tx in &block.txs {
@@ -658,6 +663,7 @@ impl Chain {
             set: ran.set,
             reward: ran.reward,
             burned: ran.burned,
+            launch,
             receipts: ran.receipts,
             block,
         });
@@ -722,8 +728,8 @@ impl Chain {
             self.canonical.push(e.hash);
             let h = &e.block.header;
             self.stakes.add(&e.receipts, h.timestamp);
-            if !e.receipts.is_empty() || !e.burned.is_zero() {
-                Arc::make_mut(&mut self.market).add(&e.receipts, e.burned, h.number, h.timestamp);
+            if !e.receipts.is_empty() || !e.burned.is_zero() || e.launch.is_some() {
+                Arc::make_mut(&mut self.market).add(e.launch.as_ref(), &e.receipts, e.burned, h.number, h.timestamp);
             }
             for (i, tx) in e.block.txs.iter().enumerate() {
                 self.tx_index.insert(tx.hash, (e.hash, i));
@@ -890,6 +896,7 @@ impl Chain {
         let env = self.env(&parent, coinbase, timestamp, p.gas_limit);
         let mut state = State::new(self.worlds.get(&parent.hash)?.clone());
         let changed = timestake::open_day(&mut state, timestamp);
+        battle::end_round(&mut state, &env);
         let (txs, receipts) = self.pick(&mut state, &env);
 
         let mut finality = parent.finality.clone();

@@ -1,11 +1,13 @@
 //! What the wallet shows. Every button names what it does in `data-do`, and
 //! every form too; the page only passes that on.
 
-use crate::account::{Address, POSITIONS, ROUTER, STAKING, TIME};
+use crate::account::{Address, IMAGES, MEME, POSITIONS, ROUTER, STAKING, TIME};
 use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote, Wish};
 use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
-use crate::html::{about, ago, coin, count, date, digits, position, short, units, Html};
+use crate::html::{about, ago, count, date, digits, position, short, units, Html};
+use crate::meme::Act;
+use crate::memes::{self, picture};
 use crate::phrase;
 use crate::store::{Account, Token, LIMIT};
 use crate::trade::{Call, Swap, YIN};
@@ -36,6 +38,8 @@ pub fn draw(app: &App) -> Html {
         Screen::One(id) => one(app, *id, &mut out),
         Screen::Lend(id) => lend(app, *id, &mut out),
         Screen::Give(id) => give(app, *id, &mut out),
+        Screen::Memes => memes::list(app, &mut out),
+        Screen::Meme(id) => memes::one(app, *id, &mut out),
         Screen::Send => send(app, &mut out),
         Screen::Swap => swap(app, &mut out),
         Screen::Review => review(app, &mut out),
@@ -82,7 +86,7 @@ fn header(app: &App, out: &mut Html) {
     out.raw("<button class=\"quiet\" data-do=\"lock\">Lock</button></header>");
 }
 
-fn title(out: &mut Html, back: &'static str, name: &'static str) {
+pub fn title(out: &mut Html, back: &'static str, name: &'static str) {
     out.fill("<div class=\"head\"><button class=\"quiet back\" data-do=\"go\" data-value=\"{}\">Back</button>", &[back]);
     out.fill("<h1>{}</h1></div>", &[name]);
 }
@@ -190,12 +194,14 @@ fn who(out: &mut Html, app: &App, a: &Address) {
         None if *a == TIME => out.raw("<span>Staking</span></span>"),
         None if *a == STAKING => out.raw("<span>Validating</span></span>"),
         None if *a == ROUTER => out.raw("<span>Swap</span></span>"),
+        None if *a == MEME => out.raw("<span>Meme</span></span>"),
+        None if *a == IMAGES => out.raw("<span>Token images</span></span>"),
         None if *a == POSITIONS => out.raw("<span>Liquidity positions</span></span>"),
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
 }
 
-fn top(app: &App, out: &mut Html, a: &Account) {
+pub fn top(app: &App, out: &mut Html, a: &Account) {
     out.raw("<button class=\"me\" data-do=\"go\" data-value=\"accounts\" title=\"Accounts\">").add(&position(&a.address, "seat big"));
     out.fill("<span><b>{}</b><span class=\"mono\">{}</span></span></button>", &[&a.name, &short(&a.address)]);
     match app.seen.balance {
@@ -212,7 +218,8 @@ fn top(app: &App, out: &mut Html, a: &Account) {
     out.raw("<nav class=\"tabs\">");
     out.fill("<button data-do=\"go\" data-value=\"home\" aria-pressed=\"{}\">Activity</button>", &[here(Screen::Home)]);
     out.fill("<button data-do=\"go\" data-value=\"tokens\" aria-pressed=\"{}\">Tokens</button>", &[here(Screen::Tokens)]);
-    out.fill("<button data-do=\"go\" data-value=\"stakes\" aria-pressed=\"{}\">Stakes</button></nav>", &[here(Screen::Stakes)]);
+    out.fill("<button data-do=\"go\" data-value=\"stakes\" aria-pressed=\"{}\">Stakes</button>", &[here(Screen::Stakes)]);
+    out.fill("<button data-do=\"go\" data-value=\"memes\" aria-pressed=\"{}\">Memes</button></nav>", &[here(Screen::Memes)]);
     if LIMIT.saturating_sub(a.used) < 1000 {
         out.fill("<p class=\"warn bad\">This key can only sign {} more times. Move to another account soon.</p>", &[
             &count(LIMIT.saturating_sub(a.used)),
@@ -267,7 +274,7 @@ fn tokens(app: &App, out: &mut Html) {
     out.raw("<ul class=\"items\">");
     for t in app.store.tokens_here() {
         let v = app.seen.tokens.iter().find(|x| x.0 == t.address).map(|x| x.1);
-        out.raw("<li>").add(&position(&t.address, "seat"));
+        out.raw("<li>").add(&picture(app, app.image_of(&t.address), &t.address, "coin"));
         out.fill("<span class=\"grow\"><b>{}</b><small class=\"mono\">{}</small></span>", &[&t.symbol, &short(&t.address)]);
         let v = v.map_or(String::from("–"), |v| about(v, t.decimals as usize, 5));
         out.fill("<span class=\"n\">{}</span>", &[&v]);
@@ -527,7 +534,7 @@ fn swap(app: &App, out: &mut Html) {
         out.fill("<input type=\"hidden\" name=\"{}\" value=\"{}\">", &[name, &hex::encode0x(&t.address)]);
     }
     out.raw("<div class=\"side\"><label for=\"amount\">You pay</label>");
-    token_button(out, "give", &give);
+    token_button(app, out, "give", &give);
     out.raw("<input id=\"amount\" name=\"amount\" class=\"amount\" inputmode=\"decimal\" autocomplete=\"off\" ");
     out.fill("placeholder=\"0\" value=\"{}\">", &[&typed]);
     if let Some(v) = has {
@@ -543,7 +550,7 @@ fn swap(app: &App, out: &mut Html) {
     out.raw("</div><div class=\"turn\"><button type=\"button\" class=\"flip\" data-do=\"flip\" aria-label=\"Swap the other way\">");
     out.raw("<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4v15M5.5 13 12 19.5 18.5 13\"/></svg></button></div>");
     out.raw("<div class=\"side\"><p class=\"label\">You receive</p>");
-    token_button(out, "get", &get);
+    token_button(app, out, "get", &get);
     out.fill("<output class=\"amount {}\">{}</output>", &[
         if got.is_some() { "" } else { "none" },
         &got.map_or(String::from("0"), |v| digits(v, get.decimals, 7)),
@@ -581,7 +588,7 @@ fn swap(app: &App, out: &mut Html) {
         for t in &list {
             let class = if t.address == chosen.address { "row on" } else { "row" };
             out.fill("<li><button type=\"button\" class=\"{}\" data-do=\"pick\" data-value=\"{}:{}\" ", &[class, field, &hex::encode0x(&t.address)]);
-            out.fill("popovertarget=\"pick-{}\" popovertargetaction=\"hide\">", &[field]).add(&coin(&t.address));
+            out.fill("popovertarget=\"pick-{}\" popovertargetaction=\"hide\">", &[field]).add(&picture(app, app.image_of(&t.address), &t.address, "coin"));
             out.fill("<span><b>{}</b><small class=\"mono\">{}</small></span>", &[
                 &t.symbol,
                 &if t.address == YIN { String::new() } else { short(&t.address) },
@@ -595,8 +602,8 @@ fn swap(app: &App, out: &mut Html) {
     }
 }
 
-fn token_button(out: &mut Html, field: &str, t: &Token) {
-    out.fill("<button type=\"button\" class=\"token\" popovertarget=\"pick-{}\">", &[field]).add(&coin(&t.address));
+fn token_button(app: &App, out: &mut Html, field: &str, t: &Token) {
+    out.fill("<button type=\"button\" class=\"token\" popovertarget=\"pick-{}\">", &[field]).add(&picture(app, app.image_of(&t.address), &t.address, "coin"));
     out.fill("<b>{}</b>", &[&t.symbol]);
     out.raw("<svg class=\"down\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button>");
 }
@@ -661,7 +668,7 @@ fn explain_trade(s: &Swap, out: &mut Html, app: &App) {
     }
 }
 
-fn fact(out: &mut Html, label: &'static str, value: &str) {
+pub fn fact(out: &mut Html, label: &'static str, value: &str) {
     out.fill("<div><dt>{}</dt><dd>{}</dd></div>", &[label, value]);
 }
 
@@ -793,7 +800,8 @@ fn review(app: &App, out: &mut Html) {
     } else {
         let time = app.draft.as_ref().is_some_and(|d| d.to == Some(TIME) || d.to == Some(STAKING));
         let swaps = app.draft.as_ref().is_some_and(|d| d.wish.is_some());
-        title(out, if time { "stakes" } else if swaps { "swap" } else { "send" }, "Check and sign");
+        let memes = app.draft.as_ref().is_some_and(|d| d.act().is_some());
+        title(out, if time { "stakes" } else if swaps { "swap" } else if memes { "memes" } else { "send" }, "Check and sign");
     }
     let d = match &app.draft {
         Some(d) => d,
@@ -801,6 +809,7 @@ fn review(app: &App, out: &mut Html) {
     };
     let to = d.recipient();
     let time = d.quote.as_ref().and_then(|q| q.time.as_ref());
+    let act = d.act();
     let sum = match (&d.token, &d.quote) {
         _ if d.value.is_zero() && time.is_some() => match time {
             Some(TimeNote::End(s)) => format!("{} YIN", plus(s.value)),
@@ -813,6 +822,10 @@ fn review(app: &App, out: &mut Html) {
             Some(TimeNote::Give(s, _)) => format!("Stake {}", s.id),
             _ => String::from("0 YIN"),
         },
+        _ if d.value.is_zero() && act.is_some() => match &act {
+            Some(Act::TakeBack { amount, .. }) => format!("+{} YIN", units(*amount, 18)),
+            _ => String::from("A picture"),
+        },
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
         (None, None) if d.all => String::from("Everything"),
         _ => format!("{} YIN", units(d.value, 18)),
@@ -821,7 +834,7 @@ fn review(app: &App, out: &mut Html) {
         let about = if w.about.is_zero() { String::from("…") } else { format!("~{}", digits(w.about, w.get.decimals, 7)) };
         out.raw("<div class=\"desk\">");
         for (label, t, v) in [("You pay", &w.give, &units(w.amount, w.give.decimals as usize)), ("You receive", &w.get, &about)] {
-            out.fill("<div class=\"side said-so\"><p>{}</p><span class=\"token\">", &[label]).add(&coin(&t.address));
+            out.fill("<div class=\"side said-so\"><p>{}</p><span class=\"token\">", &[label]).add(&picture(app, app.image_of(&t.address), &t.address, "coin"));
             out.fill("<b>{}</b></span><b class=\"amount\">{}</b></div>", &[&t.symbol, v]);
         }
         out.raw("</div>");
@@ -854,7 +867,10 @@ fn review(app: &App, out: &mut Html) {
         Some(q) => {
             let warning = match &d.wish {
                 Some(w) => Some(explain_swap(w, out)),
-                None => time.map(|t| explain_time(t, out)),
+                None => match &act {
+                    Some(act) => Some(memes::explain(app, d, act, q, out)),
+                    None => time.map(|t| explain_time(t, out)),
+                },
             };
             if asked && !d.data.is_empty() && d.to.is_some() && warning.is_none() {
                 explain(d, q, out, app);

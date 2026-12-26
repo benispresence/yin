@@ -51,6 +51,9 @@ The node uses these functions. `rustc` can't read contracts, so `src/` has copie
 | [`a_year_makes_at_most`](../verified/proofs/Coins.antt) | If no day makes more than three of its parts, 366 days add at most 3.69% to all coins |
 | [`never_more_than_the_pot`](../verified/proofs/Coins.antt) | Those who share a pot never get more than the pot |
 | [`the_pool_never_shrinks`, `nor_do_the_others`](../verified/proofs/Pool.antt) | Burning a part of a swap's fee never takes from those who gave symmetrical liquidity: the product of the pool's two amounts is at least what it was before the swap |
+| [`nothing_is_lost`](../verified/proofs/Meme.antt) | The YIN of a [meme](MEME.md) that launches is exactly the burned part, the creator's and the pool's |
+| [`the_half_is_enough`](../verified/proofs/Meme.antt) | However many people committed YIN to it, all of them together never get more than half of the tokens |
+| [`the_first_gains_nothing`](../verified/proofs/Meme.antt) | Whoever sells all their tokens right after the launch, before anybody else does anything, gets no more YIN than they committed |
 | [`size_changes_nothing`](../verified/proofs/Time.antt) | Two stakes get what one of both amounts gets, up to rounding |
 
 On the main network, block 3,242 is the first proof-of-stake block, and the first 2,628,000 blocks have 657,000 of them.
@@ -68,6 +71,9 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
   says what the theorems leave open.
 - **That the exchange's contracts do what the theorem assumes,** and anything about asymmetrical liquidity, the ways that swaps
   take, or the sales for burning. [EXCHANGE.md](EXCHANGE.md#what-is-checked) says what the tests cover.
+- **That the contract of the memes does what its theorems assume.** [MEME.md](MEME.md#what-is-checked) says what the tests cover.
+- **That the node's part on IPFS follows IPFS's protocols.** That it has no memory errors is proved, whatever strangers send. The
+  rest is tested, with IPFS's own program.
 - **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
   and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
@@ -93,5 +99,8 @@ copy.
 
 Three were planted in the theorem about the exchange: burning more than the fee, a check of the swap before the fee comes
 off, and a wrong price for the burned part. It rejected each one.
+
+Three were planted in the theorems about memes: a reward that nobody pays for, tokens rounded up, and a pool with fewer
+tokens. It rejected each one, and accepted the unchanged copy.
 
 The proofs found one real mistake. It is described in [CONSENSUS.md](CONSENSUS.md#why-not-3sf-mini).

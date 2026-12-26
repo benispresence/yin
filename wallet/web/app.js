@@ -94,6 +94,11 @@ function draw(view) {
   }
   shown = html;
   phone?.secret(secret);
+  change(html, fresh);
+  hang();
+}
+
+function change(html, fresh) {
   // The wallet escapes everything that it didn't write itself.
   if (!fresh && place.querySelector("main")) {
     // The same screen again keeps what was typed and opened.
@@ -105,6 +110,15 @@ function draw(view) {
   place.innerHTML = html;
   window.scrollTo(0, 0);
   (place.querySelector("[autofocus]") ?? place.querySelector("h1"))?.focus?.({ preventScroll: true });
+}
+
+// The pictures of tokens. The wallet has compared each one with its hash.
+const pictures = new Map();
+function hang() {
+  for (const img of place.querySelectorAll("img[data-cid]")) {
+    const src = pictures.get(img.dataset.cid);
+    if (src && img.src !== src) img.src = src;
+  }
 }
 
 // What the wallet can ask for
@@ -137,6 +151,10 @@ const acts = {
     navigator.locks.request("sign", async () => later({ type: "locked", store: await device.load() }));
   },
   copy: device.copy,
+  picture: ({ cid, kind, data }) => {
+    if (!pictures.has(cid)) pictures.set(cid, URL.createObjectURL(new Blob([unhex(data)], { type: kind })));
+    hang();
+  },
   tab: async () => {
     await chrome.tabs.create({ url: chrome.runtime.getURL("app.html#tab") });
     window.close();

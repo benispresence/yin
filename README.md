@@ -10,6 +10,9 @@ stake is an NFT, and with a bond on top it can also [validate](docs/CONSENSUS.md
 It has its own [exchange](docs/EXCHANGE.md), with symmetrical and asymmetrical liquidity. A part of every swap's fee burns
 YIN, and the node does that by itself with every block.
 
+Every two weeks, the [meme](docs/MEME.md) with the most YIN behind it becomes a token. The node launches it by itself, with
+liquidity that nobody can take out, and the tokens' pictures are on IPFS.
+
 All new coins together, for mining, validating and stakes, are [at most 3.69% a year](docs/CONSENSUS.md#new-coins) once
 the first year is over.
 
@@ -55,10 +58,11 @@ yin schedule 1314000            # how a block will be made
 The node prints two addresses when it starts:
 
 - **The block explorer,** at `http://127.0.0.1:8545/`: blocks, a countdown to the next one, transactions, accounts,
-  token transfers, validators, all stakes with their yields, the pools and what swaps burned, and how far the network
-  has moved from work to stake. It looks nothing up elsewhere. Visitors with the Yin wallet can swap there too.
+  token transfers, validators, all stakes with their yields, the pools, the battle of the memes, what was burned, and how
+  far the network has moved from work to stake. Visitors with the Yin wallet can swap and back memes there too.
 - **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, validating,
-  stakes, swaps, liquidity, peers, and stopping the node. Before it signs, the node shows what a transaction does and costs.
+  stakes, swaps, liquidity, memes, peers, and stopping the node. Before it signs, the node shows what a transaction does
+  and costs.
 
 > **Keep the address of the controls to yourself.** Whoever has it, and can reach your computer, can spend from the
 > node's accounts. It only exists while the RPC is on your own computer (`127.0.0.1`), which is the default.
@@ -73,7 +77,7 @@ wallet/build.sh                 # then load build/extension at chrome://extensio
 ANDROID_HOME=/path/to/sdk android/build.sh      # makes build/yin-wallet.apk
 ```
 
-It works like MetaMask, with keys that quantum computers can't break: a recovery phrase, several accounts, tokens, swaps,
+It works like MetaMask, with keys that quantum computers can't break: a recovery phrase, several accounts, tokens, swaps, memes,
 and websites that connect and ask for transactions. It needs a node to talk to, such as your own.
 [docs/WALLET.md](docs/WALLET.md) says how to install and use it, and what it can't do.
 
@@ -178,6 +182,16 @@ appears. Anybody can make a token, list it by giving the first liquidity, and ea
 One swap can use both at once. Nobody owns the exchange or gets a part of its fees.
 [docs/EXCHANGE.md](docs/EXCHANGE.md) has the rules, the contracts' addresses, and examples for `cast`.
 
+## Meme
+
+"Meme", on the node's pages and in the wallet: create a meme with a picture, or commit YIN to one. A round takes 14 days. Then
+the meme with the most YIN launches. Half of its billion tokens go to those who committed, in proportion, and the other half
+goes into a pool with the YIN. 1% of the YIN burns, and 1% goes to the creator. From all other memes, YIN can be taken back
+for 3 days, in full.
+
+Pictures are on IPFS, and a registry on the chain has the path for each token. Nodes that others can reach give them to IPFS
+themselves. [docs/MEME.md](docs/MEME.md) has the rules, the contracts' addresses, and examples for `cast`.
+
 ## For AI agents
 
 - `POST /mcp` serves the node's methods as tools over the Model Context Protocol, to programs on the same computer.
@@ -215,6 +229,7 @@ another network.
 | New coins | At most 3.69% a year: a third each for miners, validators and stakes, once half of the blocks are staked. Base fees are burned |
 | Launch | On top in the first year: 4 YIN for each block, falling evenly to 0. That is at most 5.26 million YIN |
 | Exchange | Fees of 0.29%, of which 0.07% burn, and of 0.01% to 1%, of which a quarter burns. Its contracts can't change later |
+| Memes | One launches every 14 days. 1% of its YIN burns, and 1% goes to its creator. YIN can come back for 3 days. The contracts can't change later |
 | Bond | A quarter of the stake, and at least 32 YIN to run a validator |
 | Premine | None |
 | First difficulty | 2^20 hashes, which is about 87,000 a second at 12 seconds, or half of a laptop's processor. It never falls below 2^12 |
@@ -232,13 +247,16 @@ tests/tools.sh                  # Foundry, stakes, key files, and what must be r
 tests/pages.sh                  # the explorer, and controls that only the owner can use
 tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
 tests/exchange.sh               # pools of both kinds, swaps, what they burn, and liquidity that comes back
+tests/meme.sh                   # memes, a launch, YIN that comes back, and pictures on two nodes
+tests/ipfs.sh                   # pictures on IPFS, with IPFS's own program, in Docker
 tests/peers.sh                  # nodes that find each other through one that they all know
 tests/silence.sh                # miners take over from missing validators, and validators come back
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
 tests/extension.mjs             # the browser extension, in a real Chrome
+tests/memes.mjs                 # a meme made with the browser extension on the node's page
 tests/android.mjs               # the Android app, on an emulator or a phone
 contracts/check.sh              # genesis has the code of all contracts
-contracts/test.sh               # the exchange's contracts with random amounts, with Foundry
+contracts/test.sh               # the contracts of the exchange and the memes with random amounts, with Foundry
 # Ethereum's tests need its ECDSA transactions, which only this build has:
 cargo run --release --features ethereum -- statetest PATH   # execution-spec-tests, fixtures_develop, state_tests
 ```
@@ -247,5 +265,5 @@ cargo run --release --features ethereum -- statetest PATH   # execution-spec-tes
 
 LGPL-3.0-or-later. Parts are ported from go-ethereum (LGPL-3.0) and follow leanSpec (MIT), as each file says.
 
-The contracts in `contracts/exchange` are under the GPL instead, version 2 or 3 or later as each file says, because parts of
-them come from Uniswap v2 and v3.
+The contracts in `contracts/exchange` and `contracts/meme` are under the GPL instead, version 2 or 3 or later as each
+file says, because parts of them come from Uniswap v2 and v3.

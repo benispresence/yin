@@ -1,10 +1,12 @@
 //! The block explorer.
 
-use super::{stakes, swap, Fields, Page, View};
-use crate::account::{Address, EXPIRY_VERIFIER, POSITIONS, ROUTER};
+use super::{meme, stakes, swap, Fields, Page, View};
+use crate::account::{Address, EXPIRY_VERIFIER, IMAGES, MEME, POSITIONS, ROUTER};
+use crate::battle;
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
 use crate::html::{about, ago, count, date, short, units, Html};
+use crate::meme::{did, Act};
 use crate::state::Account;
 use crate::trade::{Call, Swap};
 use crate::trie::H256;
@@ -24,6 +26,9 @@ const LISTED: usize = 25;
 pub fn page(v: &View, path: &str, q: &Fields) -> Page {
     if let Some(rest) = path.strip_prefix("/swap").filter(|r| r.is_empty() || r.starts_with('/')) {
         return swap::page(v, rest.trim_matches('/'), q);
+    }
+    if let Some(rest) = path.strip_prefix("/meme").filter(|r| r.is_empty() || r.starts_with('/')) {
+        return meme::page(v, rest.trim_matches('/'), q);
     }
     let mut parts = path.trim_matches('/').split('/');
     let (kind, what) = (parts.next().unwrap_or(""), parts.next());
@@ -296,6 +301,7 @@ fn action(tx: &Tx) -> &'static str {
     match (calls, to) {
         (1, Some(ROUTER)) if input.len() > 4 => if Swap::is_one(input) { "Swap" } else { "Liquidity" },
         (1, Some(POSITIONS)) if input.len() > 4 => "Liquidity",
+        (1, Some(MEME | IMAGES)) if input.len() > 4 => did(&input[..4]),
         (0, _) => "No call",
         (1, None) => "Contract deployment",
         (1, Some(a)) if a == tx.sender && input.first() == Some(&1) => "New key",
@@ -404,7 +410,14 @@ fn block(v: &View, which: &str) -> Page {
     let burned = h.base_fee.wmul(U256::from_u64(h.gas_used));
     row(&mut out, "Base fee", &plain(&format!("{}, {} YIN burned", gwei(h.base_fee), about(burned, 18, 9))));
     if !e.burned.is_zero() {
-        row(&mut out, "Swaps", &plain(&format!("{} YIN burned from swaps", about(e.burned, 18, 9))));
+        row(&mut out, "Also burned", &plain(&format!("{} YIN from swaps and memes", about(e.burned, 18, 9))));
+    }
+    if let Some(l) = &e.launch {
+        let (id, world) = (format!("{}", l.id), v.node.chain.lock().unwrap().head_world().clone());
+        let name = world.get(&MEME).and_then(|m| battle::contender(m, l.id)).map_or(id.clone(), |c| c.name);
+        let mut what = Html::new();
+        what.fill("<a href=\"{}/meme/{}\">{}</a>, which had the most YIN", &[&v.base, &id, &name]);
+        row(&mut out, "Launched", &what);
     }
     let payload = &e.block.payload;
     if !payload.votes.is_empty() {
@@ -495,7 +508,11 @@ fn transaction(v: &View, hash: &H256) -> Page {
         row(&mut out, "To", &v.account(&a));
     }
     row(&mut out, "Amount", &plain(&format!("{} YIN", units(value, 18))));
-    let swapped = to.and_then(|to| Swap::read(&Call { to, value, data: input.to_vec() }));
+    let call = to.map(|to| Call { to, value, data: input.to_vec() });
+    let swapped = call.as_ref().and_then(Swap::read);
+    if let Some(words) = call.as_ref().and_then(Act::read).and_then(|a| meme::words(v, &a)) {
+        row(&mut out, "What it does", &plain(&words));
+    }
     if let Some(words) = swapped.and_then(|s| swap::words(v, &s)) {
         row(&mut out, "Swaps", &plain(&words));
     }
@@ -592,6 +609,7 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     if contract {
         if let Some((symbol, decimals)) = rpc::token_info(v.node, a) {
             row(&mut out, "Token", &plain(&format!("{}, with {} decimal places", symbol, decimals)));
+            row(&mut out, "Picture", &meme::picture_of(v, a));
         }
         row(&mut out, "Code", &bytes_view(&account.code));
     } else {

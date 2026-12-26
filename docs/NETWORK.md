@@ -34,6 +34,9 @@ A node at home works without any changes: it connects to others. If others can r
 For that, forward TCP port 30946 to your computer in your router, and allow it in the firewall. The node finds out by itself
 that it can be reached, because others try and then pass its address on.
 
+A node that others can reach also gives the [pictures of tokens](MEME.md#pictures) to IPFS, over the same port. `--ipfs off`
+turns that off.
+
 Never forward port 8545: that one is for your own programs and pages.
 
 ## Add a built-in address
@@ -69,6 +72,8 @@ memory.
 | How much disk does it use? | `du -sh /var/lib/private/yin` |
 | See its pages from your computer | `ssh -L 8546:127.0.0.1:8545 root@example.org`, then open `http://127.0.0.1:8546/` |
 | Remove it | `systemctl disable --now yin`, then delete `/etc/systemd/system/yin.service`, `/usr/local/bin/yin` and `/var/lib/private/yin` |
+
+Up to 512 MB of the disk space is for the pictures of tokens, which the node also [gives to IPFS](MEME.md#pictures).
 
 An empty block takes about 700 bytes of disk, so the chain grows by at least 2 GB a year. Votes and transactions come on top: if
 every block were full of transfers, it would be about 4 GB a day. The limit keeps the rest of the server safe: a node that

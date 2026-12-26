@@ -3,10 +3,12 @@
 //! one program is the whole node.
 
 mod account;
+mod battle;
 mod block;
 mod chain;
 #[cfg(test)]
 mod chain_tests;
+mod cid;
 mod client;
 mod config;
 #[cfg(feature = "ethereum")]
@@ -20,10 +22,15 @@ mod exchange_tests;
 mod hex;
 mod history;
 mod html;
+mod images;
+mod ipfs;
 mod json;
 mod keys;
 mod ledger;
 mod market;
+mod meme;
+#[cfg(test)]
+mod meme_tests;
 mod node;
 mod p2p;
 mod phrase;
@@ -83,6 +90,9 @@ yin - the client of the Yin blockchain
     --no-seeds                      don't look for others at the addresses that are built in
     --max-peers N                   how many connections to have (default 32)
     --archive                       keep the state of every block
+    --images MB                     how much room the images of tokens can take (default 512)
+    --ipfs on|off|HOST:PORT         give the images to IPFS too, if others can reach this node (default on,
+                                    or off with --dev). HOST:PORT is a node of IPFS to begin with
     --quiet                         print no line for each block
   options for --dev
     --transition N                  blocks from 100% proof of work to 50/50 (default 100)
@@ -198,6 +208,8 @@ fn run(mut o: Options) -> Result<(), String> {
     let files = o.values("--validator")?;
     let accounts = o.values("--account")?;
     let archive = o.flag("--archive") || dev;
+    let room = o.number("--images", images::ROOM)?.min(1 << 20);
+    let ipfs_how = o.value("--ipfs")?.unwrap_or(String::from(if dev { "off" } else { "on" }));
     let quiet = o.flag("--quiet");
     o.end()?;
 
@@ -271,6 +283,8 @@ fn run(mut o: Options) -> Result<(), String> {
     let control = if here { Some(settings::secret(saved.as_ref())?) } else { None };
     let setup = node::Setup { dir, rpc: rpc_at.clone(), p2p: p2p_at.clone(), control };
     let node = Arc::new(node::Node::new(chain, u64::from_be_bytes(id), port, quiet, setup));
+    node.images.lock().unwrap().set_room(room);
+    node.ipfs.lock().unwrap().set(&ipfs_how);
     *node.accounts.lock().unwrap() = unlocked;
     *node.validators.lock().unwrap() = validators;
     *node.fees.lock().unwrap() = fees;
@@ -323,6 +337,10 @@ fn run(mut o: Options) -> Result<(), String> {
     node::spawn(move || p2p::listen(n, p2p_listener));
     let n = node.clone();
     node::spawn(move || p2p::dial(n));
+    let n = node.clone();
+    node::spawn(move || images::keep(n));
+    let n = node.clone();
+    node::spawn(move || ipfs::keep(n));
     rpc::listen(node, rpc_listener);
     Ok(())
 }

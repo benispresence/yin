@@ -84,6 +84,16 @@ approval, it is for just this amount, and in the same transaction.
 
 To give liquidity, use the [node's page](EXCHANGE.md#how-to-use-it).
 
+## Memes
+
+"Memes" shows the [battle](MEME.md): which memes have how much YIN, and when the round ends. Open one to commit YIN to it, or to
+take yours back in the days when that is possible. Before you sign, the wallet shows how many tokens you would get as things
+stand, and until when the YIN stays in. When a meme has launched, one button puts its token into your list.
+
+The pictures come from your node, and the wallet shows one only if its hash is the one on the chain.
+
+To create a meme, use the page "Meme" of a node. In a browser with the extension, any node's public pages will do.
+
 ## Websites
 
 The extension is an EIP-1193 provider, announced as EIP-6963 has it, and also at `window.yin`. It is at
@@ -93,7 +103,7 @@ The extension is an EIP-1193 provider, announced as EIP-6963 has it, and also at
 |---|---|
 | The state of the chain | The node answers |
 | `eth_requestAccounts` | You choose an account, or refuse |
-| `eth_sendTransaction` | You see the website, the recipient, the amount, the fee and, for token transfers and approvals, what they mean. Swaps show what goes out, the least that comes back, and to whom. Approvals come with a warning |
+| `eth_sendTransaction` | You see the website, the recipient, the amount, the fee and, for token transfers and approvals, what they mean. Swaps show what goes out, the least that comes back, and to whom. Memes and pictures are explained too. Approvals come with a warning |
 | `wallet_watchAsset` | You see the token's name as its contract gives it |
 | `personal_sign`, `eth_signTypedData` and the like | Refused, with code 4200 |
 | Another network | Refused. Only you change it |
@@ -115,7 +125,9 @@ situation. `wallet/web` draws and carries, and decides nothing. It is the same p
 
 - `tests/extension.mjs`, in Chrome for Testing 159: making, restoring and importing a wallet, receiving, sending, tokens,
   stakes, sending everything, websites that use the provider, viem and ethers, what websites must not do, and locking.
-- `tests/android.mjs`, on Google's emulator with Android 16: making a wallet, receiving, sending, a stake, the back
+- `tests/memes.mjs`, in the same browser: a meme with a picture, made on a node's page and signed in the extension, more YIN for
+  it, and taking it back.
+- `tests/android.mjs`, on Google's emulator with Android 16: making a wallet, receiving, sending, a stake, a swap, a meme, the back
   button, dark mode, no pictures of the phrase, and coming back after Android stopped the app. **It has not run on a
   real phone.** On the emulator, making a key took 3 to 27 seconds, depending on what else the computer did. In Chrome
   it takes about one.

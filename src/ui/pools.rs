@@ -39,7 +39,7 @@ fn shares(fee: Option<u32>) -> (u32, u32) {
 /// A pool's two tokens with their pictures, the one that isn't YIN first.
 fn pair(t: &[Token; 2]) -> Html {
     let mut out = Html::new();
-    out.raw("<span class=\"coins\">").add(&coin_of(&t[1].at)).add(&coin_of(&t[0].at));
+    out.raw("<span class=\"coins\">").add(&coin_of(&t[1])).add(&coin_of(&t[0]));
     out.fill("</span><b>{} / {}</b>", &[&t[1].symbol, &t[0].symbol]);
     out
 }
@@ -687,7 +687,7 @@ pub fn add(v: &View, q: &Fields) -> Result<Done, String> {
     if q.get("sure") == "yes" {
         let plan = Plan::read(q.get("plan")).ok_or("Something is missing.")?;
         let calls = rpc::as_txs(&from, plan.calls(&a, &from, deadline));
-        return Ok(Done::Sent("/swap/liquidity", sent(&rpc::spend(v.node, &calls)?)));
+        return Ok(Done::Sent(String::from("/swap/liquidity"), sent(&rpc::spend(v.node, &calls)?)));
     }
     let i = idea(&a, &m, q).map_err(Trouble::words)?;
     let (_, mut plan) = i.plan.clone().ok_or("How much do you want to add?")?;
@@ -748,7 +748,7 @@ pub fn mine(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
 
 fn holding(out: &mut Html, v: &View, a: &Asker, owner: &Held, x: &Holding) {
     let t = both_tokens(a, &x.pool);
-    out.raw("<details class=\"side holding\"><summary><span class=\"pool\"><span class=\"coins\">").add(&coin_of(&t[1].at)).add(&coin_of(&t[0].at));
+    out.raw("<details class=\"side holding\"><summary><span class=\"pool\"><span class=\"coins\">").add(&coin_of(&t[1])).add(&coin_of(&t[0]));
     out.fill("</span><span><b>{} / {}</b>", &[&t[1].symbol, &t[0].symbol]);
     out.fill("<small class=\"{}\">{} {}{}</small></span></span>", &[
         if x.in_use() { "" } else { "bad" },
@@ -830,7 +830,7 @@ pub fn take(v: &View, q: &Fields) -> Result<Done, String> {
     };
     let calls = rpc::as_txs(&from, calls);
     if q.get("sure") == "yes" {
-        return Ok(Done::Sent("/swap/liquidity", sent(&rpc::spend(v.node, &calls)?)));
+        return Ok(Done::Sent(String::from("/swap/liquidity"), sent(&rpc::spend(v.node, &calls)?)));
     }
     let mut facts = Html::new();
     let sum = [0, 1].map(|i| get[i].wadd(x.fees[i]));

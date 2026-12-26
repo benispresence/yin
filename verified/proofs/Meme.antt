@@ -1,0 +1,63 @@
+-- The launch of a meme: no YIN is lost, the tokens suffice, and being quick gains nothing.
+--
+-- The model takes its arithmetic from `launch` and `partOf` in contracts/meme/YinMeme.sol, with the
+-- same rounding. `total` is all the YIN that was committed to the meme, and `half` the tokens for
+-- those who committed it. The pool gets as many.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, suc, zero
+from native.Nat use div-mul-le_self, mul-le-mul_left, le_of_mul-le-mul_left
+from std.Path use ◌≡◌
+
+-- 1% burns, and 1% goes to the creator.
+abbrev pub cut : ℕ → ℕ
+cut total = total * 100 / 10000
+
+abbrev pub pooled : ℕ → ℕ
+pooled total = total - cut total - cut total
+
+-- What was committed is exactly the burned part, the creator's and the pool's.
+pub nothing_is_lost : (total : ℕ) → pooled total + cut total + cut total ≡ total
+nothing_is_lost total =
+    let small : cut total * 10000 ≤ total * 100 = div-mul-le_self (total * 100) 10000 in
+    omega small
+
+-- Somebody who committed `mine` gets this many tokens.
+abbrev pub tokens : (mine half total : ℕ) → ℕ
+tokens mine half total = mine * half / total
+
+-- Everybody who committed something, one after the other.
+mod _ (mine : ℕ → ℕ) (half total : ℕ) where
+  abbrev pub committed : ℕ → ℕ
+  committed zero = 0
+  committed (suc n) = committed n + mine n
+
+  abbrev pub given : ℕ → ℕ
+  given zero = 0
+  given (suc n) = given n + tokens (mine n) half total
+
+  so_far : (n : ℕ) → total * given n ≤ committed n * half
+  so_far zero = grind
+  so_far (suc n) =
+      let one : tokens (mine n) half total * total ≤ mine n * half = div-mul-le_self (mine n * half) total in
+      grind_qf (one, so_far n)
+
+  -- However many they are, all of them together get no more than their half.
+  pub the_half_is_enough : (n : ℕ) → 0 < total → committed n ≤ total → given n ≤ half
+  the_half_is_enough n some whole =
+      let a : half * committed n ≤ half * total = mul-le-mul_left half whole in
+      let b : total * given n ≤ total * half = grind_qf (a, so_far n) in
+      le_of_mul-le-mul_left {k = total} b some
+
+-- If one of them sells all of it before anybody else does anything, even without a fee, they get no
+-- more YIN than they committed. So there is nothing to win by being the first.
+pub the_first_gains_nothing : (mine half total : ℕ) → 0 < half
+    → let sold = tokens mine half total in
+      sold * pooled total / (half + sold) ≤ mine
+the_first_gains_nothing mine half total some =
+    let sold = tokens mine half total in
+    let got = sold * pooled total / (half + sold) in
+    let less : pooled total ≤ total = omega in
+    let a : sold * pooled total ≤ sold * total = mul-le-mul_left sold less in
+    let b : sold * total ≤ mine * half = div-mul-le_self (mine * half) total in
+    let c : got * (half + sold) ≤ sold * pooled total = div-mul-le_self (sold * pooled total) (half + sold) in
+    let d : half * got ≤ half * mine = grind_qf (a, b, c) in
+    le_of_mul-le-mul_left {k = half} d some

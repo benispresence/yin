@@ -3,6 +3,7 @@
 //! second file once they are too old to matter for new blocks, and they leave
 //! the memory. The second file is made anew at each start.
 
+use crate::battle::Launch;
 use crate::block::{Block, Checkpoint, Receipt};
 use crate::chain::Entry;
 use crate::rlp::{self, Item};
@@ -130,6 +131,13 @@ impl Store {
             receipts.extend_from_slice(&r.save());
         }
         p.extend_from_slice(&rlp::list(&receipts));
+        let mut launch = Vec::new();
+        if let Some(l) = &e.launch {
+            rlp::put_u64(&mut launch, l.id);
+            rlp::put_bytes(&mut launch, &l.token);
+            rlp::put_bytes(&mut launch, &l.pool);
+        }
+        p.extend_from_slice(&rlp::list(&launch));
         let record = rlp::list(&p);
         if write(&self.rest, self.rest_end, &record).is_err() {
             self.full = true;
@@ -147,14 +155,19 @@ impl Store {
         let block = Block::decode(&read(&self.blocks, place.block)?)?;
         let rest = rlp::decode(&read(&self.rest, place.rest)?)?;
         let i = rest.list()?;
-        if i.len() != 14 {
+        if i.len() != 15 {
             return None;
         }
         let mut receipts = Vec::new();
         for r in i[13].list()? {
             receipts.push(Receipt::load(r)?);
         }
+        let launch = match i[14].list()? {
+            [id, token, pool] => Some(Launch { id: id.u64()?, token: token.array()?, pool: pool.array()? }),
+            _ => None,
+        };
         Some(Entry {
+            launch,
             hash: block.header.hash(),
             block,
             size: i[0].u64()? as usize,

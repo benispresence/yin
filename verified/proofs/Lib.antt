@@ -5,6 +5,7 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub mod Coins
 pub mod Finality
 pub mod Lottery
+pub mod Meme
 pub mod Money
 pub mod Pool
 pub mod Schedule
