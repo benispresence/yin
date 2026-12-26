@@ -27,6 +27,7 @@ mod ipfs;
 mod json;
 mod keys;
 mod ledger;
+mod look;
 mod market;
 mod meme;
 #[cfg(test)]
@@ -45,6 +46,7 @@ mod shares;
 mod stake;
 mod state;
 mod store;
+mod term;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -262,12 +264,11 @@ fn run(mut o: Options) -> Result<(), String> {
     let p2p_listener = TcpListener::bind(p2p_at.as_str()).map_err(|e| format!("can't listen on {}: {}", p2p_at, e))?;
     let port = p2p_listener.local_addr().map_or(0, |a| a.port());
     let mut chain = chain::Chain::new(config.clone(), archive);
-    println!("{} on {} (chain ID {})", rpc::VERSION, config.name, config.chain_id);
-    println!("genesis {}", hex::encode0x(&chain.genesis_hash()));
+    term::banner(rpc::VERSION, &config.name, config.chain_id, &chain.genesis_hash());
     if let Some(d) = &dir {
         let path = format!("{}/blocks.rlp", d);
         let height = chain.open(&path).map_err(|e| format!("can't open {}: {}", path, e))?;
-        println!("loaded blocks up to {}", height);
+        term::fact(&format!("loaded blocks up to {}", height), "Blocks", &format!("{}, in {}", height, d));
     }
     let mut id = [0u8; 8];
     id.copy_from_slice(&keys::random().map_err(|e| format!("no randomness: {}", e))?[..8]);
@@ -277,8 +278,12 @@ fn run(mut o: Options) -> Result<(), String> {
             unlocked.push(Owned { signer, name: format!("Dev account {}", i + 1), open: here });
         }
     }
+    let mut open = 0;
     for a in unlocked.iter().filter(|a| a.open) {
-        println!("unlocked account {}", hex::encode0x(&a.signer.account()));
+        open += 1;
+        if !term::fancy() {
+            println!("unlocked account {}", hex::encode0x(&a.signer.account()));
+        }
     }
     let control = if here { Some(settings::secret(saved.as_ref())?) } else { None };
     let setup = node::Setup { dir, rpc: rpc_at.clone(), p2p: p2p_at.clone(), control };
@@ -307,13 +312,26 @@ fn run(mut o: Options) -> Result<(), String> {
     if !node.validators.lock().unwrap().is_empty() && *node.fees.lock().unwrap() == [0; 20] {
         return Err(String::from("a validator needs --fees ADDRESS"));
     }
-    println!("JSON-RPC on http://{}, peers on {}", rpc_at, p2p_at);
-    println!("block explorer: http://{}/", rpc_at);
-    if let Some(c) = &node.setup.control {
-        println!("control this node: http://{}/ui/{}", rpc_at, c);
+    let url = format!("http://{}/", rpc_at);
+    if term::fancy() {
+        if let Some(c) = &node.setup.control {
+            term::address("", "My node", &format!("{}ui/{}", url, c));
+        }
+        term::address("", "Explorer", &url);
+        term::fact("", "For nodes", &p2p_at);
+        if open > 0 {
+            term::fact("", "Accounts", &format!("{} open to programs on this computer", open));
+        }
+    } else {
+        println!("JSON-RPC on http://{}, peers on {}", rpc_at, p2p_at);
+        println!("block explorer: {}", url);
+        if let Some(c) = &node.setup.control {
+            println!("control this node: {}ui/{}", url, c);
+        }
     }
     if config.genesis_time > chain::now() {
-        println!("genesis is in the future: the first block can be mined in {} s", config.genesis_time - chain::now());
+        let plain = format!("genesis is in the future: the first block can be mined in {} s", config.genesis_time - chain::now());
+        term::fact(&plain, "First block", &html::date(config.genesis_time));
     }
 
     if let Some(a) = coinbase {
@@ -329,7 +347,10 @@ fn run(mut o: Options) -> Result<(), String> {
     node::spawn(move || node::keep_dataset(n));
     let running = node.validators.lock().unwrap().len();
     if running > 0 {
-        println!("running {} validators", running);
+        term::fact(&format!("running {} validators", running), "Validators", &format!("{} running", running));
+    }
+    if term::fancy() {
+        println!();
     }
     let n = node.clone();
     node::spawn(move || node::validate(n, b"yin".to_vec()));
@@ -347,10 +368,10 @@ fn run(mut o: Options) -> Result<(), String> {
 
 /// `operator` is the account that is to register the key as a validator's.
 fn show_key(signer: &Signer, operator: Address) {
-    println!("address     {}", hex::encode0x(&signer.account()));
-    println!("public key  {}", hex::encode0x(&signer.public()));
-    println!("key hash    {} for operator {}", hex::encode0x(&signer.key_hash(&operator)), hex::encode0x(&operator));
-    println!("signatures  {} left", signer.remaining());
+    term::row("address", &hex::encode0x(&signer.account()));
+    term::row("public key", &hex::encode0x(&signer.public()));
+    term::row("key hash", &format!("{} for operator {}", hex::encode0x(&signer.key_hash(&operator)), hex::encode0x(&operator)));
+    term::row("signatures", &format!("{} left", signer.remaining()));
 }
 
 fn key(mut o: Options) -> Result<(), String> {
@@ -367,7 +388,7 @@ fn key(mut o: Options) -> Result<(), String> {
             let seed = keys::random().map_err(|e| format!("no randomness: {}", e))?;
             let profile = if validator { Profile::Automated } else { Profile::Standard };
             show(&Signer::create(path, seed, profile)?);
-            println!("Keep one copy in use only: the file counts signatures, and two copies would lose count.");
+            term::note("Keep one copy in use only: the file counts signatures, and two copies would lose count.");
             Ok(())
         }
         ["restore", path] => {
@@ -387,12 +408,12 @@ fn key(mut o: Options) -> Result<(), String> {
 }
 
 fn finish(client: &client::Client, hash: &json::Json) -> Result<(), String> {
-    println!("transaction {}", hash.str().unwrap_or(""));
+    term::row("transaction", hash.str().unwrap_or(""));
     let receipt = client::wait(client, hash, 120)?;
-    println!("block       {}", receipt.get("blockNumber").and_then(|n| n.u64()).unwrap_or(0));
-    println!("gas used    {}", receipt.get("gasUsed").and_then(|n| n.u64()).unwrap_or(0));
+    term::row("block", &format!("{}", receipt.get("blockNumber").and_then(|n| n.u64()).unwrap_or(0)));
+    term::row("gas used", &format!("{}", receipt.get("gasUsed").and_then(|n| n.u64()).unwrap_or(0)));
     if let Some(a) = receipt.get("contractAddress").and_then(|a| a.str()) {
-        println!("contract    {}", a);
+        term::row("contract", a);
     }
     let ok = receipt.get("status").and_then(|s| s.u64()) == Some(1);
     if ok { Ok(()) } else { Err(String::from("the transaction failed")) }
@@ -441,7 +462,7 @@ fn rotate(mut o: Options) -> Result<(), String> {
     let hash = client::rotate(&client, &mut old, &mut new)?;
     finish(&client, &hash)?;
     new.take_over(account)?;
-    println!("{} now belongs to the new key", hex::encode0x(&account));
+    term::note(&format!("{} now belongs to the new key", hex::encode0x(&account)));
     Ok(())
 }
 
@@ -482,13 +503,13 @@ fn main() {
             Ok(())
         }
         "help" | "--help" | "-h" => {
-            print!("{}", USAGE);
+            term::help(USAGE);
             Ok(())
         }
         other => Err(format!("unknown command: {}\n\n{}", other, USAGE)),
     };
     if let Err(e) = result {
-        eprintln!("{}", e);
+        term::failed(&e);
         std::process::exit(1);
     }
 }

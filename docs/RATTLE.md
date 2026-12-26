@@ -34,8 +34,9 @@ minutes. Neither needs a network. [PROOFS.md](PROOFS.md) says what is proved.
 
 The node's sources are `.rs` files, for which Rattle proves safety by itself. The functions in `verified/` are `.rt`
 files, which can also carry contracts. For the proof, they take the place of their copies in `src/`. The proof kit only
-takes source files, so the script writes the style sheets, the script of the pages and the list of words into the copy
-that it proves, where `include_str!` has them.
+takes source files, so the script writes the style sheets, the fonts, the pages' scripts and the list of words into the copy
+that it proves, where `include_str!` and `include_bytes!` have them. No single file can be larger than 64 KB, which is
+why the fonts hold only the letters that Yin needs.
 
 ## What isn't Rattle
 

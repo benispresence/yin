@@ -39,8 +39,8 @@ fn ready(v: &View, list: &[Held], t: &Totals) -> Vec<TimeStake> {
 
 fn bond_state(t: &Totals, b: &Bond) -> String {
     match b.state(t.today) {
-        "burned" => String::from("The validator broke a rule. The bond is burned."),
-        "free" => String::from("Over. The bond is free."),
+        "burned" => String::from("Bond burned"),
+        "free" => String::from("Over. The bond is free"),
         "waiting" => format!("Begins {}", when(t, b.position.first)),
         "active" => format!("Active until {}", when(t, b.last())),
         _ => format!("Over. The bond is free from {}", when(t, b.free)),
@@ -49,22 +49,22 @@ fn bond_state(t: &Totals, b: &Bond) -> String {
 
 pub fn page(v: &View) -> Html {
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Validating</h1><p class=\"lead\">Put a stake of 364 days or more to work: ");
-    out.raw("it then also earns from staked blocks, by its shares. That takes a bond of a quarter of its amount on top, ");
-    out.raw("and only the bond can be burned if the validator breaks a rule.</p>");
+    out.raw("<section class=\"band\">").titled("h1", "Validating", "<p>Put a stake of 364 days or more to work: it then also earns from \
+        staked blocks, by its shares.</p><p>That takes a bond of a quarter of its amount on top. Only the bond can be burned if the \
+        validator breaks a rule.</p>");
     let t = match rpc::time_totals(v.node) {
         Some(t) => t,
         None => {
-            out.raw("<p>This network has no staking.</p></section>");
+            out.raw("<p class=\"empty\">Not on this network</p></section>");
             return out;
         }
     };
     let head = v.node.chain.lock().unwrap().head();
-    out.fill("<p>{} validators are active, with {} YIN in bonds. ", &[
+    out.fill("<p class=\"lead\">{} active, {} YIN in bonds. ", &[
         &count(head.set.len() as u64),
         &about(U256::from_u128(head.set.bond), 18, 2),
     ]);
-    out.fill("<a href=\"{}/validators\">See them all</a></p>", &[&v.base]);
+    out.fill("<a href=\"{}/validators\">All validators</a></p>", &[&v.base]);
     let list = held(v);
     let own = bonds(v, &list);
     let keys = keys(v);
@@ -79,7 +79,7 @@ pub fn page(v: &View) -> Html {
         for (name, public, left) in &keys {
             let entry = mine(public);
             let state = match entry {
-                None => String::from("Has no validator yet"),
+                None => String::from("Not used yet"),
                 Some(x) if x.slashed != 0 => String::from("Slashed"),
                 Some(x) if head.set.get(x.index).is_some() => format!("Active as validator {}", x.index),
                 Some(x) if x.until <= t.today => String::from("Closed"),
@@ -122,8 +122,8 @@ pub fn page(v: &View) -> Html {
         out.raw("</tbody></table></div>");
     }
     let free = ready(v, &list, &t);
-    out.raw("<div class=\"two\"><section><h2>Lend a stake</h2><p>Somebody else's validator does the work, and keeps ");
-    out.raw("its fee. If it breaks a rule, your bond burns with its own, so choose one that you trust.</p>");
+    out.raw("<div class=\"two\"><section>").titled("h2", "Lend a stake", "Somebody else's validator does the work, and keeps its fee. If \
+        it breaks a rule, your bond burns with its own, so choose one that you trust.");
     if free.is_empty() {
         need(&mut out, v);
     } else {
@@ -134,13 +134,13 @@ pub fn page(v: &View) -> Html {
         bond_field(&mut out, "lbond", "a quarter of the stake");
         out.raw("<button>Review</button></form>");
     }
-    out.raw("</section><section><h2>Run a validator</h2><p>This computer has to stay online: only votes earn. ");
-    out.raw("Others can lend you their stakes.</p>");
+    out.raw("</section><section>").titled("h2", "Run a validator", "This computer has to stay online: only votes earn. Others can lend \
+        you their stakes.");
     let unused: Vec<&Key> = keys.iter().filter(|k| mine(&k.1).is_none()).collect();
     if free.is_empty() {
         need(&mut out, v);
     } else if unused.is_empty() {
-        out.raw("<p class=\"dim\">This needs a validator key first. Make one below.</p>");
+        out.raw("<p class=\"dim\">First make a validator key below</p>");
     } else {
         form(&mut out, v, "/validating/begin");
         pick_stake(&mut out, &free, "bstake");
@@ -148,23 +148,24 @@ pub fn page(v: &View) -> Html {
         for (name, public, _) in &unused {
             out.fill("<option value=\"{}\">{}</option>", &[&hex::encode0x(public), name]);
         }
-        out.raw("</select><label for=\"fee\">Your fee in percent of what lent stakes earn. It can never change</label>");
+        out.raw("</select>").label("fee", "Your fee in percent, for good", "The part that you keep of what lent stakes earn. It can never \
+            change.");
         out.raw("<input id=\"fee\" name=\"fee\" value=\"5\" inputmode=\"decimal\" autocomplete=\"off\" required>");
-        bond_field(&mut out, "bbond", "a quarter of the stake, and at least 32");
+        bond_field(&mut out, "bbond", "a quarter of the stake and 32");
         out.raw("<button>Review</button></form>");
     }
     out.raw("</section></div><ol class=\"steps\"><li><h2>Make a validator key</h2>");
     form(&mut out, v, "/validating/key");
     out.raw("<label for=\"kname\">Name</label><input id=\"kname\" name=\"name\" placeholder=\"validator\" maxlength=\"40\" ");
-    out.raw("autocomplete=\"off\"><label for=\"size\">How many signatures it can make</label><select id=\"size\" ");
-    out.raw("name=\"size\"><option value=\"large\">33 981 680, for years. Takes minutes to make</option>");
-    out.raw("<option value=\"small\">130 687, to try it out. Takes a second</option></select>");
+    out.raw("autocomplete=\"off\"><label for=\"size\">Signatures</label><select id=\"size\" ");
+    out.raw("name=\"size\"><option value=\"large\">33 981 680: for years, takes minutes</option>");
+    out.raw("<option value=\"small\">130 687: to try it out</option></select>");
     out.raw("<button>Make key</button></form></li><li><h2>Open a key file</h2>");
     form(&mut out, v, "/validating/open");
-    out.raw("<label for=\"vfile\">Path of the file on this computer</label><input id=\"vfile\" name=\"file\" ");
+    out.raw("<label for=\"vfile\">Path on this computer</label><input id=\"vfile\" name=\"file\" ");
     out.raw("autocomplete=\"off\" spellcheck=\"false\"><button>Open key</button></form>");
-    out.raw("<p class=\"warn\">Never run one validator key in two places. It would sign two blocks for one turn, and that ");
-    out.raw("burns all bonds behind it.</p></li><li><h2>Choose where tips go</h2>");
+    out.raw("<div class=\"warn\">Never run one key in two places.").info("It would sign two blocks for one turn, and that burns all \
+        bonds behind it.").raw("</div></li><li><h2>Choose where tips go</h2>");
     let fees = hex::encode0x(&*v.node.fees.lock().unwrap());
     form(&mut out, v, "/validating/fees");
     if list.is_empty() {
@@ -172,19 +173,18 @@ pub fn page(v: &View) -> Html {
     } else {
         choose(&mut out, "to", "Tips of your blocks go to", &list, &fees);
     }
-    out.raw("<button>Save</button></form></li></ol><h2>The rules</h2><ul class=\"rules\">");
+    out.raw("<button>Save</button></form></li></ol><details class=\"fold\"><summary>All rules</summary><ul class=\"rules\">");
     out.raw("<li>Blocks pay by the shares of the stakes. So a longer stake earns more from them too. Collect that ");
     out.raw("whenever you like.</li><li>Votes and turns count by the bonds.</li>");
     out.raw("<li>Beginning and leaving take two days, and the bond stays seven days longer.</li>");
     out.raw("<li>A stake that has validated can no longer end early, only be sold or given away once its bond is ");
     out.raw("back.</li><li>If a validator votes or proposes twice for one turn, all bonds behind it are burned, the lent ");
-    out.raw("ones too. The stakes themselves stay, but the operator's own can never validate again.</li></ul></section>");
+    out.raw("ones too. The stakes themselves stay, but the operator's own can never validate again.</li></ul></details></section>");
     out
 }
 
 fn need(out: &mut Html, v: &View) {
-    out.fill("<p class=\"dim\">This needs a <a href=\"{}/stakes\">stake</a> of at least 364 days that doesn't ", &[&v.base]);
-    out.raw("validate yet.</p>");
+    out.fill("<p class=\"dim\">Needs a free <a href=\"{}/stakes\">stake</a> of 364 days or more</p>", &[&v.base]);
 }
 
 fn pick_stake(out: &mut Html, free: &[TimeStake], id: &str) {
@@ -197,8 +197,8 @@ fn pick_stake(out: &mut Html, free: &[TimeStake], id: &str) {
 }
 
 fn bond_field(out: &mut Html, id: &str, least: &str) {
-    out.fill("<label for=\"{}\">Bond in YIN. Empty means the least: {}</label>", &[id, least]);
-    out.fill("<input id=\"{}\" name=\"bond\" inputmode=\"decimal\" autocomplete=\"off\">", &[id]);
+    out.fill("<label for=\"{}\">Bond in YIN, at least {}</label>", &[id, least]);
+    out.fill("<input id=\"{}\" name=\"bond\" placeholder=\"The least\" inputmode=\"decimal\" autocomplete=\"off\">", &[id]);
 }
 
 /// The stake of a form, and its bond.
@@ -226,7 +226,7 @@ fn outlook(v: &View, t: &Totals, s: &TimeStake, fee: u64) -> Html {
     fact(&mut facts, "Stake", &format!("Number {}, {} YIN for {}", s.id, units(s.amount, 18), length(s.days)));
     fact(&mut facts, "Begins", &when(t, t.today + stake::DELAY));
     fact(&mut facts, "From blocks", &format!(
-        "about {} YIN a day, if nothing else changes and no vote is missed. The stake keeps earning too.",
+        "about {} YIN a day on top, if no vote is missed",
         roughly(each, 6),
     ));
     facts
@@ -235,12 +235,12 @@ fn outlook(v: &View, t: &Totals, s: &TimeStake, fee: u64) -> Html {
 fn risk(own: bool) -> Html {
     let mut out = Html::new();
     if own {
-        out.raw("<p class=\"warn\">Run this key on one computer only. If it signs two votes or blocks for one turn, your bond ");
-        out.raw("and all others behind it are burned, and this stake can never validate again. ");
+        out.raw("<div class=\"warn\">Run this key on one computer only, or the bond burns.").info("If it signs two votes or blocks for \
+            one turn, your bond and all others behind it are burned, and this stake can never validate again.");
     } else {
-        out.raw("<p class=\"warn\">If this validator breaks a rule, your bond is burned. ");
+        out.raw("<div class=\"warn\">If this validator breaks a rule, your bond is burned.");
     }
-    out.raw("From now on the stake can no longer end early.</p>");
+    out.raw("<span class=\"line\">From now on the stake can't end early.</span></div>");
     out
 }
 
@@ -318,8 +318,7 @@ pub fn leave(v: &View, q: &Fields) -> Result<Done, String> {
     fact(&mut facts, "Bond is free", &when(&t, last + stake::RELEASE));
     let mut warning = Html::new();
     if b.is_founder() {
-        warning.raw("<p class=\"warn\">This closes the validator, also for everybody who lent it a stake. Keep it running ");
-        warning.raw("until then.</p>");
+        warning.raw("<p class=\"warn\">This closes the validator, also for everybody who lent it a stake. Keep it running until then.</p>");
     }
     review_with(v, "Stop validating?", "/validating/leave", &[tx], &[("id", q.get("id"))], &facts, &warning)
 }

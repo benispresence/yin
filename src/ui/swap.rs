@@ -97,11 +97,12 @@ pub fn beware(out: &mut Html, tokens: &[&Token]) {
     if others.is_empty() {
         return;
     }
-    out.raw("<p class=\"warn\">Anybody can make a token with any name. Check the address:");
+    out.raw("<div class=\"warn\">Check the address:").info("Anybody can make a token with any name. Compare its address with the one that \
+        its makers publish.");
     for t in others {
         out.fill("<span class=\"line\">{}: <code>{}</code></span>", &[&t.symbol, &hex::encode0x(&t.at)]);
     }
-    out.raw("</p>");
+    out.raw("</div>");
 }
 
 /// A token that somebody can choose, and how much of it the account has.
@@ -289,6 +290,9 @@ pub fn part_of(v: &View, t: &Token, has: U256, part: &str) -> String {
 
 fn sheet(out: &mut Html, id: &str, title: &str) {
     out.fill("<div popover id=\"{}\" class=\"sheet\" role=\"dialog\" aria-label=\"{}\"><div class=\"desk-top\"><h2>{}</h2>", &[id, title, title]);
+    if id.starts_with("pick-") {
+        out.info("Anybody can make a token with any name. Compare its address with the one that its makers publish.");
+    }
     out.fill("<button type=\"button\" class=\"icon\" popovertarget=\"{}\" popovertargetaction=\"hide\" aria-label=\"Close\">", &[id]);
     out.raw(CLOSE).raw("</button></div>");
 }
@@ -303,7 +307,7 @@ pub fn token_sheet(out: &mut Html, act: &str, field: &str, title: &str, list: &[
         let mut row = coin_of(t);
         row.fill("<span><b>{}</b>", &[&t.symbol]);
         if t.at == YIN {
-            row.raw("<small>The coin of this chain</small></span>");
+            row.raw("<small>Coin</small></span>");
         } else {
             row.fill("<small class=\"mono\">{}</small></span>", &[&short(&t.at)]);
         }
@@ -318,7 +322,7 @@ pub fn token_sheet(out: &mut Html, act: &str, field: &str, title: &str, list: &[
     }
     out.raw("</ul>");
     press(out, act, "plain other", &format!("other:{}", field), "", &text("Use the token at this address"));
-    out.raw("<p class=\"dim\">Anybody can make a token with any name. Compare its address with the one that its makers publish.</p></div>");
+    out.raw("</div>");
 }
 
 /// By how much the price may move, in hundredths of a percent.
@@ -337,8 +341,8 @@ pub fn settings(out: &mut Html, q: &Fields) {
     }
     out.raw(SLIDERS).raw("</button>");
     sheet(out, "settings", "Settings");
-    out.raw("<fieldset><legend>Slippage</legend><p class=\"dim\">How much worse the price may get until a block has your ");
-    out.raw("transaction. If it gets worse than that, nothing happens.</p><div class=\"choices\">");
+    out.raw("<fieldset><legend>Slippage").info("How much worse the price may get until a block has your transaction. If it gets worse than \
+        that, nothing happens.").raw("</legend><div class=\"choices\">");
     let own = parse_units(q.get("own"), 2).is_some();
     for (bps, label) in SLIPPAGE {
         out.fill("<label><input type=\"radio\" name=\"slip\" value=\"{}\" data-or=\"own\"", &[&format!("{}", bps)]);
@@ -347,11 +351,12 @@ pub fn settings(out: &mut Html, q: &Fields) {
     out.fill("<label class=\"own\"><input name=\"own\" value=\"{}\" placeholder=\"Own\" inputmode=\"decimal\" ", &[q.get("own")]);
     out.raw("autocomplete=\"off\" aria-label=\"Your own slippage in percent\"><span>%</span></label></div>");
     if !q.get("own").is_empty() && parse_units(q.get("own"), 2).and_then(|v| v.to_u64()).is_none_or(|v| !(1..=5000).contains(&v)) {
-        out.raw("<p class=\"warn bad\">It must be from 0.01 to 50.</p>");
+        out.raw("<p class=\"warn bad\">From 0.01 to 50</p>");
     } else if now > 300 {
-        out.raw("<p class=\"warn\">With so much room, somebody can move the price first and take the difference from you.</p>");
+        out.raw("<div class=\"warn\">You may get a bad price.").info("With so much room, somebody can move the price first and take the \
+            difference from you.").raw("</div>");
     } else if now < 10 {
-        out.raw("<p class=\"warn\">With so little room, it may often fail.</p>");
+        out.raw("<p class=\"warn\">This may often fail.</p>");
     }
     out.raw("</fieldset></div>");
 }
@@ -586,7 +591,7 @@ fn swap_facts(out: &mut Html, a: &Asker, w: &Wish, limit: U256) {
 
 fn dear(out: &mut Html, r: &Route) {
     if let Some(i) = r.impact.filter(|i| *i >= DEAR) {
-        out.fill("<p class=\"warn bad\">This swap is large for the pools: its price is {} worse than for a small one.</p>", &[&percent(i)]);
+        out.fill("<p class=\"warn bad\">Large for the pools: the price is {} worse.</p>", &[&percent(i)]);
     }
 }
 
@@ -700,13 +705,13 @@ fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
     token_sheet(out, &act, "get", "You receive", &list, two[1].as_ref());
     out.raw("</form>");
     if m.pools.is_empty() {
-        out.raw("<p class=\"under\">Swaps go through pools, and nobody has made one yet.");
+        out.raw("<p class=\"under\">No pools yet.");
         if v.owner {
-            out.fill(" <a href=\"{}/swap/add\">Add liquidity</a> to make the first one.", &[&v.base]);
+            out.fill(" <a href=\"{}/swap/add\">Add liquidity</a>", &[&v.base]);
         }
         out.raw("</p>");
     } else {
-        out.fill("<p class=\"under\" data-live=\"burned\">Swaps and memes have burned {} YIN so far. ", &[&digits(a.slot(&BURN, &U256::ZERO), 18, 4)]);
+        out.fill("<p class=\"under\" data-live=\"burned\">{} YIN burned so far. ", &[&digits(a.slot(&BURN, &U256::ZERO), 18, 4)]);
         out.fill("<a href=\"{}/swap/pools\">How it works</a></p>", &[&v.base]);
     }
 }
@@ -723,7 +728,7 @@ pub fn visitor(out: &mut Html, v: &View, label: &str, here: &str, connected: boo
         label,
         &calls,
     ]);
-    out.fill("<p class=\"dim no-wallet\">{}, use a browser with the Yin wallet, or the pages of your own node.</p>", &[here]);
+    out.fill("<p class=\"dim no-wallet\">{}, use the Yin wallet or your own node</p>", &[here]);
     out.raw("<script type=\"module\" src=\"/ui/wallet.js\"></script>");
 }
 

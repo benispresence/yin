@@ -6,6 +6,9 @@ let entered = false;
 const parts = () => [...document.querySelectorAll("[data-live]")];
 let busy = false;
 let again = false;
+// A button of the form waits for its answer. What is typed until then comes after it.
+let pressing = false;
+let waiting = null;
 
 // A part in use, such as an open field, stays as it is. A quick one changes only
 // where something is new, so it can always change.
@@ -24,7 +27,7 @@ async function refresh() {
     if (!answer.ok) return;
     const fresh = new DOMParser().parseFromString(await answer.text(), "text/html");
     // Something else was asked for in the meantime, so this answer is old.
-    if (typing || again) return;
+    if ((typing && !pressing) || again) return;
     for (const part of parts()) {
       const next = fresh.querySelector(`[data-live="${CSS.escape(part.dataset.live)}"]`);
       // What waited for a block has one now.
@@ -42,6 +45,11 @@ async function refresh() {
     if (again) {
       again = false;
       refresh();
+    } else {
+      const next = waiting;
+      pressing = false;
+      waiting = null;
+      next?.();
     }
   }
 }
@@ -49,6 +57,11 @@ async function refresh() {
 // A form with a preview keeps its fields in the page's address, so that the node
 // can show what they come to.
 export function change(form, by) {
+  if (pressing) {
+    waiting = () => change(form, by);
+    return;
+  }
+  pressing = Boolean(by);
   const fields = [...new FormData(form, by)].filter(([, value]) => value && typeof value === "string");
   history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   clearTimeout(typing);
@@ -61,12 +74,27 @@ document.addEventListener("input", ({ target }) => {
   if (target.matches("[data-find]")) return find(target);
   const form = target.closest("form[data-preview]");
   if (!form) return;
-  // Of two fields that follow from each other, only one is filled in.
-  const other = target.value && form.elements[target.dataset.or];
-  if (other) other.value = "";
+  alone(target);
   clearTimeout(typing);
-  typing = setTimeout(() => change(form), 250);
+  typing = setTimeout(() => typed(target), 250);
 });
+
+// Of two fields that follow from each other, only one is filled in.
+function alone(field) {
+  const other = field.value && field.form.elements[field.dataset.or];
+  if (other) other.value = "";
+}
+
+function typed(field) {
+  clearTimeout(typing);
+  typing = 0;
+  if (pressing) {
+    waiting = () => typed(field);
+    return;
+  }
+  alone(field);
+  change(field.form);
+}
 
 // A button that only changes the form does so without leaving the page.
 document.addEventListener("submit", (event) => {
@@ -99,7 +127,8 @@ document.addEventListener("keydown", (event) => {
     // What was typed counts first.
     event.preventDefault();
     entered = true;
-    change(form);
+    if (event.target.matches("input")) typed(event.target);
+    else change(form);
   }
   if (!event.target.matches("[data-find]")) return;
   event.preventDefault();
@@ -126,6 +155,7 @@ function settle() {
     history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   }
   document.dispatchEvent(new Event("settled"));
+  if (waiting) return;
   const go = entered && form?.querySelector("button.enter:enabled");
   entered = false;
   if (go) form.requestSubmit(go);

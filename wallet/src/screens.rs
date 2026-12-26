@@ -7,6 +7,7 @@ use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
 use crate::html::{about, ago, count, date, digits, position, short, units, Html};
 use crate::meme::Act;
+use crate::look::{icon, LOGO, MARK};
 use crate::memes::{self, picture};
 use crate::phrase;
 use crate::store::{Account, Token, LIMIT};
@@ -29,7 +30,7 @@ pub fn draw(app: &App) -> Html {
         Screen::Import => import(app, &mut out),
         Screen::Unlock => unlock(app, &mut out),
         Screen::Wait(what) => {
-            out.fill("<div class=\"wait\"><i class=\"stone\"></i><p>{}…</p></div>", &[what]);
+            out.fill("<div class=\"wait\"><p>{}…</p>", &[what]).raw(MARK).raw("</div>");
         }
         Screen::Home => home(app, &mut out),
         Screen::Tokens => tokens(app, &mut out),
@@ -58,10 +59,6 @@ pub fn draw(app: &App) -> Html {
     out
 }
 
-const MARK: &str = "<svg class=\"mark\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"7\" \
-    fill=\"#dfae55\"/><circle cx=\"16\" cy=\"16\" r=\"11\" fill=\"#fbfaf6\"/><path d=\"M16 5a11 11 0 0 0 0 22z\" \
-    fill=\"#15150f\"/></svg>";
-
 fn header(app: &App, out: &mut Html) {
     out.raw("<header>").raw(MARK);
     let open = !matches!(
@@ -82,7 +79,8 @@ fn header(app: &App, out: &mut Html) {
         if app.seen.problem.is_some() { "off" } else { "on" },
         &net.name,
     ]);
-    out.raw("<button class=\"quiet\" data-do=\"go\" data-value=\"settings\">Settings</button>");
+    out.raw("<button class=\"quiet\" data-do=\"go\" data-value=\"settings\" aria-label=\"Settings\" title=\"Settings\">");
+    out.raw(icon("settings")).raw("</button>");
     out.raw("<button class=\"quiet\" data-do=\"lock\">Lock</button></header>");
 }
 
@@ -95,23 +93,16 @@ fn passwords(out: &mut Html) {
     out.raw("<label for=\"password\">New password</label><input id=\"password\" name=\"password\" type=\"password\" ");
     out.raw("minlength=\"8\" autocomplete=\"new-password\" required><label for=\"again\">The same password again</label>");
     out.raw("<input id=\"again\" name=\"again\" type=\"password\" autocomplete=\"new-password\" required>");
-    out.raw("<p class=\"dim\">It protects the wallet on this device only. Nobody can reset it.</p>");
+    out.raw("<p class=\"dim\">Nobody can reset it.</p>");
 }
 
 // Making a wallet
 
 fn welcome(app: &App, out: &mut Html) {
-    out.raw("<div class=\"cover\"><svg viewBox=\"0 0 180 100\" aria-hidden=\"true\"><path class=\"grid\" ");
-    out.raw("d=\"M0 10H180M0 30H180M0 50H180M0 70H180M0 90H180M10 0V100M30 0V100M50 0V100M70 0V100M90 0V100M110 0V100");
-    out.raw("M130 0V100M150 0V100M170 0V100\"/>");
-    for (kind, x, y) in [
-        ("black", "50", "30"), ("white", "70", "30"), ("black", "70", "50"), ("white", "90", "50"), ("black", "90", "70"),
-        ("white", "110", "70"), ("white", "130", "50"), ("black", "110", "30"), ("black", "130", "30"), ("white", "50", "50"),
-    ] {
-        out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"{}\" r=\"9.2\"/>", &[kind, x, y]);
-    }
-    out.raw("</svg></div><h1>A wallet that quantum computers can't open</h1>");
-    out.raw("<p>It keeps your YIN and signs with leanSPHINCS, on this device.</p>");
+    out.raw("<div class=\"cover\"><svg viewBox=\"0 0 460 230\" aria-hidden=\"true\"><path fill=\"#00609a\" d=\"M322 0H460V230H264z\"/>");
+    out.raw("<path fill=\"#01f0f7\" d=\"M318 0H323L265 230H260z\"/><g transform=\"translate(140 25) scale(0.9)\">").raw(LOGO);
+    out.raw("</g></svg></div>").titled("h1", "A wallet that quantum computers can't open", "It keeps your YIN and signs with leanSPHINCS, \
+        on this device.");
     if app.role == "popup" {
         out.raw("<button data-do=\"tab\">Get started</button>");
         return;
@@ -129,17 +120,17 @@ fn create(out: &mut Html) {
 }
 
 fn words(app: &App, out: &mut Html) {
-    out.raw("<h1>Write down these 24 words</h1><p>They are the wallet. Whoever has them has your coins, and without them ");
-    out.raw("nobody can bring the wallet back. Keep them on paper, in order, and don't photograph them.</p><ol class=\"words\">");
+    out.titled("h1", "Write down these 24 words", "<p>They are the wallet: without them, nobody can bring it back. Keep them on paper, in \
+        order, and don't photograph them.</p><p>Use them with Yin only. In MetaMask or a Ledger they would open other accounts.</p>");
+    out.raw("<p class=\"warn\">Whoever has them has your coins.</p><ol class=\"words\">");
     for w in phrase::encode(&app.fresh.unwrap_or([0; 32])) {
         out.fill("<li>{}</li>", &[w]);
     }
-    out.raw("</ol><p class=\"warn\">Use these words with Yin only. In MetaMask or a Ledger they would open other ");
-    out.raw("accounts.</p><button data-do=\"wrote\">I wrote them down</button>");
+    out.raw("</ol><button data-do=\"wrote\">I wrote them down</button>");
 }
 
 fn check(app: &App, out: &mut Html) {
-    out.raw("<h1>Check what you wrote</h1><p>Type three of the words.</p><form data-do=\"check\">");
+    out.raw("<h1>Check what you wrote</h1><form data-do=\"check\">");
     for i in app.asked_words() {
         let n = format!("{}", i + 1);
         let id = format!("word{}", i);
@@ -163,7 +154,7 @@ fn import(app: &App, out: &mut Html) {
     let first = app.store.vault.is_null();
     title(out, if first { "welcome" } else { "accounts" }, "Use a key file");
     let file = app.fields.iter().find(|f| f.0 == "file").map_or("", |f| f.1.as_str());
-    out.raw("<form data-do=\"import\"><label for=\"file\">The text of the file that <code>yin key new</code> made</label>");
+    out.raw("<form data-do=\"import\">").label("file", "Text of the key file", "What is in the file that <code>yin key new</code> made.");
     out.raw("<textarea id=\"file\" name=\"file\" rows=\"5\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" ");
     out.fill("required>{}</textarea>", &[file]);
     if first {
@@ -172,8 +163,9 @@ fn import(app: &App, out: &mut Html) {
         out.raw("<label for=\"password\">The wallet's password</label><input id=\"password\" name=\"password\" ");
         out.raw("type=\"password\" autocomplete=\"current-password\" required>");
     }
-    out.raw("<p class=\"dim\">The recovery phrase does not bring this account back, so keep the file. Don't sign with it ");
-    out.raw("elsewhere any more: each key may only make a limited number of signatures.</p><button>Add account</button></form>");
+    out.raw("<div class=\"warn\">Keep the file, and sign with it only here.").info("<p>The recovery phrase does not bring this account \
+        back.</p><p>Each key may only make a limited number of signatures, and the wallet counts only its own.</p>");
+    out.raw("</div><button>Add account</button></form>");
 }
 
 fn unlock(app: &App, out: &mut Html) {
@@ -208,18 +200,24 @@ pub fn top(app: &App, out: &mut Html, a: &Account) {
         Some(b) => out.fill("<p class=\"balance\">{} <small>YIN</small></p>", &[&about(b, 18, 5)]),
         None => out.raw("<p class=\"balance\">– <small>YIN</small></p>"),
     };
-    out.raw("<div class=\"pair three\"><button data-do=\"go\" data-value=\"send\">Send</button>");
-    out.raw("<button data-do=\"go\" data-value=\"receive\">Receive</button>");
-    out.raw("<button data-do=\"go\" data-value=\"swap\">Swap</button></div>");
+    out.raw("<div class=\"pair three\"><button data-do=\"go\" data-value=\"send\">").raw(icon("send")).raw("Send</button>");
+    out.raw("<button data-do=\"go\" data-value=\"receive\">").raw(icon("receive")).raw("Receive</button>");
+    out.raw("<button data-do=\"go\" data-value=\"swap\">").raw(icon("swap")).raw("Swap</button></div>");
     if let Some(p) = &app.seen.problem {
         out.fill("<p class=\"warn\">{} <button class=\"quiet\" data-do=\"go\" data-value=\"networks\">Change the node</button></p>", &[p]);
     }
-    let here = |s: Screen| if app.screen == s { "true" } else { "false" };
     out.raw("<nav class=\"tabs\">");
-    out.fill("<button data-do=\"go\" data-value=\"home\" aria-pressed=\"{}\">Activity</button>", &[here(Screen::Home)]);
-    out.fill("<button data-do=\"go\" data-value=\"tokens\" aria-pressed=\"{}\">Tokens</button>", &[here(Screen::Tokens)]);
-    out.fill("<button data-do=\"go\" data-value=\"stakes\" aria-pressed=\"{}\">Stakes</button>", &[here(Screen::Stakes)]);
-    out.fill("<button data-do=\"go\" data-value=\"memes\" aria-pressed=\"{}\">Memes</button></nav>", &[here(Screen::Memes)]);
+    for (screen, value, label, picture) in [
+        (Screen::Home, "home", "Activity", "activity"),
+        (Screen::Tokens, "tokens", "Tokens", "tokens"),
+        (Screen::Stakes, "stakes", "Stakes", "stake"),
+        (Screen::Memes, "memes", "Memes", "meme"),
+    ] {
+        let here = if app.screen == screen { "true" } else { "false" };
+        out.fill("<button data-do=\"go\" data-value=\"{}\" aria-pressed=\"{}\">", &[value, here]).raw(icon(picture));
+        out.fill("{}</button>", &[label]);
+    }
+    out.raw("</nav>");
     if LIMIT.saturating_sub(a.used) < 1000 {
         out.fill("<p class=\"warn bad\">This key can only sign {} more times. Move to another account soon.</p>", &[
             &count(LIMIT.saturating_sub(a.used)),
@@ -258,7 +256,7 @@ fn home(app: &App, out: &mut Html) {
     out.raw("</ul>");
     if !any {
         out.raw(match (app.seen.block, &app.seen.problem) {
-            (Some(_), _) => "<p class=\"dim\">Nothing here yet. Receive some YIN to begin.</p>",
+            (Some(_), _) => "<p class=\"dim\">Nothing here yet</p>",
             (None, None) => "<p class=\"dim\">Asking the node…</p>",
             _ => "",
         });
@@ -313,7 +311,8 @@ fn stakes(app: &App, out: &mut Html) {
     }
     out.raw("</ul>");
     if app.seen.stakes.is_empty() {
-        out.raw("<p class=\"dim\">Lock YIN for 1 to 5555 days and earn new YIN. The longer, the more each day counts.</p>");
+        out.raw("<div class=\"titled\"><span class=\"dim\">None yet</span>").info("Lock YIN for 1 to 5555 days and earn new YIN. The longer, \
+            the more each day counts.").raw("</div>");
     }
     out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"stake\">Start a stake</button>");
 }
@@ -428,9 +427,9 @@ fn one(app: &App, id: u64, out: &mut Html) {
     end_button(s, out);
     out.raw("</div>");
     if s.days < LEAST_DAYS {
-        out.raw("<p class=\"dim\">Only a stake of 364 days or more can validate.</p>");
+        out.raw("<p class=\"dim\">Too short to validate</p>");
     } else if s.locked {
-        out.raw("<p class=\"dim\">A stake that is lent or validates can\u{2019}t end early any more, not even later.</p>");
+        out.raw("<p class=\"dim\">Can\u{2019}t end early any more</p>");
     }
 }
 
@@ -441,16 +440,18 @@ fn lend(app: &App, id: u64, out: &mut Html) {
         None => return,
     };
     let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
-    out.fill("<p>Your stake of {} YIN then also earns from blocks, by its shares.</p>", &[&about(s.amount, 18, 4)]);
+    out.fill("<div class=\"titled\"><b>{} YIN</b>", &[&about(s.amount, 18, 4)]).info("Your stake then also earns from blocks, by its \
+        shares. Someone else's validator does the work, and keeps its fee.").raw("</div>");
     out.raw("<form data-do=\"join\"><label for=\"validator\">Number of the validator</label>");
     out.fill("<input id=\"validator\" name=\"validator\" inputmode=\"numeric\" autocomplete=\"off\" value=\"{}\" required>", &[
         held("validator"),
     ]);
     let least = units(least_bond(s.amount), 18);
-    out.raw("<label for=\"bond\">Bond in YIN, on top of the stake</label><input id=\"bond\" name=\"bond\" ");
+    out.label("bond", "Bond in YIN", "It comes on top of the stake, and is at least a quarter of it. You get it back seven days after you \
+        stop.");
+    out.raw("<input id=\"bond\" name=\"bond\" ");
     out.fill("inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"{}\" value=\"{}\">", &[&least, held("bond")]);
-    out.fill("<p class=\"dim\">At least a quarter of the stake, {} YIN. You get it back seven days after you stop.</p>", &[&least]);
-    out.raw("<p class=\"warn\">If this validator breaks a rule, your bond burns with its own. Choose one that you trust.</p>");
+    out.raw("<p class=\"warn\">If this validator breaks a rule, your bond burns.</p>");
     out.raw("<button>Review</button></form>");
 }
 
@@ -461,7 +462,7 @@ fn give(app: &App, id: u64, out: &mut Html) {
         None => return,
     };
     let held = app.fields.iter().find(|f| f.0 == "to").map_or("", |f| f.1.as_str());
-    out.fill("<p>Number {}: {} YIN for {}, and all that it has earned.</p>", &[
+    out.fill("<p>Number {}: {} YIN for {}, with its yield</p>", &[
         &format!("{}", id),
         &about(s.amount, 18, 4),
         &length(s.days),
@@ -477,12 +478,12 @@ fn stake(app: &App, out: &mut Html) {
     out.raw("<form data-do=\"stake\"><label for=\"amount\">Amount in YIN</label><input id=\"amount\" name=\"amount\" ");
     out.fill("inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"0\" value=\"{}\" required>", &[held("amount")]);
     if let Some(b) = app.seen.balance {
-        out.fill("<p class=\"dim\">You have {} YIN. Keep a little for fees.</p>", &[&units(b, 18)]);
+        out.fill("<p class=\"dim\">You have {} YIN</p>", &[&units(b, 18)]);
     }
-    out.raw("<label for=\"days\">Days, from 1 to 5555</label><input id=\"days\" name=\"days\" inputmode=\"numeric\" ");
+    out.label("days", "Days, 1 to 5555", "A longer stake counts more for every one of its days: 1.2 times for 364 days, and 3 times from \
+        3641 days on. Staking short again and again never gets ahead of one long stake.");
+    out.raw("<input id=\"days\" name=\"days\" inputmode=\"numeric\" ");
     out.fill("autocomplete=\"off\" value=\"{}\" required>", &[if held("days").is_empty() { "364" } else { held("days") }]);
-    out.raw("<p class=\"dim\">A longer stake counts more for every one of its days: 1.2 times for 364 days, and 3 times from ");
-    out.raw("3641 days on. Staking short again and again never gets ahead of one long stake.</p>");
     out.raw("<button>Review</button></form>");
 }
 
@@ -507,7 +508,7 @@ fn send(app: &App, out: &mut Html) {
     out.raw("<label for=\"amount\">Amount</label><input id=\"amount\" name=\"amount\" inputmode=\"decimal\" ");
     out.fill("autocomplete=\"off\" placeholder=\"0\" value=\"{}\">", &[held("amount")]);
     if let Some(b) = app.seen.balance {
-        out.fill("<p class=\"dim\">You have {} YIN.</p>", &[&units(b, 18)]);
+        out.fill("<p class=\"dim\">You have {} YIN</p>", &[&units(b, 18)]);
     }
     out.raw("<label class=\"check\"><input type=\"checkbox\" name=\"all\" value=\"yes\"> Send everything</label>");
     out.raw("<button>Review</button></form>");
@@ -517,7 +518,7 @@ fn swap(app: &App, out: &mut Html) {
     title(out, "home", "Swap");
     let list = app.swappable();
     if list.len() < 2 {
-        out.raw("<p>First add the token that you want to swap, by its address.</p>");
+        out.raw("<p>First add the token that you want to swap</p>");
         out.raw("<button data-do=\"go\" data-value=\"token\">Add a token</button>");
         return;
     }
@@ -621,7 +622,7 @@ fn price(paid: U256, give: &Token, got: U256, get: &Token) -> Option<U256> {
 fn large(out: &mut Html, impact: Option<u64>) {
     if let Some(i) = impact.filter(|i| *i >= 300) {
         let bad = units(U256::from_u64(i), 2);
-        out.fill("<p class=\"warn bad\">This swap is large for the pools: its price is {}% worse than for a small one.</p>", &[&bad]);
+        out.fill("<p class=\"warn bad\">This swap is large for the pools: the price is {}% worse.</p>", &[&bad]);
     }
 }
 
@@ -686,10 +687,11 @@ fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
             fact(out, "Shares", &format!("{}, with {}% extra for the time", about(*shares, 18, 4), extra));
             let daily = about(*daily, 18, 6);
             fact(out, "Payout", &format!("about {} YIN a day, less when others stake too", daily.trim_start_matches('~')));
-            warning.fill("<p class=\"warn\">Ending it early costs what {} days earn, which can take part of your coins. ", &[
-                &count(*lost),
-            ]);
-            warning.raw("Once it is over, collect it within 14 days, or it begins to lose coins.</p>");
+            warning.raw("<div class=\"warn\">Ending it early can take part of your coins.");
+            let mut words = Html::new();
+            words.fill("<p>It costs what {} days earn.</p>", &[&count(*lost)]);
+            words.raw("<p>Once it is over, collect it within 14 days, or it begins to lose coins.</p>");
+            warning.info_with(&words).raw("</div>");
         }
         TimeNote::End(s) => {
             fact(out, "Staked", &format!("{} YIN for {}", units(s.amount, 18), length(s.days)));
@@ -720,11 +722,10 @@ fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
         TimeNote::Leave(b) => {
             fact(out, "Validator", &count(b.validator));
             fact(out, "Bond", &format!("{} YIN, free seven days after the end", units(b.bond, 18)));
-            warning.raw("<p class=\"warn\">It stops in two days, and earns from blocks until then.");
             if b.own {
-                warning.raw(" This closes your validator, also for everybody who lent it a stake.");
+                warning.raw("<p class=\"warn\">This closes your validator, also for everybody who lent it a stake.</p>");
             }
-            warning.raw("</p>");
+            warning.raw("<p class=\"dim\">Earns for two more days</p>");
         }
         TimeNote::Claim(b) => {
             fact(out, "From blocks", &format!("{} YIN, by validator {}", about(b.earned, 18, 6), count(b.validator)));
@@ -889,13 +890,13 @@ fn review(app: &App, out: &mut Html) {
             // A token or a stake goes to somebody else than the contract that it calls.
             let gift = d.to != to;
             if gift && q.contract {
-                out.raw("<p class=\"warn\">This is the address of a contract. If it isn\u{2019}t made for this, nobody gets it ");
-                out.raw("out again.</p>");
+                out.raw("<div class=\"warn\">This is a contract. It may lock this forever.").info("If the contract isn\u{2019}t made for this, \
+                    nobody gets it out again.").raw("</div>");
             } else if !q.contract && !d.data.is_empty() && !gift && to.is_some() {
-                out.raw("<p class=\"warn\">There is no contract at this address, so nothing would happen there.</p>");
+                out.raw("<p class=\"warn\">There is no contract at this address. Nothing would happen.</p>");
             } else if q.fresh && !own && to.is_some() {
-                out.raw("<p class=\"warn\">This address has never sent anything, so nobody has shown that they hold its key. ");
-                out.raw("If it comes from MetaMask, Ledger or Trezor, the coins are lost for good.</p>");
+                out.raw("<div class=\"warn\">New address. If MetaMask, Ledger or Trezor made it, the coins are lost for good.");
+                out.info("It has never sent anything, so nobody has shown that they hold its key.").raw("</div>");
             }
         }
     }
@@ -919,8 +920,8 @@ fn receive(app: &App, out: &mut Html) {
         out.raw("<div class=\"card\">").add(&position(&a.address, "seat huge"));
         out.fill("<b>{}</b><code>{}</code></div>", &[&a.name, &address]);
         out.fill("<button data-do=\"copy\" data-value=\"{}\">Copy address</button>", &[&address]);
-        out.raw("<p class=\"dim\">Only YIN and tokens on Yin can come here. The picture belongs to the address: if two pictures ");
-        out.raw("differ, so do the addresses.</p>");
+        out.raw("<div class=\"titled\"><span class=\"dim\">Only for YIN and tokens on Yin</span>").info("The picture belongs to the address: if \
+            two pictures differ, so do the addresses.").raw("</div>");
     }
 }
 
@@ -943,17 +944,17 @@ fn accounts(app: &App, out: &mut Html) {
         out.raw("<form data-do=\"rename\"><label for=\"name\">Name of this account</label>");
         out.fill("<input id=\"name\" name=\"name\" maxlength=\"40\" value=\"{}\" autocomplete=\"off\">", &[&a.name]);
         out.raw("<button class=\"plain\">Rename</button></form>");
-        out.fill("<p class=\"dim\">Its key can still sign {} times.</p>", &[&count(LIMIT.saturating_sub(a.used))]);
+        out.fill("<p class=\"dim\">{} signatures left</p>", &[&count(LIMIT.saturating_sub(a.used))]);
     }
 }
 
 fn add_token(app: &App, out: &mut Html) {
     title(out, "tokens", "Add a token");
     let held = app.fields.iter().find(|f| f.0 == "address").map_or("", |f| f.1.as_str());
-    out.raw("<form data-do=\"token\"><label for=\"address\">The address of its contract</label><textarea id=\"address\" ");
+    out.raw("<form data-do=\"token\">").label("address", "Address of its contract", "Anyone can give a token any name. Take the address from \
+        a source that you trust.").raw("<textarea id=\"address\" ");
     out.raw("name=\"address\" rows=\"2\" placeholder=\"0x…\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" ");
     out.fill("required>{}</textarea><button>Add</button></form>", &[held]);
-    out.raw("<p class=\"dim\">Anyone can give a token any name. Take the address from a source that you trust.</p>");
 }
 
 // Settings
@@ -967,8 +968,8 @@ fn settings(app: &App, out: &mut Html) {
         out.fill("<small>{}</small></button></li>", &[&count(app.store.sites.len() as u64)]);
     }
     out.raw("<li><button data-do=\"go\" data-value=\"show\"><b>Recovery phrase and key file</b>");
-    out.raw("<small>To write down or to move</small></button></li></ul>");
-    out.raw("<form data-do=\"minutes\"><label for=\"minutes\">Lock after this many minutes without use</label>");
+    out.raw("</button></li></ul>");
+    out.raw("<form data-do=\"minutes\"><label for=\"minutes\">Lock after minutes without use</label>");
     let m = format!("{}", app.store.minutes);
     out.fill("<input id=\"minutes\" name=\"minutes\" type=\"number\" min=\"1\" max=\"1440\" value=\"{}\">", &[&m]);
     out.raw("<button class=\"plain\">Save</button></form>");
@@ -982,23 +983,23 @@ fn networks(app: &App, out: &mut Html) {
         out.fill("aria-pressed=\"{}\"><span><b>{}</b>", &[if i == app.store.network { "true" } else { "false" }, &n.name]);
         out.fill("<small>Chain ID {}, {}</small></span></button></li>", &[&format!("{}", n.chain), &n.url]);
     }
-    out.raw("</ul><form data-do=\"node\"><label for=\"url\">Use the node at</label><input id=\"url\" name=\"url\" type=\"url\" ");
+    out.raw("</ul><form data-do=\"node\">").label("url", "Use the node at", if app.role == "phone" {
+        "To use the node on your computer, start it with <code>yin run --rpc 0.0.0.0:8545</code>, and give your computer's address in your \
+            home network, such as <code>http://192.168.1.20:8545</code>."
+    } else {
+        "Your own node is at http://127.0.0.1:8545. A node of someone else learns which accounts are yours and could show you wrong \
+            balances, but it can't spend."
+    });
+    out.raw("<input id=\"url\" name=\"url\" type=\"url\" ");
     out.fill("inputmode=\"url\" autocapitalize=\"none\" spellcheck=\"false\" value=\"{}\" required>", &[&app.store.net().url]);
     out.raw("<label for=\"name\">Name, if it is on a new network</label><input id=\"name\" name=\"name\" maxlength=\"40\" ");
     out.raw("autocomplete=\"off\"><button>Connect</button></form>");
-    if app.role == "phone" {
-        out.raw("<p class=\"dim\">To use the node on your computer, start it with <code>yin run --rpc 0.0.0.0:8545</code>, and ");
-        out.raw("give your computer's address in your home network, such as <code>http://192.168.1.20:8545</code>.</p>");
-    } else {
-        out.raw("<p class=\"dim\">Your own node is at http://127.0.0.1:8545. A node of someone else learns which accounts are ");
-        out.raw("yours and could show you wrong balances, but it can't spend.</p>");
-    }
 }
 
 fn sites(app: &App, out: &mut Html) {
     title(out, "settings", "Connected websites");
     if app.store.sites.is_empty() {
-        out.raw("<p class=\"dim\">None. A website asks before it sees your account.</p>");
+        out.raw("<p class=\"dim\">None</p>");
     }
     out.raw("<ul class=\"items\">");
     for s in &app.store.sites {
@@ -1034,8 +1035,8 @@ fn secret(s: &str, out: &mut Html) {
 fn connect(app: &App, out: &mut Html) {
     let origin = app.ask.as_ref().map_or("", |a| a.origin.as_str());
     out.fill("<p class=\"origin\">{}</p><h1>wants to see an account</h1>", &[origin]);
-    out.raw("<p>It could then see the account's address, balance and history, and ask you to sign transactions. It can't ");
-    out.raw("spend anything by itself.</p><h2>Which account?</h2><ul class=\"items\">");
+    out.titled("h2", "Which account?", "The website could then see the account's address, balance and history, and ask you to sign \
+        transactions. It can't spend anything by itself.").raw("<ul class=\"items\">");
     for a in &app.store.accounts {
         out.fill("<li><button class=\"me\" data-do=\"connect\" data-value=\"{}\">", &[&hex::encode0x(&a.address)]);
         out.add(&position(&a.address, "seat big"));
@@ -1053,7 +1054,7 @@ fn watch(app: &App, out: &mut Html) {
         }
         Some(t) => {
             out.fill("<p class=\"balance\">{}</p><p><code>{}</code></p>", &[&t.symbol, &hex::encode0x(&t.address)]);
-            out.raw("<p class=\"dim\">This only shows the token. It gives nobody access to anything.</p><div class=\"pair\">");
+            out.raw("<p class=\"dim\">This only shows the token.</p><div class=\"pair\">");
             out.raw("<button class=\"plain\" data-do=\"refuse\">Refuse</button><button data-do=\"watch\">Add</button></div>");
         }
     }

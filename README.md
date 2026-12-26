@@ -69,6 +69,9 @@ The node prints two addresses when it starts:
 
 With `--data`, or without `--dev`, the node remembers what you set there.
 
+The pages use few words: the small **i** next to something explains it. [docs/DESIGN.md](docs/DESIGN.md) is about the look,
+the fonts and the terminal.
+
 ## The wallet
 
 ```sh

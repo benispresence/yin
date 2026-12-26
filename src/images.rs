@@ -10,6 +10,7 @@ use crate::crypto::sha2::sha256;
 use crate::node::Node;
 use crate::p2p;
 use crate::state::World;
+use crate::term;
 use crate::u256::U256;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -238,7 +239,7 @@ impl Images {
                 true
             }
             Err(e) => {
-                println!("can't keep an image: {}", e);
+                term::note(&format!("can't keep an image: {}", e));
                 self.wanted.insert(*file, Want { tries: 10, next: now + 3600 });
                 false
             }

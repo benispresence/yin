@@ -31,7 +31,7 @@ wait_for "miners did not take over" 90 "silent and n('minersWaitSeconds') == 0 a
 at=$(ask | python3 -c "import json,sys; print(int(json.load(sys.stdin)['result']['block'], 16))")
 wait_for "the miner alone is too slow" 60 "n('block') >= $at + 20 and final == 0"
 [ "$(grep -c "^block .* stake" "$dir/miner.log" || true)" = 0 ] || fail "somebody staked a block"
-curl -s -H 'Accept: text/html' http://127.0.0.1:18641/ | grep -q "miners make every block" || fail "the explorer says nothing about it"
+curl -s -H 'Accept: text/html' http://127.0.0.1:18641/ | grep -q "No validators at work" || fail "the explorer says nothing about it"
 echo "silence: miners make every block, $at and 20 more"
 
 start staker 18642 31642 --threads 0 --peer 127.0.0.1:31641

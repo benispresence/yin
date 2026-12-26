@@ -5,9 +5,10 @@ use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
 use crate::keys::{self, Signer};
+use crate::look::icon;
 use crate::node::{self, spawn, Node, Owned, Running};
 use crate::u256::U256;
-use crate::{hex, json, rpc, settings};
+use crate::{hex, json, rpc, settings, term};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,8 +105,8 @@ fn alone(v: &View) -> Html {
     let mut out = Html::new();
     out.raw("<div data-live=\"alone\">");
     if v.node.peers.lock().unwrap().is_empty() && v.node.expects_others() {
-        out.raw("<p class=\"warn alone\"><b>No other node is connected.</b> This node keeps trying. Until it finds one, ");
-        out.raw("it can't tell which chain the others have, and blocks that it makes alone may be lost.</p>");
+        out.raw("<div class=\"warn alone\"><b>No other node is connected</b>").info("This node keeps trying. Until it finds one, it \
+            can't tell which chain the others have, and blocks that it makes alone may be lost.").raw("</div>");
     }
     out.raw("</div>");
     out
@@ -122,21 +123,25 @@ fn overview(v: &View) -> Html {
     let threads = v.node.threads.load(Ordering::SeqCst);
     let running = v.node.validators.lock().unwrap().len();
     let peers = v.node.peers.lock().unwrap().len();
-    out.raw("<div class=\"in\">").add(&alone(v)).raw("<div class=\"cards\" data-live=\"cards\">");
+    out.raw("<div class=\"in\">").add(&alone(v)).raw("<div class=\"cards six\" data-live=\"cards\">");
     let mut card = |to: &str, title: &str, big: String, small: String| {
-        out.fill("<a class=\"card\" href=\"{}/{}\"><h2>{}</h2>", &[&v.base, to, title]);
+        let picture = match to {
+            "stakes" => "stake",
+            other => other,
+        };
+        out.fill("<a class=\"card\" href=\"{}/{}\">", &[&v.base, to]).raw(icon(picture)).fill("<h2>{}</h2>", &[title]);
         out.fill("<p class=\"big\">{}</p><p>{}</p></a>", &[&big, &small]);
     };
-    card("accounts", "Accounts", format!("{} YIN", about(sum, 18, 2)), match list.len() {
-        0 => String::from("Make your first account"),
+    card("accounts", "Accounts", format!("{} YIN", about(sum, 18, if sum > parse_units("10000", 18).unwrap_or(U256::ZERO) { 0 } else { 2 })), match list.len() {
+        0 => String::from("Make the first one"),
         1 => String::from("In 1 account"),
         n => format!("In {} accounts", n),
     });
     let rate = v.node.hash_rate.load(Ordering::Relaxed);
     match coinbase {
-        None => card("mining", "Mining", String::from("Off"), String::from("Start to earn new blocks")),
+        None => card("mining", "Mining", String::from("Off"), String::from("Start")),
         Some(_) if threads == 0 => card("mining", "Mining", String::from("On"), String::from("For external miners")),
-        Some(_) => card("mining", "Mining", String::from("On"), format!("{} hashes per second", count(rate))),
+        Some(_) => card("mining", "Mining", String::from("On"), format!("{} H/s", count(rate))),
     }
     let mut locked = U256::ZERO;
     let mut stakes = 0;
@@ -147,12 +152,12 @@ fn overview(v: &View) -> Html {
         }
     }
     card("stakes", "Stake", format!("{} YIN", about(locked, 18, 2)), match stakes {
-        0 => String::from("Lock YIN, and earn more the longer"),
+        0 => String::from("None yet"),
         1 => String::from("In 1 stake"),
         n => format!("In {} stakes", n),
     });
     card("validating", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
-        if running == 0 { String::from("Earn more with a stake") } else { String::from("Validators on this node") }
+        if running == 0 { String::from("No key on this node") } else { String::from("On this node") }
     });
     let (leader, how) = meme::card(v);
     card("meme", "Meme", leader, how);
@@ -160,13 +165,13 @@ fn overview(v: &View) -> Html {
         if peers == 0 && v.node.expects_others() {
             String::from("Looking for others")
         } else if peers == 0 {
-            String::from("Name another node to join it")
-        } else { String::from("Connected nodes") }
+            String::from("Practice network")
+        } else { String::from("Connected") }
     });
-    out.raw("</div><section data-live=\"notes\"><h2>What happened here</h2>");
+    out.raw("</div><section data-live=\"notes\"><h2>Activity</h2>");
     let notes: Vec<(u64, String)> = v.node.notes.lock().unwrap().iter().rev().take(12).cloned().collect();
     if notes.is_empty() {
-        out.raw("<p class=\"empty\">Nothing to report yet.</p>");
+        out.raw("<p class=\"empty\">Nothing yet</p>");
     }
     out.raw("<ul class=\"notes\">");
     for (time, what) in &notes {
@@ -183,44 +188,49 @@ fn accounts(v: &View) -> Html {
     let mut out = Html::new();
     out.raw("<section class=\"band\"><h1>Accounts</h1>");
     if list.is_empty() {
-        out.raw("<p class=\"lead\">This node has no account yet. Make one below, then mine to it or have coins sent.</p>");
+        out.raw("<p class=\"empty\">None yet</p>");
     }
     out.raw("<ul class=\"accounts\">");
     for h in &list {
         let a = hex::encode0x(&h.account);
         out.raw("<li>").add(&position(&h.account, "seat big")).fill("<div class=\"grow\"><h2>{}</h2>", &[&h.name]);
         out.fill("<a class=\"address\" href=\"{}/address/{}\"><code>{}</code></a>", &[&v.base, &a, &a]);
-        out.fill("<p class=\"balance\">{} YIN</p>", &[&units(h.balance, 18)]);
-        out.fill("<p class=\"dim\">{} signatures left. ", &[&count(h.left)]);
+        let mut key = Html::new();
+        key.fill("<p>Exactly {} YIN.</p>", &[&units(h.balance, 18)]);
+        key.fill("<p>Its key can sign {} more times.</p>", &[&count(h.left)]);
         match &h.file {
-            Some(f) => out.fill("Key file: <code>{}</code></p>", &[f]),
-            None => out.raw("The key is only in memory.</p>"),
+            Some(f) => key.fill("<p>Key file: {}</p>", &[f]),
+            None => key.raw("<p>The key is only in memory.</p>"),
         };
+        out.fill("<div class=\"titled\"><p class=\"balance\">{} YIN</p>", &[about(h.balance, 18, 4).trim_start_matches('~')]).info_with(&key).raw("</div>");
         if h.open {
-            out.raw("<p class=\"dim\">Programs on this computer can spend from it.</p>");
+            out.raw("<span class=\"chip\">Open to programs</span> ");
+            out.info("Programs on this computer can spend from this account without asking you, with eth_sendTransaction.");
         }
         out.fill("</div><div class=\"acts\"><a class=\"button\" href=\"{}/send?from={}\">Send</a>", &[&v.base, &a]);
         out.fill("<a class=\"button plain\" href=\"{}/deploy?from={}\">Deploy</a>", &[&v.base, &a]);
         if h.open {
-            out.add(&button(v, "/accounts/close", "account", &a, "Stop programs", "plain"));
+            out.add(&button(v, "/accounts/close", "account", &a, "Close to programs", "plain"));
         } else {
-            out.add(&button(v, "/accounts/share", "account", &a, "Let programs spend", "plain"));
+            out.add(&button(v, "/accounts/share", "account", &a, "Open to programs", "plain"));
         }
-        out.add(&button(v, "/accounts/rotate", "account", &a, "Change key", "plain")).raw("</div></li>");
+        out.add(&button(v, "/accounts/rotate", "account", &a, "Change key", "plain"));
+        out.info("The account gets a new key, and keeps its address and coins. The old key file is then of no use.").raw("</div></li>");
     }
     out.raw("</ul><div class=\"two\"><section><h2>Make an account</h2>");
     form(&mut out, v, "/accounts/new");
     out.raw("<label for=\"name\">Name</label><input id=\"name\" name=\"name\" value=\"\" placeholder=\"savings\" ");
     out.raw("maxlength=\"40\" autocomplete=\"off\"><button>Make account</button></form>");
     out.raw(match v.node.setup.dir {
-        Some(_) => "<p class=\"dim\">Its key goes in a file. Back that file up: without it, the coins are lost.</p>",
-        None => "<p class=\"dim\">This node keeps nothing on disk, so the key is gone when it stops.</p>",
+        Some(_) => "<p class=\"warn\">Back up its key file. Without it, the coins are lost.</p>",
+        None => "<p class=\"warn\">This node keeps nothing on disk. The key is gone when it stops.</p>",
     });
-    out.raw("</section><section><h2>Open a key file</h2>");
+    out.raw("</section><section>").titled("h2", "Open a key file", "The file counts the signatures of its key, so use each key in \
+        one place only.");
     form(&mut out, v, "/accounts/open");
-    out.raw("<label for=\"file\">Path of the file on this computer</label><input id=\"file\" name=\"file\" ");
+    out.raw("<label for=\"file\">Path on this computer</label><input id=\"file\" name=\"file\" ");
     out.raw("placeholder=\"/home/me/savings.key\" autocomplete=\"off\" spellcheck=\"false\"><button>Open key</button></form>");
-    out.raw("<p class=\"dim\">Use each key in one place only: the file counts its signatures.</p></section></div></section>");
+    out.raw("</section></div></section>");
     out
 }
 
@@ -343,7 +353,8 @@ fn rotate(v: &View, q: &Fields) -> Result<String, String> {
 
 fn send_form(v: &View, from: &str) -> Html {
     let mut out = Html::new();
-    out.raw("<section class=\"band narrow\"><h1>Send</h1>");
+    out.raw("<section class=\"band narrow\">").titled("h1", "Send", "Only send to addresses that a Yin wallet or this node made. An \
+        address from MetaMask, Ledger or Trezor looks the same, but nobody can ever spend from it on Yin.");
     let list = held(v);
     if list.is_empty() {
         out.fill("<p>First <a href=\"{}/accounts\">make an account</a>.</p></section>", &[&v.base]);
@@ -355,9 +366,7 @@ fn send_form(v: &View, from: &str) -> Html {
     out.raw("spellcheck=\"false\" required><label for=\"amount\">Amount in YIN</label><input id=\"amount\" ");
     out.raw("name=\"amount\" inputmode=\"decimal\" value=\"0\" autocomplete=\"off\"><details><summary>Call a contract");
     out.raw("</summary><label for=\"data\">Data in hexadecimal</label><textarea id=\"data\" name=\"data\" rows=\"4\" ");
-    out.raw("spellcheck=\"false\"></textarea></details><button>Review</button></form>");
-    out.raw("<p class=\"dim\">Only send to addresses that a Yin wallet or this node made. An address from MetaMask, ");
-    out.raw("Ledger or Trezor looks the same, but nobody can ever spend from it on Yin.</p></section>");
+    out.raw("spellcheck=\"false\"></textarea></details><button>Review</button></form></section>");
     out
 }
 
@@ -371,10 +380,11 @@ fn deploy_form(v: &View, from: &str) -> Html {
     }
     form(&mut out, v, "/deploy");
     choose(&mut out, "from", "From", &list, from);
-    out.raw("<label for=\"code\">Bytecode, or the JSON file that Foundry or Hardhat made</label><textarea id=\"code\" ");
-    out.raw("name=\"code\" rows=\"8\" spellcheck=\"false\" required></textarea><label for=\"args\">Constructor ");
-    out.raw("arguments, encoded in hexadecimal</label><input id=\"args\" name=\"args\" autocomplete=\"off\" ");
-    out.raw("spellcheck=\"false\"><label for=\"amount\">Amount in YIN for the constructor</label><input id=\"amount\" ");
+    out.label("code", "Bytecode", "In hexadecimal, or the whole JSON file that Foundry or Hardhat made.");
+    out.raw("<textarea id=\"code\" name=\"code\" rows=\"8\" spellcheck=\"false\" required></textarea>");
+    out.label("args", "Constructor arguments", "Encoded in hexadecimal. Leave it empty if there are none.");
+    out.raw("<input id=\"args\" name=\"args\" autocomplete=\"off\" ");
+    out.raw("spellcheck=\"false\"><label for=\"amount\">Amount in YIN</label><input id=\"amount\" ");
     out.raw("name=\"amount\" inputmode=\"decimal\" value=\"0\" autocomplete=\"off\"><button>Review</button></form></section>");
     out
 }
@@ -438,7 +448,7 @@ pub fn review_with(
         line(&mut out, "Data", &format!("{} bytes", count(call.data.len() as u64)));
     }
     line(&mut out, "Fee", &format!(
-        "about {} YIN, and never more than {}",
+        "about {} YIN, at most {}",
         about(q.likely, 18, 6).trim_start_matches('~'),
         about(q.most, 18, 6).trim_start_matches('~'),
     ));
@@ -447,8 +457,8 @@ pub fn review_with(
     let is_new = target.is_none_or(|a| a.nonce == 0 && a.code.is_empty());
     let own = call.to.is_some_and(|t| v.own.iter().any(|o| o.0 == t));
     if call.to.is_some() && is_new && !own {
-        out.raw("<p class=\"warn\">This address has never sent anything, so nobody has shown that they hold its key. ");
-        out.raw("If MetaMask, Ledger or Trezor made it, the coins are lost for good.</p>");
+        out.raw("<div class=\"warn\">New address. If MetaMask, Ledger or Trezor made it, the coins are lost for good.");
+        out.info("It has never sent anything, so nobody has shown that they hold its key.").raw("</div>");
     }
     if affordable(&mut out, v, call, &q) {
         yes(&mut out, v, to, fields, "Sign and send");
@@ -462,7 +472,7 @@ fn affordable(out: &mut Html, v: &View, call: &crate::tx::Tx, q: &rpc::Quote) ->
     let balance = v.node.chain.lock().unwrap().head_world().get(&call.sender).map_or(U256::ZERO, |a| a.balance);
     let enough = call.value.wadd(q.most) <= balance;
     if !enough {
-        out.fill("<p class=\"warn bad\">The account has {} YIN. That is too little for the amount and the fee.</p>", &[
+        out.fill("<p class=\"warn bad\">Not enough: the account has {} YIN, and the fee comes on top.</p>", &[
             &units(balance, 18),
         ]);
     }
@@ -566,22 +576,23 @@ fn mining(v: &View) -> Html {
     let threads = v.node.threads.load(Ordering::SeqCst);
     let dag = v.node.dag.load(Ordering::SeqCst);
     let mut out = Html::new();
-    out.raw("<section class=\"band narrow\"><h1>Mining</h1><div data-live=\"mining\">");
+    out.raw("<section class=\"band narrow\">").titled("h1", "Mining", "This computer looks for new blocks. A mined block earns new \
+        coins and the tips of its transactions.").raw("<div data-live=\"mining\">");
     match coinbase {
         None => {
-            out.raw("<p class=\"lead\">Off. A mined block earns 2 YIN and the tips of its transactions.</p>");
+            out.raw("<p class=\"lead\"><span class=\"state\">Off</span></p>");
         }
         Some(a) => {
-            out.raw("<p class=\"lead\">On.</p><dl class=\"facts\"><div><dt>Rewards go to</dt><dd>").add(&v.account(&a));
+            out.raw("<p class=\"lead\"><span class=\"state on\">On</span></p><dl class=\"facts\"><div><dt>Rewards go to</dt><dd>").add(&v.account(&a));
             out.raw("</dd></div>");
             line(&mut out, "Threads", &count(threads));
             let rate = v.node.hash_rate.load(Ordering::Relaxed);
-            line(&mut out, "Speed", &format!("{} hashes per second", count(rate)));
+            line(&mut out, "Speed", &format!("{} H/s", count(rate)));
             let e = v.node.chain.lock().unwrap().head();
             line(&mut out, "Difficulty", &units(e.work, 0));
             if rate > 0 {
                 let seconds = e.work.div(U256::from_u64(rate)).sat_u64();
-                line(&mut out, "Time for a block alone", &format!("about {} s", count(seconds)));
+                line(&mut out, "One block alone", &format!("about {} s", count(seconds)));
             }
             out.raw("</dl>");
         }
@@ -600,13 +611,15 @@ fn mining(v: &View) -> Html {
     let other = if list.iter().any(|h| hex::encode0x(&h.account) == chosen) { "" } else { &chosen };
     out.raw("<label for=\"other\">").raw(if list.is_empty() { "Rewards go to" } else { "Or to another Yin address" });
     out.fill("</label><input id=\"other\" name=\"other\" value=\"{}\" placeholder=\"0x…\" autocomplete=\"off\" ", &[other]);
-    out.raw("spellcheck=\"false\"><label for=\"threads\">Threads</label>");
+    out.raw("spellcheck=\"false\">");
     let (now, most) = (format!("{}", if coinbase.is_some() { threads } else { 1 }), format!("{}", cores()));
+    let mut words = Html::new();
+    words.fill("This computer can run {} at once. With 0, the node only serves external Ethash miners through eth_getWork.", &[&most]);
+    out.raw("<div class=\"titled\"><label for=\"threads\">Threads</label>").info_with(&words).raw("</div>");
     out.fill("<input id=\"threads\" name=\"threads\" type=\"number\" min=\"0\" max=\"{}\" value=\"{}\">", &[&most, &now]);
-    out.fill("<p class=\"dim\">This computer can run {} at once. With 0, the node only serves external Ethash miners ", &[&most]);
-    out.raw("through eth_getWork.</p><label class=\"check\"><input type=\"checkbox\" name=\"dag\" value=\"yes\"");
+    out.raw("<label class=\"check\"><input type=\"checkbox\" name=\"dag\" value=\"yes\"");
     out.raw(if dag { " checked>" } else { ">" });
-    out.raw(" Mine faster with the full dataset, which needs over 1 GB of memory</label>");
+    out.raw(" Faster, with over 1 GB of memory</label>");
     out.fill("<button>{}</button></form></section>", &[if coinbase.is_some() { "Apply" } else { "Start mining" }]);
     out
 }
@@ -682,25 +695,26 @@ fn stop_validator(v: &View, q: &Fields) -> Result<Done, String> {
         return Ok(Done::Go("/validating", format!("{} no longer runs here. Its bonds are unchanged.", name)));
     }
     let mut out = Html::new();
-    out.fill("<section class=\"band narrow\"><h1>Stop {}?</h1><p>It then makes no blocks and casts no votes, so its time ", &[&name]);
-    out.raw("stakes earn nothing from blocks, the lent ones too. Its bonds stay as they are.</p>");
+    out.fill("<section class=\"band narrow\"><div class=\"titled\"><h1>Stop {}?</h1>", &[&name]).info("It then makes no blocks and \
+        casts no votes, so the stakes behind it earn nothing from blocks, the lent ones too. Its bonds stay as they are.");
+    out.raw("</div>");
     if running <= 1 {
-        out.raw("<p>It is the last validator on this node. If no other node runs one, miners soon make every block, and ");
-        out.raw("nothing new becomes final until enough validators are back.</p>");
+        out.raw("<div class=\"warn\">This is the last validator on this node.").info("If no other node runs one, miners soon make \
+            every block, and nothing new becomes final until enough validators are back.").raw("</div>");
     }
     // A development key comes back with the node, any other only from its file.
     let known = (0..v.node.chain.lock().unwrap().config.validators.len()).any(|i| name == format!("dev-validator-{}", i));
     match &file {
         Some(path) => {
-            out.fill("<p>To run it again, open its key file:</p><p><code>{}</code></p>", &[path]);
+            out.fill("<p>To run it again, open <code>{}</code></p>", &[path]);
         }
         None if known => {
-            out.raw("<p class=\"warn\">This practice key has no file. It runs again only after the node restarts, and a node ");
-            out.raw("without <code>--data</code> then begins a new chain.</p>");
+            out.raw("<div class=\"warn\">It runs again only after the node restarts.").info("This practice key has no file. A node \
+                without --data also begins a new chain when it restarts.").raw("</div>");
         }
         None => {
-            out.raw("<p class=\"warn bad\">This key has no file, because the node runs without <code>--data</code>. Stopping it ");
-            out.raw("loses it for good.</p>");
+            out.raw("<div class=\"warn bad\">Stopping loses this key for good.").info("It has no file, because the node runs \
+                without --data.").raw("</div>");
         }
     }
     form(&mut out, v, "/validating/remove");
@@ -730,9 +744,9 @@ fn network(v: &View) -> Html {
     let peers: Vec<String> = v.node.peers.lock().unwrap().iter().map(|p| p.address.clone()).collect();
     if peers.is_empty() {
         out.raw(if v.node.expects_others() {
-            "<p class=\"empty\">None yet. The node tries the addresses that it knows every few seconds.</p>"
+            "<p class=\"empty\">None yet. Trying every few seconds</p>"
         } else {
-            "<p class=\"empty\">None. A practice network has only the nodes that you name below.</p>"
+            "<p class=\"empty\">None. This is a practice network</p>"
         });
     }
     out.raw("<ul class=\"peers\">");
@@ -749,13 +763,10 @@ fn network(v: &View) -> Html {
         }
     }
     seeds.sort();
-    if !seeds.is_empty() {
-        out.fill("<p>New nodes meet the others through {}. ", &[&seeds.join(" and ")]);
-        out.fill("This node also knows {} other addresses where nodes answered, and keeps them for its next start.</p>", &[&count(open)]);
-    }
-    out.raw("<div class=\"two\"><section><h2>Add a node</h2>");
+    out.raw("<div class=\"two\"><section>").titled("h2", "Add a node", "The nodes that meet each other tell each other about more \
+        nodes, so one address is enough.");
     form(&mut out, v, "/network/add");
-    out.raw("<label for=\"peer\">Its address and port</label><input id=\"peer\" name=\"peer\" ");
+    out.raw("<label for=\"peer\">Address and port</label><input id=\"peer\" name=\"peer\" ");
     out.raw("placeholder=\"203.0.113.7:30946\" autocomplete=\"off\" spellcheck=\"false\"><button>Connect</button></form>");
     out.raw("</section><section><h2>This node</h2><dl class=\"facts\">");
     line(&mut out, "Program", crate::rpc::VERSION);
@@ -763,6 +774,12 @@ fn network(v: &View) -> Html {
     line(&mut out, "Blocks", &count(blocks));
     line(&mut out, "For wallets", &format!("http://{}", setup.rpc));
     line(&mut out, "For nodes", &setup.p2p);
+    if !seeds.is_empty() {
+        let mut meet = Html::new();
+        meet.text(&seeds.join(", ")).info("New nodes meet the others there. This node keeps each address where a node answered.");
+        out.raw("<div><dt>Meeting points</dt><dd>").add(&meet).raw("</dd></div>");
+        line(&mut out, "Other known nodes", &count(open));
+    }
     let (here, missing, bytes) = v.node.images.lock().unwrap().sums();
     let lack = if missing == 0 { String::new() } else { format!(", and {} to come", count(missing as u64)) };
     line(&mut out, "Pictures of tokens", &format!("{} files, {} MB{}", count(here as u64), units(U256::from_u64(bytes / 10_000), 2), lack));
@@ -770,15 +787,22 @@ fn network(v: &View) -> Html {
         let i = v.node.ipfs.lock().unwrap();
         (i.on, i.is_reached(), i.announced(), i.name())
     };
-    line(&mut out, "On IPFS", &match (on, reached) {
-        (false, _) => String::from("Off"),
-        (_, false) => String::from("Nodes that others can reach do this. Nobody has come to this one over the internet yet."),
-        _ => format!("Announced {} of them, as {}", count(told as u64), id),
-    });
+    out.raw("<div><dt>On IPFS</dt><dd>");
+    match (on, reached) {
+        (false, _) => out.raw("Off"),
+        (_, false) => out.raw("Not reachable").info("Nodes that others can reach give the pictures to IPFS. Nobody has come to this \
+            one over the internet yet."),
+        _ => out.fill("Announced {} of them, as {}", &[&count(told as u64), &id]),
+    };
+    out.raw("</dd></div>");
     line(&mut out, "Files", setup.dir.as_deref().unwrap_or("None: everything is in memory"));
     line(&mut out, "Genesis", &hex::encode0x(&genesis));
-    out.raw("</dl></section></div><h2>Stop the node</h2><p>Mining and staking stop too. These pages work again once ");
-    out.raw("you start the node.</p>").add(&button(v, "/stop", "sure", "yes", "Stop the node", "danger"));
+    out.raw("</dl></section></div>").titled("h2", "Stop the node", "Mining and validating stop too. These pages work again once you \
+        start the node.");
+    if setup.dir.is_none() {
+        out.raw("<p class=\"warn\">Its chain is only in memory, and will be lost.</p>");
+    }
+    out.add(&button(v, "/stop", "sure", "yes", "Stop the node", "danger"));
     out.raw("</section>");
     out
 }
@@ -811,11 +835,11 @@ fn stop(v: &View) -> Done {
         let _validators = node.validators.lock().unwrap();
         let _accounts = node.accounts.lock().unwrap();
         let _chain = node.chain.lock().unwrap();
-        println!("stopped from the control pages");
+        term::event("stopped from the control pages");
         std::process::exit(0);
     });
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>The node has stopped</h1><p class=\"lead\">Start it again to use these pages.</p>");
+    out.raw("<section class=\"band\"><h1>The node has stopped</h1>");
     out.raw("</section>");
     Done::Page(String::from("Stopped"), out)
 }

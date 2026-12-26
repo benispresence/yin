@@ -8,7 +8,8 @@ export function morph(old, next) {
     if (old.data !== next.data) old.data = next.data;
     return;
   }
-  for (const name of old.getAttributeNames()) if (name !== "open" && !next.hasAttribute(name)) old.removeAttribute(name);
+  const keep = ["open", "style"];
+  for (const name of old.getAttributeNames()) if (!keep.includes(name) && !next.hasAttribute(name)) old.removeAttribute(name);
   for (const { name, value } of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
   if (old.matches("[data-preview] :is(input:not([data-find]), select)") && old !== document.activeElement) {
     old.value = next.value;

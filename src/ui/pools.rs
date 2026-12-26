@@ -70,10 +70,10 @@ fn figures(v: &View, a: &Asker, m: &Market) -> Html {
     let inside = m.pools.iter().fold(U256::ZERO, |s, p| s.wadd(a.depth(p)));
     out.raw("<div class=\"cards\" data-live=\"figures\">");
     for (title, big, small) in [
-        ("Burned", a.slot(&BURN, &U256::ZERO), "Since the first block"),
-        ("Burned in a day", m.burned.since(day)[0], "In the last 24 hours"),
-        ("Swapped in a day", swapped, "Through pools with YIN"),
-        ("In the pools", inside, "Next to other tokens"),
+        ("Burned", a.slot(&BURN, &U256::ZERO), "Since block 0"),
+        ("Burned lately", m.burned.since(day)[0], "24 hours"),
+        ("Swapped lately", swapped, "24 hours"),
+        ("In the pools", inside, "Only the YIN"),
     ] {
         out.fill("<div class=\"card\"><h2>{}</h2><p class=\"big\">{} YIN</p><p>{}</p></div>", &[title, &digits(big, 18, 4), small]);
     }
@@ -82,7 +82,9 @@ fn figures(v: &View, a: &Asker, m: &Market) -> Html {
 }
 
 pub fn list(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
-    out.raw("<div class=\"title\"><h1>Pools</h1>");
+    out.raw("<div class=\"title\"><div class=\"titled\"><h1>Pools</h1>").info("<p>Anybody can make a pool, and a token with any name. \
+        Compare a token's address with the one that its makers publish.</p><p><b>Fees in a year</b> is what the liquidity would earn \
+        if every day were like the last one.</p>").raw("</div>");
     if v.owner {
         out.fill("<a class=\"button\" href=\"{}/swap/add\">Add liquidity</a>", &[&v.base]);
     }
@@ -123,21 +125,19 @@ pub fn list(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         out.raw("<th class=\"n\">In the pool</th><th class=\"n\">Swapped in a day</th><th class=\"n\">Fees in a year</th></tr></thead><tbody>");
         out.add(&rows).raw("</tbody></table></div>");
         if more > 0 {
-            out.fill("<p class=\"dim\">These are the {} with the most YIN, of {}.</p>", &[&count(shown as u64), &count(m.pools.len() as u64)]);
+            out.fill("<p class=\"dim\">{} of {}, with the most YIN first</p>", &[&count(shown as u64), &count(m.pools.len() as u64)]);
         }
-        out.raw("<p class=\"dim\">Fees in a year: what the liquidity would earn if every day were like the last one. Anybody can make a ");
-        out.raw("pool, and a token with any name, so compare a token's address with the one that its makers publish.</p>");
     } else if m.pools.is_empty() {
-        out.raw("<p class=\"empty\">There are none yet. Whoever adds liquidity makes the first one.</p>");
+        out.raw("<p class=\"empty\">None yet</p>");
     } else {
-        out.raw("<p class=\"empty\">No pool has such a token.</p>");
+        out.raw("<p class=\"empty\">No pool has this token</p>");
     }
     out.raw("</div>");
     rules(out, v);
 }
 
 fn rules(out: &mut Html, v: &View) {
-    out.raw("<h2>How it works</h2><ul class=\"rules\"><li><b>Symmetrical liquidity</b> works at every price, with the same ");
+    out.raw("<details class=\"fold\"><summary>How it works</summary><ul class=\"rules\"><li><b>Symmetrical liquidity</b> works at every price, with the same ");
     out.raw("value of both tokens. A swap costs 0.29%: 0.22% go to those who gave the liquidity, and 0.07% burn.</li>");
     out.raw("<li><b>Asymmetrical liquidity</b> works between two prices that its owner chooses. There it earns more for the ");
     out.raw("same coins, and outside of them nothing. A swap costs 0.01%, 0.05%, 0.3% or 1%, and a quarter of that burns.</li>");
@@ -145,7 +145,7 @@ fn rules(out: &mut Html, v: &View) {
     out.raw("<li>The node itself burns YIN with every block. What pools without YIN bring in, it sells for YIN first, in small ");
     out.raw("parts and only at a price near the average.</li><li>Nobody owns these pools, gets a part of the fees, or can ");
     out.raw("change the rules.</li><li>Other exchanges can burn YIN in the same way: whatever YIN they send to ");
-    out.fill("<a href=\"{}/address/{}\">the burner</a> is gone with the next block.</li></ul>", &[&v.base, &hex::encode0x(&BURN)]);
+    out.fill("<a href=\"{}/address/{}\">the burner</a> is gone with the next block.</li></ul></details>", &[&v.base, &hex::encode0x(&BURN)]);
 }
 
 /// The fields that name a kind of liquidity.
@@ -436,8 +436,8 @@ fn price_line(i: &Idea) -> String {
 fn apart(out: &mut Html, i: &Idea) {
     let outside = i.root.is_some_and(|r| r < root_at(i.range.0) || r >= root_at(i.range.1));
     if i.fee.is_some() && outside {
-        out.raw("<p class=\"warn\">The price is outside of these two now, so this takes only one of the tokens and earns nothing ");
-        out.raw("until the price is between them.</p>");
+        out.raw("<div class=\"warn\">Earns nothing at the price now.").info("The price is outside of your two prices, so this takes \
+            only one of the tokens. It earns once the price is between them.").raw("</div>");
     }
 }
 
@@ -481,7 +481,7 @@ fn picture(i: &Idea) -> Html {
     let at = |tick: i32| format!("{}", 8 + 384 * (tick.clamp(from, to) - from) as i64 / (to - from) as i64);
     let wide = (384 * (high.clamp(from, to) - low.clamp(from, to)) as i64 / (to - from) as i64).max(3);
     out.raw("<svg class=\"range\" viewBox=\"0 0 400 44\" aria-hidden=\"true\"><path class=\"axis\" d=\"M8 22H392\"/>");
-    out.fill("<rect class=\"kaya\" x=\"{}\" y=\"12\" width=\"{}\" height=\"20\" rx=\"3\"/>", &[&at(low), &format!("{}", wide)]);
+    out.fill("<rect class=\"within\" x=\"{}\" y=\"12\" width=\"{}\" height=\"20\" rx=\"3\"/>", &[&at(low), &format!("{}", wide)]);
     let inside = low <= now && now < high;
     out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"22\" r=\"9\"/></svg>", &[if inside { "black" } else { "white" }, &at(now)]);
     out
@@ -550,7 +550,9 @@ pub fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
     out.fill("<form class=\"desk\" data-preview data-live=\"card\" data-quick method=\"post\" action=\"{}\">", &[&act]);
     enter(out, on);
     out.fill("<div class=\"desk-top\"><a class=\"icon\" href=\"{}/swap/liquidity\" aria-label=\"Back\">", &[&v.base]);
-    out.raw(super::control::BACK).raw("</a><h1>Add liquidity</h1>");
+    out.raw(super::control::BACK).raw("</a><h1>Add liquidity</h1>").info("<p>You earn a part of the fee of each swap in the pool.</p><p>When the price moves, the pool holds \
+        more of the token that lost value. Taken out then, the two are worth less than if you had just kept them, and the fees may not \
+        make up for that. Asymmetrical liquidity feels this more.</p>");
     if !accounts.is_empty() {
         choose_account(out, &accounts, q);
     }
@@ -559,13 +561,13 @@ pub fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
     match &place {
         Some(h) => {
             let id = format!("{}", h.id.unwrap_or(0));
-            out.fill("<p class=\"dim\">To your position {}: asymmetrical, fee {}</p>", &[&id, &fee_text(h.pool.fee)]);
+            out.fill("<p class=\"dim\">Position {}, fee {}</p>", &[&id, &fee_text(h.pool.fee)]);
         }
         None => {
             out.raw("<div class=\"choices two-kinds\">");
             for (value, label, words) in [
-                ("symmetrical", "Symmetrical", "Works at every price. Simple."),
-                ("asymmetrical", "Asymmetrical", "Works between two prices. Earns more there."),
+                ("symmetrical", "Symmetrical", "At every price"),
+                ("asymmetrical", "Asymmetrical", "Between two prices"),
             ] {
                 let on = (value == "asymmetrical") == asymmetrical;
                 out.fill("<label><input type=\"radio\" name=\"kind\" value=\"{}\"", &[value]).raw(if on { " checked>" } else { ">" });
@@ -595,10 +597,10 @@ pub fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
     if asymmetrical {
         out.raw("<fieldset><legend>Fee of each swap</legend><div class=\"choices fees\">");
         for (value, label, words) in [
-            ("100", "0.01%", "For tokens of nearly the same value"),
-            ("500", "0.05%", "For tokens that are swapped a lot"),
-            ("3000", "0.3%", "For most tokens"),
-            ("10000", "1%", "For tokens that are rarely swapped"),
+            ("100", "0.01%", "Same value"),
+            ("500", "0.05%", "Swapped a lot"),
+            ("3000", "0.3%", "Most tokens"),
+            ("10000", "1%", "Rarely swapped"),
         ] {
             let on = fee_of(q).is_some_and(|f| format!("{}", f) == value);
             out.fill("<label><input type=\"radio\" name=\"fee\" value=\"{}\"", &[value]).raw(if on { " checked>" } else { ">" });
@@ -629,7 +631,7 @@ pub fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         }
         out.raw("</div>");
         if let Some(p) = now {
-            out.fill("<p class=\"dim\">The price is {} now.</p>", &[&number(p, 18)]);
+            out.fill("<p class=\"dim\">Now {}</p>", &[&number(p, 18)]);
         }
         out.raw("</fieldset>");
     } else {
@@ -669,9 +671,7 @@ pub fn card(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         token_sheet(out, &act, "with", "First token", &list, two[0].as_ref());
         token_sheet(out, &act, "token", "Second token", &list, two[1].as_ref());
     }
-    out.raw("</form><p class=\"under\">You earn a part of the fee of each swap in the pool. When the price moves, the pool holds more of ");
-    out.raw("the token that lost value. Taken out then, the two are worth less than if you had just kept them, and the fees may ");
-    out.raw("not make up for that. Asymmetrical liquidity feels this more.</p>");
+    out.raw("</form>");
 }
 
 fn sent(hash: &[u8; 32]) -> Fields {
@@ -710,7 +710,8 @@ pub fn add(v: &View, q: &Fields) -> Result<Done, String> {
     idea_facts(&mut facts, &i);
     apart(&mut warning, &i);
     if i.pool.is_none() {
-        warning.raw("<p class=\"warn\">You set the first price. If it isn't the real one, others swap at your cost until it is.</p>");
+        warning.raw("<div class=\"warn\">You set the first price. A wrong one costs you coins.").info("If it isn't the real one, others swap at your cost until it \
+            is.").raw("</div>");
     }
     beware(&mut warning, &[&i.t[0], &i.t[1]]);
     let text = plan.write();
@@ -731,7 +732,7 @@ pub fn add(v: &View, q: &Fields) -> Result<Done, String> {
 
 pub fn mine(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
     news(out, v, a, q);
-    out.raw("<div class=\"desk\"><div class=\"desk-top\"><h1>Your liquidity</h1></div><div data-live=\"mine\" data-quick>");
+    out.raw("<div class=\"desk\"><div class=\"desk-top\"><h1>Your liquidity</h1>").info("Give two tokens to a pool, and earn a part of the fee of each swap in it.").raw("</div><div data-live=\"mine\" data-quick>");
     let mut any = false;
     for h in &held(v) {
         for x in a.holdings(m, &h.account) {
@@ -740,8 +741,7 @@ pub fn mine(out: &mut Html, v: &View, a: &Asker, m: &Market, q: &Fields) {
         }
     }
     if !any {
-        out.raw("<div class=\"side none\"><p>None of your accounts has any yet.</p><p class=\"dim\">Give two tokens to a pool, and earn a ");
-        out.raw("part of the fee of each swap in it.</p></div>");
+        out.raw("<div class=\"side none\"><p>None yet</p></div>");
     }
     out.fill("</div><a class=\"button main\" href=\"{}/swap/add\">+ Add liquidity</a></div>", &[&v.base]);
 }
@@ -760,7 +760,7 @@ fn holding(out: &mut Html, v: &View, a: &Asker, owner: &Held, x: &Holding) {
     out.raw(super::swap::DOWN).raw("</summary><dl class=\"facts\">");
     if let (Some(range), Some(id)) = (x.range, x.id) {
         out.fill("<div><dt>State</dt><dd><span class=\"state {}\">{}</span></dd></div>", {
-            if x.in_use() { &["on", "Earns"] } else { &["", "Earns nothing, because the price is elsewhere"] }
+            if x.in_use() { &["on", "Earns"] } else { &["", "Earns nothing now"] }
         });
         fact(out, "Fees so far", &format!("{} and {}", amount_of(x.fees[0], &t[0]), amount_of(x.fees[1], &t[1])));
         fact(out, "Works", &between(range, &t, true));

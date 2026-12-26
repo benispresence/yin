@@ -108,7 +108,7 @@ html = press("one", "7").view.html;
 check(html.includes('data-do="claim"') && html.includes('data-do="leave"') && !html.includes('data-do="give"') && !html.includes('data-do="lend"'), "what it can do");
 for (const [name, state, selector, shown] of [
   ["claim", "active", "0x379607f5", "+0.025 YIN"],
-  ["leave", "active", "0x67dfd4c9", "stops in two days"],
+  ["leave", "active", "0x67dfd4c9", "Earns for two more days"],
   ["withdraw", "free", "0x2e1a7d4d", "+1.275 YIN"],
   ["withdraw", "burned", "0x2e1a7d4d", "burned"],
 ]) {
@@ -230,7 +230,7 @@ const asked2 = asks4(out.rpcs, "yin_memes");
 check(JSON.parse(asked2.body).filter((q) => q.method === "yin_memes").map((q) => q.params[0]).join() === "battle,mine", "the wallet asks for the battle and for the owner's memes");
 out = reply(asked2, "0x3b2", battle([honk, { ...honk, id: "0x4", image: null, total: "junk" }]), battle([honk]));
 html = out.view.html;
-check(["Round 4", "launches in 1 d", "Harbour &lt;b&gt;Goose", ">3 YIN<", ">1 YIN<", "Yours"].every((t) => html.includes(t)), "the battle, with every name escaped");
+check(["Round 4", "Launches in 1 d", "Harbour &lt;b&gt;Goose", ">3 YIN<", ">1 YIN<", "Yours"].every((t) => html.includes(t)), "the battle, with every name escaped");
 check(!html.includes("<img"), "no picture before it came");
 const wants = asks4(out.rpcs, "yin_getImage");
 check(JSON.parse(wants.body)[1].params[0] === cid, "the picture is asked for by its hash");

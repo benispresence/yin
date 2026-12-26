@@ -13,7 +13,7 @@ use crate::stake::Set;
 use crate::state::Address;
 use crate::trie::H256;
 use crate::tx::Tx;
-use crate::{ethash, hex};
+use crate::{ethash, term};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -180,7 +180,7 @@ impl Node {
     pub fn save_addresses(&self, open: &[String]) {
         if let Some(d) = &self.setup.dir {
             if let Err(e) = std::fs::write(format!("{}/peers", d), open.join("\n")) {
-                println!("can't save the addresses of other nodes: {}", e);
+                term::note(&format!("can't save the addresses of other nodes: {}", e));
             }
         }
     }
@@ -195,7 +195,7 @@ impl Node {
 
     /// Tells the owner something, on the terminal and on the control pages.
     pub fn note(&self, what: String) {
-        println!("{}", what);
+        term::note(&what);
         let mut notes = self.notes.lock().unwrap();
         if notes.len() >= 50 {
             notes.pop_front();
@@ -215,12 +215,8 @@ impl Node {
         drop(chain);
         self.broadcast(&message, from);
         if !self.quiet {
-            let kind = if stake { "stake" } else { "work " };
-            let note = if is_head { "" } else { " (side)" };
-            println!("block {} {} {} {} txs{}", number, kind, hex::encode0x(&hash[..8]), count, note);
-            if after > before {
-                println!("final {}", after);
-            }
+            let last = if after > before { Some(after) } else { None };
+            term::block(&term::Line { number, stake, hash, txs: count, side: !is_head, last });
         }
         Ok(is_head)
     }

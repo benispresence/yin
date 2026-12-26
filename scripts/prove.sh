@@ -42,16 +42,19 @@ text = re.sub(r' *#\[cfg\(feature = "ethereum"\)\]\n *"statetest".*\n', "", text
 text = re.sub(r'#\[path = "[^"]*"\]\n', "", text)
 main.write_text(text)
 # The proof kit takes source files only, so other files go into the source as
-# text, which is what include_str! does.
+# text or as bytes, which is what include_str! and include_bytes! do.
 def inline(folder):
     def put(m):
         given = (folder / m[1]).read_text()
         assert '"####' not in given and "\r" not in given
         return 'r####"' + given + '"####'
     return put
+def inline_bytes(folder):
+    return lambda m: 'b"' + "".join("\\x%02x" % b for b in (folder / m[1]).read_bytes()) + '"'
 for f in [*src.rglob("*.rs"), *src.rglob("*.rt")]:
     text = f.read_text()
     new = re.sub(r'include_str!\("([^"]*)"\)', inline(f.parent), text)
+    new = re.sub(r'include_bytes!\("([^"]*)"\)', inline_bytes(f.parent), new)
     if new != text:
         f.write_text(new)
 P

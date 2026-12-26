@@ -32,6 +32,9 @@ await play(async () => {
   await shows(p, "not the right words");
   await fill(p, "check", Object.fromEntries(asked.map((n) => [n, words[Number(n.slice(4))]])));
   await shows(p, "Account 1", 60);
+  const fonts = () => p.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")));
+  await until(async () => ((has) => ["Yin Wide", "Yin Mono", "Yin Tech"].every((f) => has.includes(f)))(await fonts()), "Yin's fonts");
+  check(true, "the screens are in Yin's fonts");
   check(true, "the wallet makes its first key");
 
   await press(p, "go", "networks");
@@ -60,7 +63,7 @@ await play(async () => {
   check(await p.$("main button:disabled"), "nobody can sign for more than there is");
   await press(p, "go", "send");
   await fill(p, "send", { to: other, amount: "1.5" });
-  await shows(p, "never sent anything");
+  await shows(p, "New address");
   await keep(p, "review");
   const before = BigInt(await rpc("eth_getBalance", other, "latest"));
   await press(p, "sign");
@@ -74,7 +77,7 @@ await play(async () => {
 
   // A stake: started, listed and ended again
   await press(p, "go", "stakes");
-  await shows(p, "Lock YIN for 1 to 5555 days");
+  await shows(p, "None yet");
   await press(p, "go", "stake");
   await fill(p, "stake", { amount: "2", days: "0" });
   await shows(p, "1 to 5555");
@@ -110,7 +113,7 @@ await play(async () => {
   await start("0.5", "10", 2);
   const [lent, gift] = (await stakes()).map((s) => String(Number(s.id)));
   await press(p, "one", gift);
-  await shows(p, "Only a stake of 364 days or more can validate");
+  await shows(p, "Too short to validate");
   check(!(await p.$('button[data-do="lend"]')), "a short stake can't be lent");
   await press(p, "give", gift);
   await fill(p, "hand", { to: other });
@@ -154,7 +157,7 @@ await play(async () => {
     await press(p, "go", "stakes");
     await press(p, "one", lent);
     await press(p, "leave", lent);
-    await shows(p, "stops in two days");
+    await shows(p, "Earns for two more days");
     await keep(p, "leave");
     await press(p, "sign");
     await until(async () => (await bonds())[0].state === "closing", "the end of validating", 40);
@@ -204,7 +207,7 @@ await play(async () => {
   check((await answer).ok?.[0] === me, "the website gets the account that was chosen");
 
   [w, answer] = await popup(() => ask("eth_sendTransaction", [{ from: me, to: other, value: "0x" + (10n ** 17n).toString(16) }]));
-  await shows(w, "never sent anything");
+  await shows(w, "New address");
   await keep(w, "ask");
   await press(w, "sign").catch(() => {});
   const hash = (await answer).ok;
@@ -400,7 +403,12 @@ await play(async () => {
   await news(/You received [01]\.\d+ JADE/.source);
   check((await jade()) > held + 990000n, "the node's page swaps with the wallet");
   await keep(d, "page-swapped");
-  // The other way, the page first asks for the approval.
+  // The other way, the page first asks for the approval. What is typed before a slow node
+  // has turned the card around counts for the new direction.
+  await d.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (...asked) => new Promise((later) => setTimeout(later, 700)).then(() => real(...asked));
+  });
   await d.click("button.flip");
   await d.type("#pay", "1.5");
   await button("Swap");
@@ -440,7 +448,7 @@ await play(async () => {
   await fill(p, "send", { to: mine2 });
   await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
   await keep(p, "everything");
-  check(!(await text(p)).includes("never sent anything"), "no warning for one's own account");
+  check(!(await text(p)).includes("New address"), "no warning for one's own account");
   await press(p, "sign");
   await until(async () => BigInt(await rpc("eth_getBalance", mine2, "latest")) > left - 10n ** 17n, "everything");
   check(BigInt(await rpc("eth_getBalance", me, "latest")) < 10n ** 15n, "sending everything leaves only what the fee kept back");

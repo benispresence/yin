@@ -9,7 +9,9 @@ page=$root/build/wallet-page
 out=$root/build/extension
 rm -rf "$page" "$out"
 mkdir -p "$page"
-cp web/* "$root/src/ui/base.css" "$root/src/ui/morph.js" "$root/target/wallet/wasm32-unknown-unknown/release/yin_wallet.wasm" "$page/"
+mkdir "$page/fonts"
+cp "$root"/src/ui/fonts/*.woff2 "$root/src/ui/fonts/LICENSE" "$page/fonts/"
+cp web/* "$root/src/ui/base.css" "$root/src/ui/morph.js" "$root/src/ui/tips.js" "$root/target/wallet/wasm32-unknown-unknown/release/yin_wallet.wasm" "$page/"
 cp -R extension "$out"
-cp "$page"/* "$out/"
+cp -R "$page"/* "$out/"
 echo "the browser extension is in $out"

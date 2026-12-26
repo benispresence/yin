@@ -129,12 +129,12 @@ fn all(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, q: &Fie
             out.fill("<p class=\"big\">{} YIN</p><p>from {}</p></div>", &[&number(c.total, 18), &people(c.backers)]);
         }
         None => {
-            out.fill("<div class=\"nobody\"><p>Round {}</p><h1>No meme yet</h1><p>The first one leads.</p></div>", &[&count(b.rounds + 1)]);
+            out.fill("<div class=\"nobody\"><p>Round {}</p><h1>No meme yet</h1></div>", &[&count(b.rounds + 1)]);
         }
     }
-    out.raw("<div class=\"clock\"><p>").raw(if list.is_empty() { "The round ends in" } else { "The leader launches in" }).raw("</p>");
+    out.raw("<div class=\"clock\"><p>").raw(if list.is_empty() { "Round ends in" } else { "Launch in" }).raw("</p>");
     if b.round_end == 0 {
-        out.raw("<b>The first block starts the round</b>");
+        out.raw("<b>First block</b>");
     } else {
         until(out, b.round_end, "the next block");
         out.fill("<p>{}</p>", &[&date(b.round_end)]);
@@ -153,7 +153,7 @@ fn all(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, q: &Fie
     }
     out.raw("</div><div data-live=\"ranking\">");
     if list.is_empty() {
-        out.fill("<p class=\"empty\">Nobody has committed any YIN yet. <a href=\"{}/meme/new\">Create the first meme</a>.</p>", &[&v.base]);
+        out.fill("<p class=\"empty\">None yet. <a href=\"{}/meme/new\">Create the first meme</a></p>", &[&v.base]);
     } else {
         let most = list[0].total;
         let shown = if newest { battle::newest(memes, LISTED) } else { list };
@@ -175,7 +175,7 @@ fn all(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, q: &Fie
         }
         out.raw("</ol>");
         if b.ranked as usize > LISTED {
-            out.fill("<p class=\"dim\">These are {} of {} memes.</p>", &[&count(LISTED as u64), &count(b.ranked)]);
+            out.fill("<p class=\"dim\">{} of {} memes</p>", &[&count(LISTED as u64), &count(b.ranked)]);
         }
     }
     out.raw("</div>");
@@ -186,20 +186,20 @@ fn all(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, q: &Fie
 fn window(out: &mut Html, v: &View, b: &Battle, link: bool) {
     out.raw("<div data-live=\"window\">");
     if b.is_open(v.now) {
-        out.raw("<p class=\"warn window\"><b>YIN can be taken back</b> from every meme that hasn't launched, for another ");
+        out.raw("<div class=\"warn window\"><b>YIN can be taken back</b> for another ");
         until(out, b.open_until, "moment");
-        out.raw(". What stays counts for this round.");
+        out.info("From every meme that hasn't launched. What stays in counts for this round.");
         if link && v.owner {
             out.fill(" <a href=\"{}/meme/yours\">See yours</a>", &[&v.base]);
         }
-        out.raw("</p>");
+        out.raw("</div>");
     }
     out.raw("</div>");
 }
 
 fn rules(out: &mut Html, v: &View, b: &Battle) {
     let (round, open) = (lasts(b.round_length), lasts(b.open_length));
-    out.raw("<h2>How it works</h2><ol class=\"rules\">");
+    out.raw("<details class=\"fold\"><summary>How it works</summary><ol class=\"rules\">");
     out.raw("<li><b>Commit YIN to a meme,</b> or create one with at least 1 YIN. The YIN stays in until the round ends.</li>");
     out.fill("<li><b>Every {}, the meme with the most YIN launches.</b> The node does that by itself, with the next block.</li>", &[&round]);
     out.raw("<li><b>Everybody in it gets tokens,</b> in proportion to their YIN: half of the billion that there will ever be. ");
@@ -208,14 +208,14 @@ fn rules(out: &mut Html, v: &View, b: &Battle) {
     out.fill("<p>A launch costs {} of the meme's YIN, which burns. Another {} goes to its creator. ", &[&percent(FEE), &percent(REWARD)]);
     out.raw("A meme that never launches costs nothing but network fees.</p>");
     out.raw("<p class=\"dim\">Most memes lose their value soon after a launch. Only commit what you can lose. ");
-    out.fill("You can also <a href=\"{}/meme/picture\">add a picture to any other token</a>.</p>", &[&v.base]);
+    out.fill("You can also <a href=\"{}/meme/picture\">add a picture to any other token</a>.</p></details>", &[&v.base]);
 }
 
 fn launched(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle) {
     out.raw("<h1>Launched memes</h1><div data-live=\"launched\">");
     let list = battle::winners(memes, LISTED);
     if list.is_empty() {
-        out.raw("<p class=\"empty\">None yet. The first one launches at the end of a round, with the most YIN.</p>");
+        out.raw("<p class=\"empty\">None yet</p>");
     }
     out.raw("<ol class=\"fighters\">");
     for c in &list {
@@ -228,7 +228,7 @@ fn launched(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle) {
     }
     out.raw("</ol>");
     if b.launched as usize > LISTED {
-        out.fill("<p class=\"dim\">These are the latest {} of {}.</p>", &[&count(LISTED as u64), &count(b.launched)]);
+        out.fill("<p class=\"dim\">The latest {} of {}</p>", &[&count(LISTED as u64), &count(b.launched)]);
     }
     out.raw("</div>");
 }
@@ -269,7 +269,7 @@ fn yours(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle) {
         out.raw("</ol>");
     }
     if !some {
-        out.fill("<p class=\"empty\">Your accounts have no YIN in memes. <a href=\"{}/meme\">See the battle</a></p>", &[&v.base]);
+        out.fill("<p class=\"empty\">None yet. <a href=\"{}/meme\">See the battle</a></p>", &[&v.base]);
     }
     out.raw("</div>");
 }
@@ -386,8 +386,11 @@ fn one(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, id: u64
         out.raw("</div>");
         if !mine.is_zero() {
             let tokens = c.tokens(mine, U256::ZERO);
-            out.fill("<p class=\"dim\">For {} YIN, this account got {} {}, ", &[&number(mine, 18), &number(tokens, 18), &c.symbol]);
-            out.fill("which is {} of all.</p>", &[&of_all(tokens)]);
+            out.raw("<dl class=\"facts\">");
+            fact(out, "You got", &format!("{} {}", number(tokens, 18), c.symbol));
+            fact(out, "For", &format!("{} YIN", number(mine, 18)));
+            fact(out, "Part of all tokens", &of_all(tokens));
+            out.raw("</dl>");
         }
         out.fill("<a class=\"button main\" href=\"{}/swap?give=YIN&get={}\">Swap for {}</a></div></div>", &[&v.base, &token, &c.symbol]);
         return Some(c.name);
@@ -441,10 +444,12 @@ fn one(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, id: u64
             out.raw(DOWN).raw("</span></summary><dl class=\"facts\">");
             fact(out, "Your YIN in it", &format!("{} YIN", number(mine.wadd(more), 18)));
             fact(out, "Your part of all tokens", &of_all(tokens));
-            out.raw("</dl></details><p class=\"dim\">It gets less with every YIN that others add.</p>");
+            out.raw("</dl></details>");
         }
-        out.raw("<p class=\"warn\">Your YIN stays in until the round ends. Unless this meme launches, you can then take it back for ");
-        out.fill("{}.</p>", &[&lasts(b.open_length)]);
+        let mut words = Html::new();
+        words.fill("<p>If this meme launches, your YIN buys its tokens. If not, you can take it back in the {} after.</p>", &[&lasts(b.open_length)]);
+        words.raw("<p>Your part of the tokens gets smaller with every YIN that others add.</p>");
+        out.raw("<div class=\"warn\">Locked until the round ends.").info_with(&words).raw("</div>");
     }
     finish(out, v, &accounts, &who, [label, doing], on, w.ok().map(|w| w.act).as_ref());
     out.raw("</form></div>");
@@ -531,7 +536,7 @@ fn picture_field(out: &mut Html, file: &Option<H256>) {
         Some(f) => out.add(&picture(&Some(*f), &[0; 20], "coin")).raw("<span><b>Change the picture</b>"),
         None => out.raw("<span class=\"coin none\">").raw(PEN).raw("</span><span><b>Add a picture</b>"),
     };
-    out.raw("<small data-upload-says>PNG, JPEG, GIF or WebP. It goes to IPFS.</small></span><input type=\"file\" name=\"picture\" ");
+    out.raw("<small data-upload-says>PNG, JPEG, GIF or WebP</small></span><input type=\"file\" name=\"picture\" ");
     out.raw("accept=\"image/png,image/jpeg,image/gif,image/webp\" aria-label=\"Picture\"></label>");
     hidden(out, "image", &file.map_or(String::new(), |f| cid::show(&f)));
     out.raw("<script type=\"module\" src=\"/ui/upload.js\"></script>");
@@ -563,7 +568,11 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
     out.raw("<form class=\"desk\" enctype=\"multipart/form-data\" data-preview data-live=\"card\" data-quick");
     out.raw(if v.owner { " method=\"post\"" } else { "" }).fill(" action=\"{}\">", &[&act]);
     enter(out, on || !v.owner);
-    out.raw("<div class=\"desk-top\"><h1>Create a meme</h1>");
+    let mut words = Html::new();
+    words.fill("<p>Creating costs nothing but the network fee. Only if your meme launches, {} of all its YIN burns, and you get {}.</p>", &[&percent(FEE), &percent(REWARD)]);
+    words.fill("<p>Your first YIN stays in until {}, and can come back ", &[&if b.round_end == 0 { String::from("the round ends") } else { date(b.round_end) }]);
+    words.fill("within {} after that.</p>", &[&lasts(b.open_length)]);
+    out.raw("<div class=\"desk-top\"><h1>Create a meme</h1>").info_with(&words);
     who_acts(out, v, &accounts, &who, q);
     out.raw("</div><fieldset class=\"fields\">");
     picture_field(out, file.as_ref().unwrap_or(&None));
@@ -573,8 +582,8 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
         out.fill("placeholder=\"{}\" maxlength=\"{}\" autocomplete=\"off\"></label>", &[hint, &format!("{}", LONGEST[i])]);
     }
     out.raw("</div>");
-    out.fill("<label>Description, if you like<input name=\"about\" value=\"{}\" maxlength=\"280\" autocomplete=\"off\"></label>", &[&texts[2]]);
-    out.fill("<label>Link, if you like<input name=\"link\" value=\"{}\" maxlength=\"120\" placeholder=\"https://…\" ", &[&texts[3]]);
+    out.fill("<label>Description (optional)<input name=\"about\" value=\"{}\" maxlength=\"280\" autocomplete=\"off\"></label>", &[&texts[2]]);
+    out.fill("<label>Link (optional)<input name=\"link\" value=\"{}\" maxlength=\"120\" placeholder=\"https://…\" ", &[&texts[3]]);
     out.raw("inputmode=\"url\" autocomplete=\"off\" spellcheck=\"false\"></label></fieldset>");
     side(out, &act, &Side {
         label: "Your first YIN for it",
@@ -598,10 +607,7 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
     }
     let proposal = first.ok().map(|amount| Act::Propose { texts, image: file.ok().flatten().unwrap_or([0; 32]), amount });
     finish(out, v, &accounts, &who, [label, if on { "Create the meme" } else { label }], on, proposal.as_ref());
-    out.raw("</form><p class=\"under\">Creating costs nothing but the network fee. Only if your meme launches, ");
-    out.fill("{} of all its YIN burns, and you get {}. ", &[&percent(FEE), &percent(REWARD)]);
-    out.fill("Your first YIN stays in until {}, and can come back ", &[&if b.round_end == 0 { String::from("the round ends") } else { date(b.round_end) }]);
-    out.fill("within {} after that.</p>", &[&lasts(b.open_length)]);
+    out.raw("</form>");
 }
 
 fn propose(v: &View, q: &Fields) -> Result<Done, String> {
@@ -638,8 +644,8 @@ fn propose(v: &View, q: &Fields) -> Result<Done, String> {
     if b.round_end != 0 {
         fact(&mut facts, "YIN stays in until", &date(b.round_end));
     }
-    warning.raw("<p class=\"warn\">Nobody can change or delete the texts and the picture later, and everybody can see them. ");
-    warning.raw("Only use pictures that you may use.</p>");
+    warning.raw("<div class=\"warn\">Public, and nobody can change or delete it later.").info("This goes for the texts and the picture. Only \
+        use pictures that you may use.").raw("</div>");
     let mut form = q.only(&["from", "name", "symbol", "about", "link", "pay"]);
     if let Some(f) = &file {
         form.set("image", &cid::show(f));
@@ -714,7 +720,9 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
     out.raw("<form class=\"desk\" enctype=\"multipart/form-data\" data-preview data-live=\"card\" data-quick");
     out.raw(if v.owner { " method=\"post\"" } else { "" }).fill(" action=\"{}\">", &[&to]);
     enter(out, on || !v.owner);
-    out.raw("<div class=\"desk-top\"><h1>Picture of a token</h1>");
+    out.raw("<div class=\"desk-top\"><h1>Token picture</h1>").info("<p>Yin's registry keeps the path of one picture for each token, and \
+        wallets and exchanges can look it up there. The file itself is on IPFS.</p><p>A token's creator sets it once. While there is \
+        none, anybody else can add one for 1 YIN.</p>");
     who_acts(out, v, &accounts, &who, q);
     out.raw("</div><fieldset class=\"fields\"><label>The token's address");
     out.fill("<input name=\"token\" value=\"{}\" placeholder=\"0x…\" autocomplete=\"off\" spellcheck=\"false\"></label>", &[q.get("token")]);
@@ -731,19 +739,17 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
             out.fill("<p class=\"warn bad\">{}</p>", &[why]);
         }
         Some(Ok(Act::AsFirst { .. })) => {
-            out.raw("<p class=\"warn\">This account didn't make the token, so this costs 1 YIN, which burns. Its creator can still ");
-            out.raw("replace the picture.</p>");
+            out.raw("<div class=\"warn\">Costs 1 YIN, which burns.").info("This account didn't make the token. Its creator can still replace \
+                the picture.").raw("</div>");
         }
         Some(Ok(_)) => {
-            out.raw("<p class=\"warn\">Your account made this token. You can choose its picture once, and that is final.</p>");
+            out.raw("<p class=\"warn\">You can choose it once, and that is final.</p>");
         }
         None => {}
     }
     let act = act.and_then(|a| a.ok());
     finish(out, v, &accounts, &who, [label, if on { "Set the picture" } else { label }], on, act.as_ref());
-    out.raw("</form><p class=\"under\">Yin's registry keeps the path of one picture for each token, and wallets and exchanges can look ");
-    out.raw("it up there. The file itself is on IPFS. A token's creator sets it once. While there is none, anybody else can add one ");
-    out.raw("for 1 YIN.</p>");
+    out.raw("</form>");
 }
 
 fn set_picture(v: &View, q: &Fields) -> Result<Done, String> {

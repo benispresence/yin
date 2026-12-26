@@ -68,7 +68,7 @@ review /add "${base[@]}" -d kind=asymmetrical -d fee=3000 -d a=50 -d price=0.5 -
 text "$dir/r" | grep -q "Works From 0.25.* to 1.* YIN for 1 not-YIN" || fail "the prices are wrong"
 confirm /add
 review /add "${base[@]}" -d kind=asymmetrical -d fee=3000 -d b=10 -d low=0.7 -d high=1
-text "$dir/r" | grep -q "The price is outside of these two now" || fail "no warning about prices that are elsewhere"
+text "$dir/r" | grep -q "Earns nothing at the price now" || fail "no warning about prices that are elsewhere"
 page "${base[@]}" -d kind=asymmetrical -d fee=3000 -d a=10 -d low=0.7 -d high=1 -o /dev/null -w '%{redirect_url}' "$own/swap/add" | grep -q "takes%20only" || fail "the wrong token above the price"
 rpc yin_pools '[]' >"$dir/r"
 grep -q '"kind":"symmetrical"' "$dir/r" && grep -q '"kind":"asymmetrical"' "$dir/r" || fail "yin_pools lacks a pool"
@@ -126,7 +126,7 @@ review /take -d "from=$a" -d "which=$pool" -d part=50
 confirm /take
 review /take -d "from=$a" -d "which=$pool" -d part=100
 confirm /take
-page "$own/swap/liquidity" | grep -q "None of your accounts has any" || fail "liquidity is left"
+page "$own/swap/liquidity" | grep -q "None yet" || fail "liquidity is left"
 echo "liquidity: fees, more, a half and all of it come back"
 [ "$(page -o /dev/null -w '%{http_code}' $url/swap/add)" = 404 ] || fail "everybody sees the owner's forms"
 [ "$(page -o /dev/null -w '%{http_code}' $url/swap/pool/0x00000000000000000000000000000000000000aa)" = 404 ] || fail "a pool that isn't there"

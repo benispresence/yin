@@ -95,14 +95,14 @@ fn yield_curve(t: &Totals) -> Html {
         let label = format!("{}%", ratio / 100);
         out.fill("<text x=\"{}\" y=\"256\" class=\"{}\">{}</text>", &[&format!("{}", x(ratio)), class, &label]);
     }
-    out.raw("<text x=\"372\" y=\"280\" class=\"mid\">Ratio: the part of all possible shares that is staked</text>");
+    out.raw("<text x=\"372\" y=\"280\" class=\"mid\">Ratio</text>");
     // Wide targets for a pointer, each with its value.
     for i in 0..40u64 {
         out.fill("<rect class=\"hit\" x=\"{}\" y=\"16\" width=\"16\" height=\"220\">", &[&format!("{}", left + 16 * i)]);
         let ratio = 250 * i + 125;
         out.fill("<title>At a ratio of {}%: {}% a year</title></rect>", &[&hundredths(ratio), &hundredths(at(ratio))]);
     }
-    out.raw("</svg><details><summary>The same as a table</summary><table class=\"fit\"><thead><tr><th class=\"n\">Ratio</th>");
+    out.raw("</svg><details><summary>Table</summary><table class=\"fit\"><thead><tr><th class=\"n\">Ratio</th>");
     out.raw("<th class=\"n\">3 641 days or more</th><th class=\"n\">1 day at a time</th></tr></thead><tbody>");
     for ratio in [100, 500, 1_000, 2_000, 3_000, 5_000, 7_500, 10_000] {
         let units = whole.wmul(U256::from_u64(ratio)).div(U256::from_u64(10_000));
@@ -179,7 +179,9 @@ fn list(out: &mut Html, v: &View, q: &Fields) {
         Some(f) => f,
         None => return,
     };
-    out.raw("<h2 id=\"all\">All stakes</h2>");
+    out.raw("<div id=\"all\">").titled("h2", "All stakes", "<p><b>Yield so far</b> is what a stake has earned, as a part of its \
+        amount.</p><p><b>Yield now</b> is what today's rate comes to in 365 days, without penalties that others pay and without what \
+        validating adds.</p>").raw("</div>");
     out.fill("<div data-live=\"{}\"><p class=\"tabs\">", &[if from == u64::MAX { "stakes" } else { "none" }]);
     for (kind, to, label, many) in [
         (Which::All, "all", "All", counts.iter().sum()),
@@ -195,7 +197,7 @@ fn list(out: &mut Html, v: &View, q: &Fields) {
     let more = found.len() > LISTED;
     found.truncate(LISTED);
     if found.is_empty() {
-        out.raw("<p class=\"empty\">There are none.</p>");
+        out.raw("<p class=\"empty\">None</p>");
     } else {
         out.raw("<div class=\"scroll\"><table class=\"stakes\"><thead><tr><th class=\"n\">No.</th><th>Owner</th><th class=\"n\">Staked</th>");
         out.raw("<th class=\"n\">Worth</th><th class=\"n\">Yield so far</th><th class=\"n\">Yield now</th><th>Time</th>");
@@ -226,67 +228,74 @@ fn list(out: &mut Html, v: &View, q: &Fields) {
         let next = format!("{}", found.last().map_or(0, |x| x.record.id - 1));
         out.fill("<p class=\"pager\"><a href=\"{}/stakes?show={}&amp;from={}#all\">Older</a></p>", &[&v.base, if shown.is_empty() { "all" } else { shown }, &next]);
     }
-    out.raw("</div><p class=\"dim\">“Yield so far” is what a stake has earned, as a part of its amount. “Yield now” is what today's ");
-    out.raw("rate comes to in 365 days, without penalties that others pay and without what validating adds.</p>");
+    out.raw("</div>");
 }
 
 pub fn page(v: &View, q: &Fields) -> Html {
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Stake</h1><p class=\"lead\">Lock YIN for 1 to 5\u{202f}555 days and earn new YIN every ");
-    out.raw("day. The longer the stake, the more each day pays. The fewer who stake, the more everyone earns.</p>");
+    out.raw("<section class=\"band\">").titled("h1", "Stake", "<p>Lock YIN for 1 to 5\u{202f}555 days and earn new YIN every day.</p>\
+        <p>The longer the stake, the more each day pays. The fewer who stake, the more everyone earns.</p>");
     let t = match rpc::time_totals(v.node) {
         Some(t) => t,
         None => {
-            out.raw("<p>This network has no stakes.</p></section>");
+            out.raw("<p class=\"empty\">Not on this network</p></section>");
             return out;
         }
     };
     let mut cards = Html::new();
-    let mut card = |title: &str, big: String, small: String| {
-        cards.fill("<div class=\"card\"><h2>{}</h2><p class=\"big\">{}</p><p>{}</p></div>", &[title, &big, &small]);
+    let mut card = |title: &str, words: &'static str, big: String, small: String| {
+        cards.fill("<div class=\"card\"><h2>{}", &[title]);
+        if !words.is_empty() {
+            cards.info(words);
+        }
+        cards.fill("</h2><p class=\"big\">{}</p><p>{}</p></div>", &[&big, &small]);
     };
     let [short, long, more] = validating::yields(v, &t);
-    card("Yield now", format!("{}%", hundredths(long)), String::from("A year, for 3\u{202f}641 days or more"));
-    card("Staked", format!("{} YIN", about(t.locked, 18, 2)), format!("{} of all YIN", percent(t.locked, t.supply)));
-    card("Ratio", percent(t.next_units(), t.whole()), String::from("Of all possible shares"));
-    card("Paid for today", {
+    card("Yield now", "For stakes of 3\u{202f}641 days or more. Shorter ones earn less.", format!("{}%", hundredths(long)), String::from("A year"));
+    card("Staked", "", format!("{} YIN", about(t.locked, 18, 2)), format!("{} of all YIN", percent(t.locked, t.supply)));
+    card("Ratio", "The shares of all stakes, compared with those that there would be if all YIN were staked for the longest time.",
+        percent(t.next_units(), t.whole()), String::from("Of all shares"));
+    card("Paid today", "", {
         let paid = shares::part(t.pot(), t.active, t.active, t.whole().max(U256::ONE));
         format!("{} YIN", about(paid, 18, 2))
     }, if t.pool.is_zero() { String::from("To all who stake") } else { format!("With {} YIN from penalties", roughly(t.pool, 4)) });
-    card("Price of a share", format!("{} YIN", about(t.rate, 18, 4)), String::from("It only goes up"));
-    card("Day", count(t.today), format!("The next begins {}", date(t.time_of(t.today + 1))));
+    card("Share price", "It rises each day by what the longest stakes earned, and never falls.", format!("{} YIN", about(t.rate, 18, 4)),
+        String::from("Only goes up"));
+    card("Day", "", count(t.today), format!("Next: {}", date(t.time_of(t.today + 1))));
     out.raw("<div class=\"cards six\" data-live=\"figures\">").add(&cards).raw("</div>");
     if t.day_length != 86_400 {
-        out.fill("<p class=\"dim\">On this test network, a day takes {} seconds.</p>", &[&count(t.day_length)]);
+        out.fill("<p class=\"dim\">Practice network: a day takes {} s</p>", &[&count(t.day_length)]);
     }
     if v.owner {
         own(&mut out, v, &t);
     }
-    out.raw("<h2>The fewer who stake, the more it pays</h2>");
+    out.titled("h2", "Yield by ratio", "The fewer who stake, the more it pays: with a quarter of the ratio, everyone earns twice as \
+        much, down to a ratio of 1%.");
     // Its table would close again with each update.
     out.raw("<div data-live=\"ratio\">").add(&yield_curve(&t)).raw("</div>");
-    out.raw("<p>The ratio compares the shares of all stakes with the shares that there would be if all YIN were staked for ");
-    out.raw("the longest time. With a quarter of the ratio, everyone earns twice as much, down to a ratio of 1%.</p>");
     list(&mut out, v, q);
-    out.raw("<h2>What a new stake earns now</h2><div class=\"scroll\" data-live=\"yields\"><table class=\"fit\"><thead><tr><th>Stake</th>");
-    out.raw("<th class=\"n\">Yield in 365 days</th></tr></thead><tbody>");
-    for (label, rate) in [("For 1 day", short), ("For 3 641 days or more", long), ("The same, and validating with it", long + more)] {
-        out.fill("<tr><td>{}</td><td class=\"n\">{}%</td></tr>", &[label, &hundredths(rate)]);
-    }
-    out.raw("</tbody></table></div><p>All new coins together, for miners, validators and stakes, are at most 3.69% of all coins in 366 ");
-    out.raw("days, ");
     let (height, end) = {
         let c = v.node.chain.lock().unwrap();
         (c.head().block.header.number, c.config.transition)
     };
+    let mut words = Html::new();
+    words.raw("<p>All new coins together, for miners, validators and stakes, are at most 3.69% of all coins in 366 days");
     if height < end {
-        out.fill("once the launch is over with block {}. Until then, every block makes some more. ", &[&count(end)]);
+        words.fill(", once the launch is over with block {}. Until then, every block makes some more.</p>", &[&count(end)]);
     } else {
-        out.raw("a third for each. ");
+        words.raw(", a third for each.</p>");
     }
-    out.fill("Validating takes <a href=\"{}/{}\">a bond</a> on top.</p>", &[&v.base, if v.owner { "validating" } else { "validators" }]);
-    out.raw("<h2>Longer pays better</h2><div class=\"scroll\"><table class=\"fit\"><thead><tr><th>Stake for</th>");
-    out.raw("<th class=\"n\">Each day counts</th><th class=\"n\">One day at a time, over and over, earns at most</th>");
+    words.fill("<p>Validating takes <a href=\"{}/{}\">a bond</a> on top.</p>", &[&v.base, if v.owner { "validating" } else { "validators" }]);
+    out.raw("<div class=\"titled\"><h2>A new stake earns now</h2>").info_with(&words).raw("</div><div class=\"scroll\" data-live=\"yields\"><table class=\"fit\"><thead><tr><th>Stake</th>");
+    out.raw("<th class=\"n\">Yield in 365 days</th></tr></thead><tbody>");
+    for (label, rate) in [("1 day", short), ("3 641 days or more", long), ("The same, and validating", long + more)] {
+        out.fill("<tr><td>{}</td><td class=\"n\">{}%</td></tr>", &[label, &hundredths(rate)]);
+    }
+    out.raw("</tbody></table></div>").titled("h2", "Longer pays better", "Staking the same coins again and again never gets ahead: with \
+        each day, the price of a share rises by what the longest stakes earned, so what a stake pays out buys no more shares than it \
+        had. The last column is for days that all pay the same.");
+    out.raw("<div class=\"scroll\"><table class=\"fit\"><thead><tr><th>Stake for</th>");
+    out.raw("<th class=\"n\">Each day counts</th><th class=\"n\">Day by day earns at most</th>");
     out.raw("</tr></thead><tbody>");
     for days in LENGTHS {
         out.fill("<tr><td>{}</td><td class=\"n\">{}×</td>", &[&length(days), &units(U256::from_u64(10_000 + shares::bonus(days)), 4)]);
@@ -294,9 +303,7 @@ pub fn page(v: &View, q: &Fields) -> Html {
         let least = if days == 1 { String::from("the same") } else { format!("{}% of that", least) };
         out.fill("<td class=\"n\">{}</td></tr>", &[&least]);
     }
-    out.raw("</tbody></table></div><p>Staking the same coins again and again never gets ahead: with each day, the price ");
-    out.raw("of a share rises by what the longest stakes earned, so what a stake pays out buys no more shares than it had. ");
-    out.raw("The last column is for days that all pay the same.</p><h2>The rules</h2><ul class=\"rules\">");
+    out.raw("</tbody></table></div><details class=\"fold\"><summary>All rules</summary><ul class=\"rules\">");
     out.raw("<li>The amount makes no difference to the yield, and no computer has to run for a stake.</li>");
     out.raw("<li>Each stake is an NFT that you can sell or give away.</li>");
     out.raw("<li>A stake counts from the day after it starts. Until then, it can be taken back for free.</li>");
@@ -308,7 +315,7 @@ pub fn page(v: &View, q: &Fields) -> Html {
         &v.base,
         &crate::hex::encode(&TIME),
     ]);
-    out.raw("and the node itself ends each day.</p></section>");
+    out.raw("and the node itself ends each day.</p></details></section>");
     out
 }
 
@@ -330,11 +337,11 @@ pub fn one(v: &View, id: u64) -> Option<Html> {
     card("Staked", &format!("{} YIN", about(r.amount, 18, 4)), "", &format!("For {}", length(r.days)));
     let ended = r.ended.is_some();
     card(if ended { "Paid out" } else { "Worth now" }, &format!("{} YIN", about(back, 18, 4)), "", {
-        if ended { "To its last owner" } else { "With what it has earned" }
+        if ended { "To its last owner" } else { "With its yield" }
     });
     card("Yield so far", &yielded, mark, "Of the amount");
     if !ended {
-        card("Yield now", &yearly_now(&t, &x), "", "A year, at today's rate");
+        card("Yield now", &yearly_now(&t, &x), "", "A year");
     }
     out.raw("</div><dl class=\"facts\"><div><dt>Time</dt><dd class=\"time\">").add(&progress(&t, &x)).raw("</dd></div>");
     let owner = r.ended.as_ref().map(|e| e.owner).or(x.now.as_ref().map(|n| n.stake.owner)).unwrap_or(r.owner);
@@ -405,7 +412,7 @@ fn own(out: &mut Html, v: &View, t: &Totals) {
         }
         out.raw("</tbody></table></div>");
         if mine.iter().any(|x| x.stake.days >= crate::stake::MIN_DAYS) {
-            out.fill("<p>With a stake of 364 days or more, you can <a href=\"{}/validating\">validate</a> and earn more.</p>", &[&v.base]);
+            out.fill("<p><a href=\"{}/validating\">Earn more by validating</a></p>", &[&v.base]);
         }
     }
     out.raw("</div><h2>Start a stake</h2>");
@@ -416,7 +423,7 @@ fn own(out: &mut Html, v: &View, t: &Totals) {
     form(out, v, "/stakes/start");
     choose(out, "from", "From", &list, "");
     out.raw("<label for=\"amount\">Amount in YIN</label><input id=\"amount\" name=\"amount\" inputmode=\"decimal\" ");
-    out.raw("autocomplete=\"off\" required><label for=\"days\">Days, from 1 to 5555</label><input id=\"days\" name=\"days\" ");
+    out.raw("autocomplete=\"off\" required><label for=\"days\">Days, 1 to 5555</label><input id=\"days\" name=\"days\" ");
     out.raw("inputmode=\"numeric\" autocomplete=\"off\" value=\"364\" list=\"lengths\" required><datalist id=\"lengths\">");
     for days in LENGTHS {
         out.fill("<option value=\"{}\">", &[&format!("{}", days)]);
@@ -424,7 +431,7 @@ fn own(out: &mut Html, v: &View, t: &Totals) {
     out.raw("</datalist><button>Review</button></form>");
     let free: Vec<_> = mine.iter().filter(|x| x.stake.locked_until <= t.today).collect();
     if !free.is_empty() {
-        out.raw("<details><summary>Give a stake to somebody else</summary>");
+        out.raw("<details><summary>Give a stake away</summary>");
         form(out, v, "/stakes/give");
         out.raw("<label for=\"gid\">Stake</label><select id=\"gid\" name=\"id\">");
         for x in &free {
@@ -460,16 +467,16 @@ pub fn start(v: &View, q: &Fields) -> Result<Done, String> {
     fact(&mut facts, "Counts from", &when(&t, t.today + 1));
     fact(&mut facts, "Ends", &when(&t, t.today + 1 + days));
     fact(&mut facts, "Payout", &format!(
-        "about {} YIN a day, so {} YIN in all, if nothing else changes. When others stake too, it is less.",
+        "about {} YIN a day, {} YIN in all, if nothing else changes",
         roughly(daily, 6),
         roughly(daily.wmul(U256::from_u64(days)), 4),
     ));
     let mut warning = Html::new();
-    warning.fill("<p class=\"warn\">The coins are locked until {}. Ending it earlier costs what {} days earn. ", &[
-        &when(&t, t.today + 1 + days),
-        &count(timestake::penalty_days(days)),
-    ]);
-    warning.raw("Once it is over, collect it within 14 days, or it begins to lose coins.</p>");
+    warning.fill("<div class=\"warn\">Locked until {}. Then collect it within 14 days.", &[&when(&t, t.today + 1 + days)]);
+    let mut words = Html::new();
+    words.fill("<p>Ending it earlier costs what {} days earn, which can take part of your coins.</p>", &[&count(timestake::penalty_days(days))]);
+    words.raw("<p>If you collect it more than 14 days late, it loses a 700th for each day.</p>");
+    warning.info_with(&words).raw("</div>");
     let fields = ["from", "amount", "days"].map(|n| (n, q.get(n)));
     review_with(v, "Start this stake?", "/stakes/start", &[call], &fields, &facts, &warning)
 }
@@ -492,7 +499,7 @@ pub fn end(v: &View, q: &Fields) -> Result<Done, String> {
     let mut title = "Collect this stake?";
     if x.stake.state(t.today) == "active" {
         title = "End this stake early?";
-        warning.fill("<p class=\"warn bad\">It is over on {}. If you wait until then, there is no penalty", &[
+        warning.fill("<p class=\"warn bad\">Without a penalty from {}", &[
             &when(&t, x.stake.end()),
         ]);
         if x.back < x.stake.amount {
@@ -521,8 +528,8 @@ pub fn give(v: &View, q: &Fields) -> Result<Done, String> {
     facts.raw("<div><dt>New owner</dt><dd>").add(&v.account(&to));
     facts.fill("<code>{}</code></dd></div>", &[&crate::hex::encode0x(&to)]);
     let mut warning = Html::new();
-    warning.raw("<p class=\"warn\">The new owner gets the coins and everything they have earned. This can't be undone, and ");
-    warning.raw("if no Yin wallet made the address, the coins are lost.</p>");
+    warning.raw("<div class=\"warn bad\">This can't be undone.").info("The new owner gets the coins and everything they have earned. If \
+        no Yin wallet made the address, the coins are lost.").raw("</div>");
     let fields = ["id", "to"].map(|n| (n, q.get(n)));
     review_with(v, "Give this stake away?", "/stakes/give", &[call], &fields, &facts, &warning)
 }

@@ -15,16 +15,28 @@ if [ ! -x "$yin" ]; then
     cargo build --release
 fi
 if [ "$(uname)" = Darwin ]; then show=open; else show=xdg-open; fi
+# Somebody looks at it, so it gets colors and, in the Mac's Terminal, a dark background and
+# its own font. The window is as before when Yin stops. YIN_LOOK=plain leaves it alone.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    export CLICOLOR_FORCE=1
+    if [ "${TERM_PROGRAM:-}" = Apple_Terminal ] && [ "${YIN_LOOK:-}" != plain ]; then
+        font() { osascript -l JavaScript scripts/terminal-font.js "$(tty)" "$@" 2>/dev/null || true; }
+        before=$(font "$PWD/src/ui/fonts/DepartureMono-Regular.otf")
+        # shellcheck disable=SC2064,SC2086
+        trap "printf '\\033]110\\a\\033]111\\a\\033]112\\a'; ${before:+font $before}" EXIT
+        printf '\033]10;#f3f9fc\a\033]11;#050b14\a\033]12;#fa298f\a\033[2J\033[H'
+        export COLORFGBG="15;0"
+    fi
+fi
 opened=
+control='(http://[^[:space:]]+/ui/[0-9a-f]+)'
 "$yin" run "$@" 2>&1 | while IFS= read -r line; do
-    echo "$line"
+    printf '%s\n' "$line"
+    if [ -z "$opened" ] && [[ $line =~ $control ]]; then
+        opened=yes
+        "${BROWSER:-$show}" "${BASH_REMATCH[1]}" >/dev/null 2>&1 || echo "Open that address in your browser."
+    fi
     case $line in
-    "control this node: "*)
-        if [ -z "$opened" ]; then
-            opened=yes
-            "${BROWSER:-$show}" "${line#control this node: }" >/dev/null 2>&1 || echo "Open that address in your browser."
-        fi
-        ;;
     *"in use"*) echo "Yin seems to run already, maybe in another window." ;;
     esac
 done

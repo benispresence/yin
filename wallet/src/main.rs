@@ -16,6 +16,8 @@ mod hex;
 mod html;
 #[path = "../../src/json.rs"]
 mod json;
+#[path = "../../src/look.rs"]
+mod look;
 #[path = "../../src/meme.rs"]
 mod meme;
 #[path = "../../src/phrase.rs"]

@@ -18,6 +18,7 @@ mod validating;
 use crate::account::Address;
 use crate::html::{self, Html};
 use crate::node::Node;
+use crate::look::{icon, MARK};
 use crate::{chain, hex};
 use std::sync::Arc;
 
@@ -27,12 +28,13 @@ const SCRIPT: &str = include_str!("live.js");
 const MORPH: &str = include_str!("morph.js");
 const WALLET_SCRIPT: &str = include_str!("wallet.js");
 const UPLOAD: &str = include_str!("upload.js");
+const TIPS: &str = include_str!("tips.js");
 
 pub struct Reply {
     pub status: &'static str,
     pub kind: &'static str,
     pub location: Option<String>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 /// A page: its title and what is in it. None if there is no such thing.
@@ -202,13 +204,16 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     p.raw("<meta name=\"color-scheme\" content=\"light dark\">");
     p.fill("<title>{} – Yin</title>", &[title]);
     p.raw("<link rel=\"icon\" href=\"/ui/mark.svg\"><link rel=\"stylesheet\" href=\"/ui/style.css\">");
-    p.raw("<script type=\"module\" src=\"/ui/live.js\"></script></head><body><header class=\"top\"><div class=\"in\">");
-    p.fill("<a class=\"brand\" href=\"{}/\">", &[&v.base]).raw(MARK);
+    p.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"/ui/fonts/wide.woff2\">");
+    p.raw("<script type=\"module\" src=\"/ui/live.js\"></script><script type=\"module\" src=\"/ui/tips.js\"></script>");
+    p.fill("</head><body><header class=\"top\"><a class=\"brand\" href=\"{}/\">", &[&v.base]).raw(MARK);
     p.raw("Yin</a>");
     if name != "mainnet" {
         p.fill("<span class=\"net\">{} network</span>", &[&name]);
     }
-    p.raw("<nav>");
+    p.fill("<form class=\"find\" action=\"{}/search\" role=\"search\">", &[&v.base]).raw(icon("search"));
+    p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction or address\" autocomplete=\"off\" ");
+    p.raw("spellcheck=\"false\"></form></header><nav class=\"rail\">");
     let first = path.split('/').nth(1).unwrap_or("");
     let here = match first {
         "block" => "blocks",
@@ -216,55 +221,65 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
         "validators" if v.owner => "validating",
         other => other,
     };
-    let mut link = |to: &str, label: &str| {
+    let mut link = |to: &str, label: &str, picture: &str| {
         let current = if here == to { "page" } else { "false" };
-        p.fill("<a href=\"{}/{}\" aria-current=\"{}\">{}</a>", &[&v.base, to, current, label]);
+        p.fill("<a href=\"{}/{}\" aria-current=\"{}\">", &[&v.base, to, current]).raw(icon(picture));
+        p.fill("<span>{}</span></a>", &[label]);
     };
     if v.owner {
-        link("node", "My node");
-        link("accounts", "Accounts");
-        link("mining", "Mining");
-        link("validating", "Validating");
-        link("network", "Network");
+        link("node", "My node", "node");
+        link("accounts", "Accounts", "accounts");
+        link("mining", "Mining", "mining");
+        link("validating", "Validating", "validating");
+        link("network", "Network", "network");
     }
-    link("", "Explorer");
+    link("", "Explorer", "search");
     if !v.owner {
-        link("blocks", "Blocks");
+        link("blocks", "Blocks", "block");
     }
-    link("swap", "Swap");
-    link("meme", "Meme");
-    link("stakes", "Stake");
+    link("swap", "Swap", "swap");
+    link("meme", "Meme", "meme");
+    link("stakes", "Stake", "stake");
     if !v.owner {
-        link("validators", "Validators");
+        link("validators", "Validators", "validating");
     }
-    link("consensus", "Consensus");
-    p.fill("</nav><form class=\"find\" action=\"{}/search\" role=\"search\">", &[&v.base]);
-    p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction or address\" autocomplete=\"off\" ");
-    p.raw("spellcheck=\"false\"></form></div></header><main>");
+    link("consensus", "Consensus", "consensus");
+    p.raw("</nav><main>");
     for (field, class) in [("done", "good"), ("problem", "bad")] {
         if !said.get(field).is_empty() {
             p.fill("<p class=\"said {}\" role=\"status\">{}</p>", &[class, said.get(field)]);
         }
     }
     p.add(main);
-    p.raw("</main><footer><div class=\"in\">");
+    p.raw("</main><footer>");
     p.fill("<span>{}</span><a href=\"/openrpc.json\">JSON-RPC methods</a>", &[crate::rpc::VERSION]);
-    p.raw("</div></footer></body></html>");
+    p.raw("</footer></body></html>");
     p.show()
 }
 
-/// Half a black stone and half a white one.
-const MARK: &str = "<svg class=\"mark\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"7\" \
-    fill=\"#dfae55\"/><circle cx=\"16\" cy=\"16\" r=\"11\" fill=\"#fbfaf6\"/><path d=\"M16 5a11 11 0 0 0 0 22z\" \
-    fill=\"#15150f\"/></svg>";
-
 fn found(kind: &'static str, body: String) -> Reply {
-    Reply { status: "200 OK", kind, location: None, body }
+    Reply { status: "200 OK", kind, location: None, body: body.into_bytes() }
 }
 
 fn go(to: String) -> Reply {
-    Reply { status: "303 See Other", kind: "text/plain", location: Some(to), body: String::new() }
+    Reply { status: "303 See Other", kind: "text/plain", location: Some(to), body: Vec::new() }
 }
+
+/// The fonts of the pages. fonts/LICENSE says whose they are.
+fn font(name: &str) -> Option<Reply> {
+    let body = match name {
+        "wide.woff2" => include_bytes!("fonts/wide.woff2").to_vec(),
+        "mono.woff2" => include_bytes!("fonts/mono.woff2").to_vec(),
+        "tech.woff2" => include_bytes!("fonts/tech.woff2").to_vec(),
+        "serif.woff2" => include_bytes!("fonts/serif.woff2").to_vec(),
+        "LICENSE" => return Some(found("text/plain; charset=utf-8", String::from(include_str!("fonts/LICENSE")))),
+        _ => return None,
+    };
+    Some(Reply { status: "200 OK", kind: FONT, location: None, body })
+}
+
+/// Fonts are the only thing here that browsers may keep.
+pub const FONT: &str = "font/woff2";
 
 /// Splits the owner's prefix off a path. None if the secret is wrong.
 fn owner_path<'p>(node: &Node, path: &'p str) -> Option<(String, &'p str)> {
@@ -299,10 +314,14 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
         "/ui/morph.js" => return found("text/javascript; charset=utf-8", String::from(MORPH)),
         "/ui/wallet.js" => return found("text/javascript; charset=utf-8", String::from(WALLET_SCRIPT)),
         "/ui/upload.js" => return found("text/javascript; charset=utf-8", String::from(UPLOAD)),
+        "/ui/tips.js" => return found("text/javascript; charset=utf-8", String::from(TIPS)),
         "/ui/mark.svg" => {
             return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
         }
         _ => {}
+    }
+    if let Some(r) = path.strip_prefix("/ui/fonts/").and_then(font) {
+        return r;
     }
     let (base, path, owner) = match owner_path(node, path) {
         Some((base, "")) => return go(format!("{}/node", base)),
@@ -324,10 +343,9 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
         Some((title, main)) => found("text/html; charset=utf-8", layout(&v, &title, path, &main, &fields)),
         None => {
             let mut main = Html::new();
-            main.raw("<section class=\"band\"><h1>Nothing here</h1>");
-            main.raw("<p>This node knows no such block, transaction, address or page. If it is new, ");
-            main.raw("the node may not have it yet.</p></section>");
-            let body = layout(&v, "Nothing here", path, &main, &fields);
+            main.raw("<section class=\"band\">").titled("h1", "Nothing here", "This node knows no such block, \
+                transaction, address or page. If it is new, the node may not have it yet.").raw("</section>");
+            let body = layout(&v, "Nothing here", path, &main, &fields).into_bytes();
             Reply { status: "404 Not Found", kind: "text/html; charset=utf-8", location: None, body }
         }
     }
@@ -342,7 +360,7 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
                 status: "403 Forbidden",
                 kind: "text/plain; charset=utf-8",
                 location: None,
-                body: String::from("Open the address that the node printed when it started."),
+                body: b"Open the address that the node printed when it started.".to_vec(),
             };
         }
     };

@@ -77,7 +77,8 @@ const run = (f, ...args) =>
     socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
   });
 const text = () => run(() => document.getElementById("app").innerText);
-const shows = (what, seconds) => until(async () => (await text()).includes(what), `"${what}" on the screen`, seconds);
+// Some labels are in capitals on the screen only.
+const shows = (what, seconds) => until(async () => (await text()).toLowerCase().includes(what.toLowerCase()), `"${what}" on the screen`, seconds);
 const press = async (name, value) => {
   const button = `button[data-do="${name}"]${value === undefined ? "" : `[data-value="${value}"]`}`;
   await until(() => run((b) => Boolean(document.querySelector(b)), button), button);
@@ -274,6 +275,9 @@ try {
   await fill("unlock", { password });
   await shows("Lent a stake", 40);
   check(true, "the password opens it, and nothing is lost");
+  const fonts = () => run(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")));
+  await until(async () => ((has) => ["Yin Wide", "Yin Mono", "Yin Tech"].every((f) => has.includes(f)))(await fonts()), "Yin's fonts");
+  check(true, "the screens are in Yin's fonts");
   const fits = await run(() => document.documentElement.scrollWidth <= innerWidth);
   check(fits, "nothing scrolls sideways");
   const errors = shell("logcat", "-d", "-s", "chromium:E", "AndroidRuntime:E").split("\n").filter((l) => !l.startsWith("-----"));

@@ -47,7 +47,8 @@ public final class MainActivity extends Activity {
     private static final String HOST = "wallet.yin.invalid";
     private static final int MOST = 16 << 20;
     private static final Map<String, String> TYPES = Map.of(
-            "html", "text/html", "css", "text/css", "js", "text/javascript", "wasm", "application/wasm");
+            "html", "text/html", "css", "text/css", "js", "text/javascript", "wasm", "application/wasm",
+            "woff2", "font/woff2");
 
     /**
      * What stays when Android makes the window anew, as it does when dark mode
@@ -189,7 +190,7 @@ public final class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             String path = request.getUrl().getPath();
-            if (HOST.equals(request.getUrl().getHost()) && path != null && path.matches("/[a-z_]+\\.[a-z]+")) {
+            if (HOST.equals(request.getUrl().getHost()) && path != null && path.matches("/(fonts/)?[a-z_]+\\.[a-z0-9]+")) {
                 String type = TYPES.get(path.substring(path.indexOf('.') + 1));
                 try {
                     return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, held.window.getAssets().open("page" + path));

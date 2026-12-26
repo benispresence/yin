@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="page">#ffffff</color>
-    <color name="header">#15150f</color>
-    <color name="kaya">#dfae55</color>
+    <color name="page">#f4fafd</color>
+    <color name="header">#050b14</color>
     <bool name="light">true</bool>
     <style name="Wallet" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>

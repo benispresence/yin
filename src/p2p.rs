@@ -11,6 +11,7 @@ use crate::images;
 use crate::ipfs;
 use crate::node::{spawn, Node};
 use crate::rlp::{self, Item};
+use crate::term;
 use crate::trie::H256;
 use crate::tx::Tx;
 use crate::u256::U256;
@@ -321,7 +322,7 @@ fn serve(node: &Arc<Node>, mut stream: TcpStream, dialed: Option<String>) -> End
         peers.push(peer.clone());
     }
     let start = now();
-    println!("peer {} connected", address);
+    term::event(&format!("peer {} connected", address));
     if !calls {
         if let Some(k) = node.addresses.lock().unwrap().get_mut(&address) {
             k.open = true;
@@ -341,13 +342,13 @@ fn serve(node: &Arc<Node>, mut stream: TcpStream, dialed: Option<String>) -> End
     greet(node, &peer, &hello);
     while let Some((kind, item)) = read_message(&mut stream) {
         if handle(node, &peer, kind, &item).is_none() {
-            println!("peer {} broke the protocol", address);
+            term::event(&format!("peer {} broke the protocol", address));
             break;
         }
     }
     peer.close();
     node.peers.lock().unwrap().retain(|p| p.id != peer.id);
-    println!("peer {} disconnected", address);
+    term::event(&format!("peer {} disconnected", address));
     End::Served(now().saturating_sub(start))
 }
 
@@ -432,7 +433,7 @@ fn handle(node: &Node, peer: &Peer, kind: u8, item: &Item) -> Option<()> {
             }
             if fresh {
                 let height = node.chain.lock().unwrap().head().block.header.number;
-                println!("synced to block {}", height);
+                term::event(&format!("synced to block {}", height));
             }
             // A batch may hold only blocks that are known already, if this node
             // has seen the peer's fork before, and big blocks make it short. So
@@ -491,7 +492,7 @@ fn handle(node: &Node, peer: &Peer, kind: u8, item: &Item) -> Option<()> {
 
 /// An invalid block ends the connection, unless the clocks may be to blame.
 fn tolerate(node: &Node, peer: &Peer, why: &str) -> Option<()> {
-    println!("peer {} sent a block that was refused: {}", peer.address, why);
+    term::event(&format!("peer {} sent a block that was refused: {}", peer.address, why));
     if why == TOO_OLD && !node.is_astray.swap(true, Ordering::SeqCst) {
         node.note(String::from(
             "Another node has a heavier chain that left this one's more than 1,024 blocks ago, so this node can't change \

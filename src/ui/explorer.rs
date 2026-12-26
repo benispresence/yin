@@ -113,7 +113,7 @@ fn board(v: &View, head: u64) -> Html {
                 out.fill("<a href=\"{}/block/{}\">", &[&v.base, &number]);
                 out.fill("<circle class=\"{}\" cx=\"{}\" cy=\"{}\" r=\"9.2\"/>", &[stone(&e), &at[0], &at[1]]);
                 if n == head {
-                    out.fill("<circle class=\"last\" cx=\"{}\" cy=\"{}\" r=\"3.4\"/>", &[&at[0], &at[1]]);
+                    out.fill("<circle class=\"last\" cx=\"{}\" cy=\"{}\" r=\"5\"/>", &[&at[0], &at[1]]);
                 }
                 out.fill("<title>Block {}: {}</title></a>", &[&count(n), kind_name(&e)]);
             }
@@ -140,7 +140,7 @@ fn countdown(v: &View, head: u64, last: u64, validators: bool) -> Html {
     let now = crate::chain::now_ms();
     let mut out = Html::new();
     if head == 0 && last * 1000 > now {
-        out.raw("<p class=\"next\">The first block can come in ");
+        out.raw("<p class=\"next\">First block in ");
         out.fill("<b role=\"timer\" data-left=\"{}\" data-late=\"no time\">", &[&format!("{}", last * 1000 - now)]);
         let minutes = (last * 1000 - now).div_ceil(60_000);
         out.fill("{} d {} h {} min</b></p>", &[minutes / 1440, minutes / 60 % 24, minutes % 60].map(|n| format!("{}", n)).each_ref().map(|s| s.as_str()));
@@ -181,33 +181,38 @@ pub fn hero(v: &View) -> Html {
     };
     let h = &head.block.header;
     let mut out = Html::new();
-    out.raw("<section class=\"kaya-band\" data-live=\"hero\"><div class=\"in hero\"><div>");
+    out.raw("<section class=\"hero-band\" data-live=\"hero\"><div class=\"in hero\"><div>");
     out.fill("<h1>Block <a href=\"{}/block/{}\">{}</a></h1>", &[&v.base, &format!("{}", h.number), &count(h.number)]);
     let active_now = active > 0 && !silent;
     out.add(&countdown(v, h.number, h.timestamp, active_now));
     if h.number == 0 && h.timestamp > v.now {
-        out.fill("<p class=\"lead\">Yin begins on {}.</p>", &[&date(h.timestamp)]);
+        out.fill("<p class=\"lead\">{}</p>", &[&date(h.timestamp)]);
     } else if h.number == 0 {
-        out.raw("<p class=\"lead\">Nobody has made a block yet.</p>");
+        out.raw("<p class=\"lead\">No block yet</p>");
     } else {
-        out.fill("<p class=\"lead\">{} {}. ", &[kind_name(&head), &ago(h.timestamp, v.now)]);
-        out.fill("Everything up to block {} is final.</p>", &[&count(last_final)]);
+        out.fill("<p class=\"lead\">{} {}</p>", &[kind_name(&head), &ago(h.timestamp, v.now)]);
     }
     if silent {
-        out.raw("<p>No validator is at work, so miners make every block. Nothing new becomes final until enough validators are back.</p>");
+        out.raw("<div class=\"quiet-now\">No validators at work").info("Miners make every block for now. Nothing new becomes \
+            final until validators with two thirds of the bonds are back.").raw("</div>");
     }
     out.raw("<dl class=\"figures\">");
-    for (label, value) in [
-        ("Staked blocks at this height", percent(share)),
-        ("Validators", count(active as u64)),
-        ("Base fee", gwei(base_fee)),
-        ("Waiting transactions", count(waiting as u64)),
+    for (label, value, words) in [
+        ("Final", count(last_final), "The last block that can't be undone, unless validators lose a third of all bonds."),
+        ("Staked blocks", percent(share), "How many of the blocks at this height are staked. All others are mined. It grows to half."),
+        ("Validators", count(active as u64), ""),
+        ("Base fee", gwei(base_fee), "What each unit of gas costs at least in the next block. This part of a fee is burned."),
+        ("Waiting", count(waiting as u64), "Transactions that no block has yet."),
     ] {
-        out.fill("<div><dt>{}</dt><dd>{}</dd></div>", &[label, &value]);
+        out.fill("<div><dt>{} ", &[label]);
+        if !words.is_empty() {
+            out.info(words);
+        }
+        out.fill("</dt><dd>{}</dd></div>", &[&value]);
     }
     out.raw("</dl></div><figure>").add(&board(v, h.number));
     out.raw("<figcaption><span><i class=\"key black\"></i>Mined</span><span><i class=\"key white\"></i>Staked</span>");
-    out.raw("<span><i class=\"key last\"></i>Latest</span><span><i class=\"key next\"></i>Next, as scheduled</span>");
+    out.raw("<span><i class=\"key last\"></i>Latest</span><span><i class=\"key next\"></i>Next</span>");
     out.raw("</figcaption></figure></div></section>");
     out
 }
@@ -237,7 +242,7 @@ fn home(v: &View) -> (String, Html) {
     }
     list.truncate(10);
     if list.is_empty() {
-        out.raw("<p class=\"empty\">There are no transactions in the recent blocks.</p>");
+        out.raw("<p class=\"empty\">None in the recent blocks</p>");
     } else {
         out.add(&tx_rows(v, &list, None));
     }
@@ -380,14 +385,15 @@ fn block(v: &View, which: &str) -> Page {
         out.fill("<a href=\"{}/block/{}\">Block {}</a>", &[&v.base, &format!("{}", n), &count(n)]);
     }
     out.fill("</p><h1><i class=\"key big {}\"></i>Block {}</h1>", &[stone(&e), &count(h.number)]);
-    let state = if !canonical {
-        "This block is not on the chain: another one won its height."
+    let (state, class, words) = if !canonical {
+        ("Not on the chain", "late", "Another block won this height.")
     } else if h.number <= last_final {
-        "Final: it can't be undone unless a third of the bonds are burned."
+        ("Final", "on", "It can't be undone, unless validators lose a third of all bonds.")
     } else {
-        "Not final yet."
+        ("Not final yet", "", "Validators have to vote on it first.")
     };
-    out.fill("<p class=\"lead\">{}</p><dl class=\"facts\">", &[state]);
+    out.fill("<div class=\"titled\"><span class=\"state {}\">{}</span>", &[class, state]).info(words);
+    out.raw("</div><dl class=\"facts\">");
     let made = match (h.number, h.is_stake()) {
         (0, _) => String::from("Part of the program"),
         (_, false) => format!("Mined at difficulty {}", units(h.difficulty, 0)),
@@ -399,10 +405,10 @@ fn block(v: &View, which: &str) -> Page {
         let new = about(e.reward, 18, 6);
         if h.is_stake() {
             row(&mut out, "Tips to", &v.account(&h.coinbase));
-            row(&mut out, "New coins", &plain(&format!("{} YIN for all who validate and vote", new)));
+            row(&mut out, "New coins", plain(&format!("{} YIN", new)).info("For all who validate and vote, by their shares."));
         } else {
             row(&mut out, "Reward to", &v.account(&h.coinbase));
-            row(&mut out, "New coins", &plain(&format!("{} YIN, and it gets the tips", new)));
+            row(&mut out, "New coins", plain(&format!("{} YIN", new)).info("The miner gets these and the tips."));
         }
     }
     let used = format!("{} of {}", count(h.gas_used), count(h.gas_limit));
@@ -499,7 +505,7 @@ fn transaction(v: &View, hash: &H256) -> Page {
         out.fill("in <a href=\"{}/block/{}\">block {}</a>, ", &[&v.base, &format!("{}", n), &count(n)]);
         out.fill("{}.</p>", &[&ago(e.block.header.timestamp, v.now)]);
     } else {
-        out.raw("<p class=\"lead\" data-live=\"wait\">Waiting for a block.</p>");
+        out.raw("<p class=\"lead\" data-live=\"wait\">Waiting for a block</p>");
     }
     let (to, value, input) = tx.main_call();
     out.raw("<dl class=\"facts\">");
@@ -549,8 +555,8 @@ fn transaction(v: &View, hash: &H256) -> Page {
     row(&mut out, "Nonce", &plain(&count(tx.nonce)));
     row(&mut out, "Data", &bytes_view(input));
     row(&mut out, "Hash", &code(&tx.hash));
-    out.raw("</dl><h2>Frames</h2><p>A transaction is a list of frames: first the signatures, then the approval to pay, ");
-    out.raw("then what it does.</p><div class=\"scroll\"><table><thead><tr><th>Frame</th><th>Target</th>");
+    out.raw("</dl>").titled("h2", "Frames", "The parts of a transaction: the signatures, the approval to pay, and what it does.");
+    out.raw("<div class=\"scroll\"><table><thead><tr><th>Frame</th><th>Target</th>");
     out.raw("<th class=\"n\">Gas</th><th>Result</th><th>Data</th></tr></thead><tbody>");
     for (i, f) in tx.frames.iter().enumerate() {
         out.fill("<tr><td>{}</td><td>", &[frame_name(tx, i)]);
@@ -613,14 +619,14 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
         }
         row(&mut out, "Code", &bytes_view(&account.code));
     } else {
-        let key = if keyed {
-            "A leanSPHINCS key that it moved to"
+        let (key, words) = if keyed {
+            ("leanSPHINCS, changed", "This account has moved to a new key. No quantum computer can break it.")
         } else if account.nonce > 0 {
-            "The leanSPHINCS key that its address is the hash of"
+            ("leanSPHINCS", "The address is the hash of this key. No quantum computer can break it.")
         } else {
-            "Nobody has shown one yet. If no Yin wallet made this address, coins sent here are lost."
+            ("Not shown yet", "This account has never sent anything. If no Yin wallet made the address, coins sent here are lost.")
         };
-        row(&mut out, "Key", &plain(key));
+        row(&mut out, "Key", plain(key).info(words));
     }
     for b in rpc::bonds_of(v.node, a).iter().take(20) {
         let mut line = Html::new();
@@ -642,7 +648,7 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     }
     out.raw("</dl><h2>Transactions</h2>");
     if found.list.is_empty() {
-        out.raw("<p class=\"empty\">None in the blocks that were searched.</p>");
+        out.raw("<p class=\"empty\">None in the blocks that were searched</p>");
     } else {
         out.add(&tx_rows(v, &found.list, Some(a)));
     }
@@ -668,14 +674,14 @@ fn validators(v: &View, q: &Fields) -> (String, Html) {
     };
     let total = U256::from_u128(head.set.bond);
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Validators</h1>");
-    out.fill("<p class=\"lead\">{} are active, with {} YIN in bonds. There is no limit on how many can be.</p>", &[
+    out.raw("<section class=\"band\">").titled("h1", "Validators", "They propose and vote on staked blocks. It takes a stake of \
+        364 days or more, and a bond of a quarter of it, which is at least 32 YIN. There is no limit on how many there can be.");
+    out.fill("<p class=\"lead\">{} active, {} YIN in bonds</p>", &[
         &count(head.set.len() as u64),
         &about(total, 18, 2),
     ]);
     if all == 0 {
-        out.raw("<p>Nobody validates yet, so miners make every block. It takes a stake of 364 days or more, and a ");
-        out.raw("bond of a quarter of it, which is at least 32 YIN.</p></section>");
+        out.raw("<p class=\"empty\">None yet: miners make every block</p></section>");
         return (String::from("Validators"), out);
     }
     out.raw("<div class=\"scroll\"><table><thead><tr><th class=\"n\">Number</th><th>Operator</th><th class=\"n\">Bonds</th>");
@@ -686,7 +692,7 @@ fn validators(v: &View, q: &Fields) -> (String, Html) {
         let bond = U256::from_u128(x.bond);
         let part = if on { bond.wmul(U256::from_u64(1_000_000)).div(total).sat_u64() } else { 0 };
         let state = if x.slashed != 0 {
-            "Slashed: its bonds are burned"
+            "Slashed"
         } else if on {
             "Active"
         } else if x.until <= today {
@@ -760,14 +766,15 @@ fn consensus(v: &View) -> (String, Html) {
     let (justified, active) = (head.finality.justified.number, head.set.len());
     let n = head.block.header.number;
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>From work to stake</h1><p class=\"lead\">");
+    out.raw("<section class=\"band\">").titled("h1", "From work to stake", "Yin began with mined blocks only. The share of staked \
+        blocks grows with every block, until it is half.");
     if n >= t {
-        out.raw("The transition is over: every second block is staked.</p>");
+        out.raw("<p class=\"lead\">Half and half</p>");
     } else {
-        out.fill("The share of staked blocks grows with every block. In {} blocks, it is half.</p>", &[&count(t - n)]);
+        out.fill("<p class=\"lead\">Half in {} blocks</p>", &[&count(t - n)]);
     }
     out.raw("<div data-live=\"curve\">").add(&curve(n, t)).raw("</div>");
-    out.raw("<details><summary>The same as a table</summary><table><thead><tr><th class=\"n\">Block</th>");
+    out.raw("<details><summary>Table</summary><table><thead><tr><th class=\"n\">Block</th>");
     out.raw("<th class=\"n\">Share of staked blocks</th><th class=\"n\">Staked blocks so far</th></tr></thead><tbody>");
     for i in 0..=10u64 {
         let at = (t as u128 * i as u128 / 10) as u64;
@@ -777,7 +784,7 @@ fn consensus(v: &View) -> (String, Html) {
     }
     out.raw("</tbody></table></details><h2>What comes next</h2>");
     if active == 0 {
-        out.raw("<p>Nobody validates yet. Until someone does, miners make the staked blocks too.</p>");
+        out.raw("<p class=\"dim\">No validators yet: miners make these too</p>");
     }
     out.raw("<p class=\"line-of-stones\" data-live=\"next\">");
     for i in 1..=38u64 {
@@ -785,22 +792,25 @@ fn consensus(v: &View) -> (String, Html) {
         let words = format!("Block {}: {}", count(n + i), if staked { "staked" } else { "mined" });
         out.fill("<i class=\"key {}\" title=\"{}\"></i>", &[if staked { "white" } else { "black" }, &words]);
     }
-    out.raw("</p><h2>Finality</h2><dl class=\"facts\" data-live=\"final\">");
+    let every = crate::rules::epoch_blocks(active as u64);
+    let mut words = Html::new();
+    words.fill("<p>Validators vote every {} blocks, and less often when there are more than 1 023 of them.</p>", &[&count(every)]);
+    words.raw("<p>A block is final once two thirds of the bonds have voted twice in a row. To undo it, validators with a third of ");
+    words.raw("the bonds would have to lose them.</p>");
+    out.raw("</p><div class=\"titled\"><h2>Finality</h2>").info_with(&words).raw("</div>");
+    out.raw("<dl class=\"facts\" data-live=\"final\">");
     row(&mut out, "Final up to", &plain(&format!("Block {}", count(last_final))));
     row(&mut out, "Justified up to", &plain(&format!("Block {}", count(justified))));
     row(&mut out, "Validators", &plain(&count(active as u64)));
     if active > 0 {
-        row(&mut out, "Missed staked blocks go to miners", &plain(&match wait {
-            0 => String::from("At once, as validators are silent"),
+        row(&mut out, "Miners step in", plain(&match wait {
+            0 => String::from("At once"),
             s => format!("After {} s", s),
-        }));
+        }).info("How long miners wait before they make a staked block that didn't come. With each one missed, they wait less."));
     }
     row(&mut out, "Time between blocks", &plain(&format!("{} s on average", slot)));
     row(&mut out, "Mining difficulty", &plain(&units(head.work, 0)));
-    let every = crate::rules::epoch_blocks(active as u64);
-    out.fill("</dl><p>Validators vote every {} blocks, and less often when there are more than 1 023 of them. ", &[&count(every)]);
-    out.raw("A block is final once two thirds of the bonds have voted twice in a row. To undo it, validators with a third ");
-    out.raw("of the bonds would have to lose them.</p></section>");
+    out.raw("</dl></section>");
     (String::from("Consensus"), out)
 }
 
@@ -809,7 +819,7 @@ fn pending(v: &View) -> (String, Html) {
     list.sort_by(|a, b| b.tip.cmp(&a.tip).then(a.hash.cmp(&b.hash)));
     let mut out = Html::new();
     out.raw("<section class=\"band\"><h1>Waiting transactions</h1><div data-live=\"pending\">");
-    out.fill("<p class=\"lead\">{} wait for a block.</p>", &[&count(list.len() as u64)]);
+    out.fill("<p class=\"lead\">{}</p>", &[&count(list.len() as u64)]);
     if !list.is_empty() {
         out.raw("<div class=\"scroll\"><table><thead><tr><th>Transaction</th><th>From</th><th class=\"n\">Nonce</th>");
         out.raw("<th class=\"n\">Amount</th><th class=\"n\">Tip</th></tr></thead><tbody>");

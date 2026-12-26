@@ -2,6 +2,7 @@
 // in ../src. The same page runs in the browser extension and in the Android app.
 import { askNode, loadCore } from "./core.js";
 import { morph } from "./morph.js";
+import "./tips.js";
 
 const phone = window.YinPhone; // the Android app's side, see android/
 const place = document.getElementById("app");

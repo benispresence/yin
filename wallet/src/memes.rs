@@ -122,15 +122,17 @@ pub fn list(app: &App, out: &mut Html) {
         }
     };
     if b.open > app.now {
-        out.fill("<p class=\"warn\">YIN can be taken back for another {} from memes that haven\u{2019}t launched.</p>", &[&left(b.open - app.now)]);
+        out.fill("<p class=\"warn\">YIN can be taken back for another {}</p>", &[&left(b.open - app.now)]);
     }
     if !app.seen.mine.is_empty() {
         out.raw("<h2>Yours</h2>");
         rows(app, out, &app.seen.mine, true);
     }
-    out.fill("<h2>Round {}</h2><p class=\"dim\">The meme with the most YIN launches {}.</p>", &[&count(b.round), &when(b, app.now)]);
+    out.fill("<div class=\"titled\"><h2>Round {}</h2>", &[&count(b.round)]).info("The meme with the most YIN launches. All others can be \
+        taken back in the days after.");
+    out.fill("</div><p class=\"dim\">Launches {}</p>", &[&when(b, app.now)]);
     if b.list.is_empty() {
-        out.raw("<p>No meme has any YIN yet.</p>");
+        out.raw("<p class=\"dim\">No memes yet</p>");
     }
     rows(app, out, &b.list, false);
 }
@@ -181,7 +183,8 @@ pub fn one(app: &App, id: u64, out: &mut Html) {
     if !m.mine.is_zero() && b.open > app.now {
         out.fill("<button class=\"plain\" data-do=\"back\">Take back {} YIN</button>", &[&units(m.mine, 18)]);
     } else {
-        out.raw("<p class=\"dim\">Your YIN stays in until the round ends. Unless this meme launches, you can take it back in the days after.</p>");
+        out.raw("<div class=\"titled\"><span class=\"dim\">Locked until the round ends</span>").info("Your YIN stays in until the round ends. \
+            Unless this meme launches, you can take it back in the days after.").raw("</div>");
     }
 }
 
@@ -220,8 +223,8 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
             if *image != [0; 32] {
                 file(out, image);
             }
-            warning.raw("<p class=\"warn\">Nobody can change this later. The YIN stays in until the round ends. If the meme doesn\u{2019}t ");
-            warning.raw("launch then, you can take it back in the days after.</p>");
+            warning.raw("<div class=\"warn\">Nobody can change this later.").info("The YIN stays in until the round ends. If the meme \
+                doesn\u{2019}t launch then, you can take it back in the days after.").raw("</div>");
         }
         Act::Commit { id, .. } => {
             fact(out, "Meme", &name(*id));
@@ -231,8 +234,8 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
                     fact(out, "Stays in", &format!("until {}", date(*end)));
                 }
             }
-            warning.raw("<p class=\"warn\">If this meme launches, the YIN is spent for its tokens, which may lose their value. If not, ");
-            warning.raw("you can take it back in the days after the round.</p>");
+            warning.raw("<div class=\"warn\">Buys tokens that may lose their value.").info("This happens if the meme launches. If not, you can \
+                take the YIN back in the days after the round.").raw("</div>");
         }
         Act::TakeBack { id, .. } => fact(out, "Meme", &name(*id)),
         Act::SetImage { id, image } => {
@@ -246,7 +249,7 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
     }
     match act {
         Act::SetImage { .. } | Act::AsCreator { .. } => {
-            warning.raw("<p class=\"warn\">This is final: nobody can change the picture later.</p>");
+            warning.raw("<p class=\"warn\">Nobody can change the picture later.</p>");
         }
         Act::AsFirst { .. } => {
             warning.raw("<p class=\"warn\">The 1 YIN burns. The token\u{2019}s creator can still replace the picture.</p>");

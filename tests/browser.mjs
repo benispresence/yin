@@ -50,7 +50,8 @@ export const keep = async (p, name) => {
   await p.screenshot({ path: path.join(process.env.SHOTS, `${String(++shot).padStart(2, "0")}-${name}.png`) });
 };
 export const text = (p) => p.$eval("#app", (e) => e.innerText);
-export const shows = (p, what, seconds) => until(async () => (await text(p)).includes(what), `"${what}" on the screen`, seconds);
+// Some labels are in capitals on the screen only.
+export const shows = (p, what, seconds) => until(async () => (await text(p)).toLowerCase().includes(what.toLowerCase()), `"${what}" on the screen`, seconds);
 export const press = async (p, name, value) => {
   const button = `button[data-do="${name}"]${value === undefined ? "" : `[data-value="${value}"]`}`;
   await p.waitForSelector(button, { timeout: 10000 });

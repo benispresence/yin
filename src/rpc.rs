@@ -2105,8 +2105,8 @@ fn write_file(stream: &mut TcpStream, node: &Node, r: &Request) -> bool {
 fn write_page(stream: &mut TcpStream, r: ui::Reply, close: bool) -> bool {
     let place = r.location.map_or(String::new(), |l| format!("Location: {}\r\n", l));
     let head = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; \
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: {}\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; \
          connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\
          Referrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\nConnection: {}\r\n\r\n",
@@ -2114,10 +2114,11 @@ fn write_page(stream: &mut TcpStream, r: ui::Reply, close: bool) -> bool {
         r.kind,
         r.body.len(),
         place,
+        if r.kind == ui::FONT { "public, max-age=86400" } else { "no-store" },
         if close { "close" } else { "keep-alive" }
     );
     let mut out = head.into_bytes();
-    out.extend_from_slice(r.body.as_bytes());
+    out.extend_from_slice(&r.body);
     stream.write_all(&out).is_ok()
 }
 

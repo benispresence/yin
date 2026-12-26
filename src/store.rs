@@ -8,6 +8,7 @@ use crate::block::{Block, Checkpoint, Receipt};
 use crate::chain::Entry;
 use crate::rlp::{self, Item};
 use crate::stake::{Finality, Set};
+use crate::term;
 use crate::trie::H256;
 use std::collections::HashMap;
 use std::fs::File;
@@ -89,7 +90,7 @@ impl Store {
             return None;
         }
         if let Err(e) = write(&self.blocks, self.end, encoded) {
-            println!("can't write blocks to disk any more, so a restart will load them from other nodes: {}", e);
+            term::note(&format!("can't write blocks to disk any more, so a restart will load them from other nodes: {}", e));
             let _ = self.trim();
             self.full = true;
             return None;

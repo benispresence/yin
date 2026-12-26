@@ -2,8 +2,8 @@
 //! `fill` and `text`, which escape it: templates have to be part of the program.
 
 use crate::account::Address;
-use crate::hex;
 use crate::u256::U256;
+use crate::{hex, look};
 
 #[derive(Clone, Default)]
 pub struct Html(String);
@@ -55,6 +55,31 @@ impl Html {
     pub fn add(&mut self, other: &Html) -> &mut Html {
         self.0.push_str(&other.0);
         self
+    }
+
+    /// A small button that explains something, when it is pressed or under the
+    /// pointer. It needs no script. The words are a part of the program.
+    pub fn info(&mut self, words: &'static str) -> &mut Html {
+        let mut inside = Html::new();
+        inside.raw(words);
+        self.info_with(&inside)
+    }
+
+    /// The same with words that depend on something.
+    pub fn info_with(&mut self, words: &Html) -> &mut Html {
+        self.raw("<details class=\"info\"><summary aria-label=\"What is this?\">i</summary><div class=\"tip\">");
+        self.add(words).raw("</div></details>")
+    }
+
+    /// A heading with its explanation beside it.
+    pub fn titled(&mut self, tag: &'static str, title: &str, words: &'static str) -> &mut Html {
+        self.raw("<div class=\"titled\"><").raw(tag).raw(">").text(title).raw("</").raw(tag).raw(">");
+        self.info(words).raw("</div>")
+    }
+
+    /// The label of a field, with its explanation beside it.
+    pub fn label(&mut self, field: &str, label: &str, words: &'static str) -> &mut Html {
+        self.fill("<div class=\"titled\"><label for=\"{}\">{}</label>", &[field, label]).info(words).raw("</div>")
     }
 
     pub fn is_empty(&self) -> bool {
@@ -161,13 +186,13 @@ pub fn date(time: u64) -> String {
     format!("{}-{:02}-{:02} {:02}:{:02}:{:02} UTC", year, month, day, rest / 3600, rest / 60 % 60, rest % 60)
 }
 
-/// A picture of an address: a position on a small Go board. Two addresses that
-/// look alike in text have different positions.
+/// A picture of an address: black and white stones on a small board. Two
+/// addresses that look alike in text have different ones.
 pub fn position(a: &Address, class: &'static str) -> Html {
     let hash = crate::crypto::keccak::keccak256(a);
     let mut out = Html::new();
     out.fill("<svg class=\"{}\" viewBox=\"0 0 60 60\" aria-hidden=\"true\">", &[class]);
-    out.raw("<rect class=\"kaya\" width=\"60\" height=\"60\" rx=\"10\"/><path class=\"grid\" d=\"");
+    out.raw("<rect class=\"field\" width=\"60\" height=\"60\" rx=\"6\"/><path class=\"grid\" d=\"");
     for i in 0..5u32 {
         let at = format!("{}", 10 + 10 * i);
         out.fill("M10 {}H50M{} 10V50", &[&at, &at]);
@@ -186,16 +211,15 @@ pub fn position(a: &Address, class: &'static str) -> Html {
 }
 
 /// A token's picture: stones on a small round board, by its address. Tokens with
-/// the same name look different. YIN, which has no address, is half a black stone
-/// and half a white one.
+/// the same name look different. YIN, which has no address, has Yin's logo.
 pub fn coin(a: &Address, class: &str) -> Html {
     let mut out = Html::new();
-    out.fill("<svg class=\"{}\" viewBox=\"0 0 36 36\" aria-hidden=\"true\">", &[class]);
-    out.raw("<circle class=\"kaya\" cx=\"18\" cy=\"18\" r=\"18\"/>");
     if *a == [0; 20] {
-        out.raw("<circle class=\"white\" cx=\"18\" cy=\"18\" r=\"11.5\"/><path class=\"half\" d=\"M18 6.5a11.5 11.5 0 0 0 0 23z\"/></svg>");
+        out.fill("<svg class=\"{}\" viewBox=\"0 0 200 200\" aria-hidden=\"true\">", &[class]).raw(look::LOGO).raw("</svg>");
         return out;
     }
+    out.fill("<svg class=\"{}\" viewBox=\"0 0 36 36\" aria-hidden=\"true\">", &[class]);
+    out.raw("<circle class=\"field\" cx=\"18\" cy=\"18\" r=\"18\"/>");
     out.raw("<path class=\"grid\" d=\"M9 9H27M9 18H27M9 27H27M9 9V27M18 9V27M27 9V27\"/>");
     let hash = crate::crypto::keccak::keccak256(a);
     for i in 0..9usize {
@@ -213,11 +237,10 @@ pub fn coin(a: &Address, class: &str) -> Html {
 pub fn coin_file(a: &Address) -> String {
     let mut out = coin(a, "").show().replacen("<svg class=\"\"", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1);
     for (class, style) in [
-        ("kaya", "fill=\"#dfae55\""),
-        ("grid", "stroke=\"#6d4f1a\" stroke-width=\"0.8\" fill=\"none\""),
-        ("black", "fill=\"#15150f\""),
-        ("half", "fill=\"#15150f\""),
-        ("white", "fill=\"#fbfaf6\" stroke=\"#7d7868\""),
+        ("field", "fill=\"#0171b2\""),
+        ("grid", "stroke=\"#5cc4ea\" stroke-width=\"0.8\" fill=\"none\""),
+        ("black", "fill=\"#050b14\""),
+        ("white", "fill=\"#f3f9fc\""),
     ] {
         out = out.replace(&format!("class=\"{}\"", class), style);
     }
