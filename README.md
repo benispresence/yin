@@ -4,10 +4,10 @@ Yin is an Ethereum fork with a hybrid consensus. It starts with 100% proof of wo
 year, to an even split: half of the blocks from miners and half from stakers. Every account and every validator uses a
 post-quantum key. There is no other kind.
 
-Coins can be [staked for time](docs/TIME_STAKING.md), from 1 to 5555 days, with no computer to run. Longer pays better. Such a
+Coins can be [staked](docs/STAKING.md) for 1 to 5555 days, with no computer to run. Longer pays better. A
 stake is an NFT, and with a bond on top it can also [validate](docs/CONSENSUS.md#validating) and earn from blocks.
 
-All new coins together, for mining, validating and time stakes, are [at most 3.69% a year](docs/CONSENSUS.md#new-coins) once
+All new coins together, for mining, validating and stakes, are [at most 3.69% a year](docs/CONSENSUS.md#new-coins) once
 the first year is over.
 
 One program, `yin`, is the whole node: execution, consensus, miner, validator, JSON-RPC, a block explorer, and pages to
@@ -51,10 +51,11 @@ yin schedule 1314000            # how a block will be made
 
 The node prints two addresses when it starts:
 
-- **The block explorer,** at `http://127.0.0.1:8545/`: blocks, transactions, accounts, token transfers, validators, what
-  waits, and how far the network has moved from work to stake. It looks nothing up elsewhere.
-- **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, validating, time
-  staking, peers, and stopping the node. Before it signs, the node shows what a transaction does and costs.
+- **The block explorer,** at `http://127.0.0.1:8545/`: blocks, a countdown to the next one, transactions, accounts, token
+  transfers, validators, all stakes with their yields, and how far the network has moved from work to stake. It looks
+  nothing up elsewhere.
+- **The controls,** at an address with a secret in it: accounts, sending, deploying a contract, mining, validating,
+  stakes, peers, and stopping the node. Before it signs, the node shows what a transaction does and costs.
 
 > **Keep the address of the controls to yourself.** Whoever has it, and can reach your computer, can spend from the
 > node's accounts. It only exists while the RPC is on your own computer (`127.0.0.1`), which is the default.
@@ -119,7 +120,7 @@ yin run --mine 0xYOU --threads 8 --dag       # mine with the CPU; 0xYOU must be 
 yin run --mine 0xYOU --threads 0             # serve eth_getWork to an Ethash miner
 ```
 
-A validator needs a time stake of 364 days or more, and a bond of a quarter of its amount, at least 32 YIN. The easiest way is
+A validator needs a stake of 364 days or more, and a bond of a quarter of its amount, at least 32 YIN. The easiest way is
 the page "Validating" of your node. On the command line:
 
 ```sh
@@ -128,7 +129,7 @@ STAKING=0x0000000000000000000000000000000000000946
 yin key new validator.key --validator                   # takes some minutes
 yin key show validator.key --operator 0xYOU             # prints the key hash for this account
 cast send --unlocked --from 0xYOU $TIME 'stakeStart(uint256)' 5555 --value 1000ether
-cast rpc yin_timeStakes 0xYOU                           # prints the stake's ID
+cast rpc yin_stakes 0xYOU                           # prints the stake's ID
 cast send --unlocked --from 0xYOU $STAKING 'register(bytes32,uint256,uint256)' KEY_HASH FEE_BPS ID --value 250ether
 yin run --validator validator.key --fees 0xYOU
 ```
@@ -138,11 +139,11 @@ It begins two days later. Without a computer that is always on, lend the stake t
 and `withdraw` returns the bond seven days after that.
 
 > **Signing two blocks for one turn, or two conflicting votes, burns every bond behind the validator,** the lent ones too. So
-> never run one key on two machines. The time stakes themselves can't be burned.
+> never run one key on two machines. The stakes themselves can't be burned.
 
 [docs/CONSENSUS.md](docs/CONSENSUS.md) explains the rules.
 
-## Stake for time
+## Stake
 
 Lock coins for 1 to 5555 days and earn new YIN every day. A longer stake counts more for each of its days, up to three
 times as much, and the amount makes no difference to that. It works in the node's pages, in the wallet, and with `cast`:
@@ -150,15 +151,16 @@ times as much, and the amount makes no difference to that. It works in the node'
 ```sh
 TIME=0x0000000000000000000000000000000000000947
 cast send --unlocked --from 0xYOU $TIME 'stakeStart(uint256)' 5555 --value 100ether
-cast rpc yin_timeStakes 0xYOU
+cast rpc yin_stakes 0xYOU
 cast send --unlocked --from 0xYOU $TIME 'stakeEnd(uint256)' ID
 ```
 
 > **Ending a stake early costs a penalty that can take part of your coins.** One that has validated can't end early at all. And
 > don't forget it: from 14 days after its end, it loses a 700th of its value each day.
 
-One long stake never gets less than the same coins staked short again and again. That is proved, under the assumptions in
-[docs/TIME_STAKING.md](docs/TIME_STAKING.md), which also has all the rules.
+The page "Stake" shows all stakes, active and ended, and what they earn. One long stake never gets less than the same
+coins staked short again and again. That is proved, under the assumptions in [docs/STAKING.md](docs/STAKING.md), which
+also has all the rules.
 
 ## For AI agents
 
@@ -171,12 +173,14 @@ One long stake never gets less than the same coins staked short again and again.
 
 - **BLS12-381, KZG and blobs are missing.** Precompiles `0x0a` to `0x11` behave as empty accounts, and blob transactions
   are refused. Everything else passes Ethereum's Osaka state tests: 18,167 pass, and all 1,350 failures are in these.
-- **The whole chain is in memory,** and a restart executes every block again. That is fine for a test network and not
-  for years of blocks. There is no snapshot sync.
+- **A restart executes every block again,** and a new node executes all of them once. There is no snapshot sync, so both
+  take longer the longer the chain is. The accounts and contracts of today are in memory. Of the blocks, only the latest
+  1,400 are, if the node has a folder for its files: the main network's always has one.
 - **More validators make finality slower.** Post-quantum votes can't be merged into one yet, so blocks carry them all. Up to
   1,023 validators, a block is final in under 20 minutes, and with 100,000 it takes about a day.
 - **Only bonds can be burned,** a quarter of what is staked. That is kinder to stakers, and makes an attack cheaper.
-- **Peers have to be named** with `--peer`. There are no bootstrap nodes.
+- **New nodes find the others through two addresses** that are built in: `shard.work` and `swaysavings.com`. If both were
+  away, a node without other addresses would need one with `--peer`. [More](docs/NETWORK.md)
 - **No WebSocket,** so `eth_subscribe` is missing. Polling and filters work. So are the `debug_` and `trace_` methods.
 - **The consensus is new.** It joins two well-known designs. The proofs cover its schedule and its finality, but not how
   mining and staking act on each other, and not the economics.
@@ -184,30 +188,33 @@ One long stake never gets less than the same coins staked short again and again.
 
 ## Settings to decide before a launch
 
-These are my defaults, in [src/config.rs](src/config.rs). Each change makes another genesis, so another network.
+These are the defaults, in [src/config.rs](src/config.rs). Each change but that of the last one makes another genesis, so
+another network.
 
 | | Default |
 |---|---|
 | Chain ID | 946, which was free on chainid.network in December 2026 |
-| Genesis | 2027-03-01 00:00 UTC. No block can be mined before it |
+| Genesis | 2027-01-01 00:00 UTC. No block can be mined before it |
 | Block time | 12 seconds |
-| New coins | At most 3.69% a year: a third each for miners, validators and time stakes, once half of the blocks are staked. Base fees are burned |
+| New coins | At most 3.69% a year: a third each for miners, validators and stakes, once half of the blocks are staked. Base fees are burned |
 | Launch | On top in the first year: 4 YIN for each block, falling evenly to 0. That is at most 5.26 million YIN |
-| Bond | A quarter of the time stake, and at least 32 YIN to run a validator |
+| Bond | A quarter of the stake, and at least 32 YIN to run a validator |
 | Premine | None |
-| First difficulty | 2^24 hashes, about 1.4 MH/s at 12 seconds |
+| First difficulty | 2^20 hashes, which is about 87,000 a second at 12 seconds, or half of a laptop's processor. It never falls below 2^12 |
+| Starting addresses | `shard.work:30946` and `swaysavings.com:30946` ([docs/NETWORK.md](docs/NETWORK.md)). They can change at any time |
 
 ## Tests
 
 ```sh
 scripts/build-rattle.sh         # the Rattle build
-cargo test --release            # primitives, consensus, slashing, accounts, both kinds of staking, pages
+cargo test --release            # primitives, consensus, slashing, accounts, stakes, validating, pages
 scripts/prove.sh                # the proofs of the node, with a Rattle toolchain
 scripts/prove.sh wallet         # the proof of the wallet
 tests/network.sh                # three nodes that have to agree, in about a minute
-tests/tools.sh                  # Foundry, time stakes, key files, and what must be refused
+tests/tools.sh                  # Foundry, stakes, key files, and what must be refused
 tests/pages.sh                  # the explorer, and controls that only the owner can use
 tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
+tests/peers.sh                  # nodes that find each other through one that they all know
 tests/silence.sh                # miners take over from missing validators, and validators come back
 tests/wallet.mjs                # the wallet's WebAssembly does what the wallet as a program does
 tests/extension.mjs             # the browser extension, in a real Chrome

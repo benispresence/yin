@@ -40,7 +40,7 @@ pub fn search(chain: &Chain, who: &Address, from: Option<u64>, enough: usize) ->
     let mut list = Vec::new();
     let mut n = start;
     loop {
-        if let Some(e) = chain.at(n) {
+        if let Some(e) = if chain.is_bare(n) { None } else { chain.at(n) } {
             for i in (0..e.block.txs.len()).rev() {
                 if touches(&e, i, who) {
                     list.push((e.clone(), i));

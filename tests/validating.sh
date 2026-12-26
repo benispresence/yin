@@ -46,15 +46,15 @@ sleep 2
 first=$(rpc eth_accounts '[]' | field "d[0]")
 me=$(rpc eth_accounts '[]' | field "d[-1]")
 
-# Two time stakes, and a key
-form time/start "Payout" -d "from=$me" -d amount=1000 -d days=400
-wait_for "a time stake" 10 yin_timeStakes "[\"$me\"]" "len(d) == 1"
-form time/start "Payout" -d "from=$me" -d amount=600 -d days=5555
-wait_for "two time stakes" 10 yin_timeStakes "[\"$me\"]" "len(d) == 2"
-page -d "name=test" -d size=small -o /dev/null "$own/staking/key"
+# Two stakes, and a key
+form stakes/start "Payout" -d "from=$me" -d amount=1000 -d days=400
+wait_for "a stake" 10 yin_stakes "[\"$me\"]" "len(d) == 1"
+form stakes/start "Payout" -d "from=$me" -d amount=600 -d days=5555
+wait_for "two stakes" 10 yin_stakes "[\"$me\"]" "len(d) == 2"
+page -d "name=test" -d size=small -o /dev/null "$own/validating/key"
 key=
 for _ in $(seq 40); do
-    page "$own/staking" >"$dir/r"
+    page "$own/validating" >"$dir/r"
     key=$(sed -n 's/.*<select id="key"[^>]*><option value="\(0x[0-9a-f]*\)".*/\1/p' "$dir/r" | head -n 1)
     [ -n "$key" ] && break
     sleep 0.5
@@ -62,52 +62,52 @@ done
 [ -n "$key" ] || fail "no key to begin with"
 
 # A validator of one's own, and a stake lent to somebody else's
-refused "less than a quarter is enough" staking/begin -d stake=5 -d "key=$key" -d fee=5 -d bond=249
-form staking/begin "Begin this validator" -d stake=5 -d "key=$key" -d fee=5 -d bond=
+refused "less than a quarter is enough" validating/begin -d stake=5 -d "key=$key" -d fee=5 -d bond=249
+form validating/begin "Begin this validator" -d stake=5 -d "key=$key" -d fee=5 -d bond=
 wait_for "the validator" 10 yin_bonds "[\"$me\"]" "[(b['id'], b['validator'], b['own'], int(b['bond'],16)) for b in d] == [('0x5', '0x4', True, 250 * 10**18)]"
-form staking/lend "Lend this time stake" -d stake=6 -d validator=1 -d bond=200
+form validating/lend "Lend this stake" -d stake=6 -d validator=1 -d bond=200
 wait_for "the lent stake" 10 yin_bonds "[\"$me\"]" "len(d) == 2 and int(d[1]['bond'],16) == 200 * 10**18"
 wait_for "both are active two days later" 25 yin_bonds "[\"$me\"]" "all(b['state'] == 'active' for b in d)"
 wait_for "both count" 5 yin_consensus '[]' "int(d['activeBond'],16) == 4450 * 10**18 and d['activeValidators'] == '0x5'"
-page "$own/staking" | grep -q "Active as validator 4" || fail "the page lacks the validator"
+page "$own/validating" | grep -q "Active as validator 4" || fail "the page lacks the validator"
 echo "beginning and lending: from the owner's pages, active two days later"
 
 # Pay from blocks
 wait_for "blocks pay both" 90 yin_bonds "[\"$me\"]" "all(int(b['earned'],16) > 0 for b in d)"
 had=$(rpc eth_getBalance "[\"$first\",\"latest\"]" | field "int(d,16)")
-form staking/claim "You get" -d id=1
+form validating/claim "You get" -d id=1
 wait_for "collecting" 10 eth_getBalance "[\"$first\",\"latest\"]" "int(d,16) > $had"
-refused "a stake can end early while it validates" time/end -d id=5
+refused "a stake can end early while it validates" stakes/end -d id=5
 echo "pay: blocks pay both, and it can be collected"
 
 # Leaving, and the bond comes back seven days after the end
-form staking/leave "closes the validator" -d id=5
+form validating/leave "closes the validator" -d id=5
 wait_for "it is over" 25 yin_bonds "[\"$me\"]" "$(state 0x5 closing)"
-refused "the bond is free at once" staking/withdraw -d id=5
+refused "the bond is free at once" validating/withdraw -d id=5
 wait_for "the bond is free" 60 yin_bonds "[\"$me\"]" "$(state 0x5 free)"
 had=$(rpc eth_getBalance "[\"$me\",\"latest\"]" | field "int(d,16)")
-form staking/withdraw "You get" -d id=5
+form validating/withdraw "You get" -d id=5
 wait_for "the bond is back" 10 eth_getBalance "[\"$me\",\"latest\"]" "int(d,16) > $had + 249 * 10**18"
 
 # The stake itself can change hands now, but not end
-refused "a stake can end early after validating" time/end -d id=5
-form time/give "" -d id=5 -d "to=$first"
-wait_for "the new owner has it" 10 yin_timeStakes "[\"$first\"]" "[s['id'] for s in d] == ['0x1', '0x5']"
+refused "a stake can end early after validating" stakes/end -d id=5
+form stakes/give "" -d id=5 -d "to=$first"
+wait_for "the new owner has it" 10 yin_stakes "[\"$first\"]" "[s['id'] for s in d] == ['0x1', '0x5']"
 wait_for "blocks are final" 5 yin_consensus '[]' "int(d['finalized']['number'],16) >= 32"
 
 # Stopping a key asks first, and says how to run it again
-runs() { page "$own/staking" | grep -c "<td>dev-validator-3</td>" || true; }
-key=$(page "$own/staking" | python3 -c "
+runs() { page "$own/validating" | grep -c "<td>dev-validator-3</td>" || true; }
+key=$(page "$own/validating" | python3 -c "
 import re, sys
 found = re.search(r'<td>dev-validator-3</td>.*?name=.key. value=.(0x[0-9a-f]+)', sys.stdin.read(), re.S)
 print(found.group(1) if found else '')")
 [ "$(runs)" = 1 ] && [ -n "$key" ] || fail "the fourth validator doesn't run"
-page -d "key=$key" "$own/staking/remove" >"$dir/r"
+page -d "key=$key" "$own/validating/remove" >"$dir/r"
 grep -q "Stop dev-validator-3?" "$dir/r" && grep -q "dev-validator-3.key</code>" "$dir/r" || fail "no question before a validator stops"
 [ "$(runs)" = 1 ] || fail "a validator stopped before the owner said yes"
-yes -d "key=$key" "$own/staking/remove" | grep -q "done=" || fail "stopping a validator"
+yes -d "key=$key" "$own/validating/remove" | grep -q "done=" || fail "stopping a validator"
 [ "$(runs)" = 0 ] || fail "the validator still runs"
-page -o /dev/null --data-urlencode "file=$dir/data/dev-validator-3.key" "$own/staking/open"
+page -o /dev/null --data-urlencode "file=$dir/data/dev-validator-3.key" "$own/validating/open"
 [ "$(runs)" = 1 ] || fail "the validator doesn't run again"
 echo "stopping: asks first, and the key file starts it again"
 grep -q panicked "$dir/log" && fail "the node panicked"

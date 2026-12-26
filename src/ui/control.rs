@@ -1,6 +1,6 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, time, validating, Fields, Page, View};
+use super::{explorer, stakes, validating, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, position, units, Html};
@@ -28,7 +28,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         "/send" => (String::from("Send"), send_form(v, q.get("from"))),
         "/deploy" => (String::from("Deploy a contract"), deploy_form(v, q.get("from"))),
         "/mining" => (String::from("Mining"), mining(v)),
-        "/staking" => (String::from("Validating"), validating::page(v)),
+        "/validating" => (String::from("Validating"), validating::page(v)),
         "/network" => (String::from("Network"), network(v)),
         _ => return None,
     })
@@ -91,6 +91,18 @@ pub fn button(v: &View, to: &str, field: &str, value: &str, label: &str, class: 
     out
 }
 
+/// A warning if there should be other nodes, but none is connected.
+fn alone(v: &View) -> Html {
+    let mut out = Html::new();
+    out.raw("<div data-live=\"alone\">");
+    if v.node.peers.lock().unwrap().is_empty() && v.node.expects_others() {
+        out.raw("<p class=\"warn alone\"><b>No other node is connected.</b> This node keeps trying. Until it finds one, ");
+        out.raw("it can't tell which chain the others have, and blocks that it makes alone may be lost.</p>");
+    }
+    out.raw("</div>");
+    out
+}
+
 fn overview(v: &View) -> Html {
     let mut out = explorer::hero(v);
     let list = held(v);
@@ -102,7 +114,7 @@ fn overview(v: &View) -> Html {
     let threads = v.node.threads.load(Ordering::SeqCst);
     let running = v.node.validators.lock().unwrap().len();
     let peers = v.node.peers.lock().unwrap().len();
-    out.raw("<div class=\"in\"><div class=\"cards\" data-live=\"cards\">");
+    out.raw("<div class=\"in\">").add(&alone(v)).raw("<div class=\"cards\" data-live=\"cards\">");
     let mut card = |to: &str, title: &str, big: String, small: String| {
         out.fill("<a class=\"card\" href=\"{}/{}\"><h2>{}</h2>", &[&v.base, to, title]);
         out.fill("<p class=\"big\">{}</p><p>{}</p></a>", &[&big, &small]);
@@ -126,16 +138,20 @@ fn overview(v: &View) -> Html {
             stakes += 1;
         }
     }
-    card("time", "Time staking", format!("{} YIN", about(locked, 18, 2)), match stakes {
+    card("stakes", "Stake", format!("{} YIN", about(locked, 18, 2)), match stakes {
         0 => String::from("Lock YIN, and earn more the longer"),
         1 => String::from("In 1 stake"),
         n => format!("In {} stakes", n),
     });
-    card("staking", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
-        if running == 0 { String::from("Earn more with a time stake") } else { String::from("Validators on this node") }
+    card("validating", "Validating", if running == 0 { String::from("Off") } else { format!("{} running", running) }, {
+        if running == 0 { String::from("Earn more with a stake") } else { String::from("Validators on this node") }
     });
     card("network", "Peers", count(peers as u64), {
-        if peers == 0 { String::from("Name another node to join it") } else { String::from("Connected nodes") }
+        if peers == 0 && v.node.expects_others() {
+            String::from("Looking for others")
+        } else if peers == 0 {
+            String::from("Name another node to join it")
+        } else { String::from("Connected nodes") }
     });
     out.raw("</div><section data-live=\"notes\"><h2>What happened here</h2>");
     let notes: Vec<(u64, String)> = v.node.notes.lock().unwrap().iter().rev().take(12).cloned().collect();
@@ -599,7 +615,7 @@ fn stop_validator(v: &View, q: &Fields) -> Result<Done, String> {
     };
     if q.get("sure") == "yes" {
         remember(v.node);
-        return Ok(Done::Go("/staking", format!("{} no longer runs here. Its bonds are unchanged.", name)));
+        return Ok(Done::Go("/validating", format!("{} no longer runs here. Its bonds are unchanged.", name)));
     }
     let mut out = Html::new();
     out.fill("<section class=\"band narrow\"><h1>Stop {}?</h1><p>It then makes no blocks and casts no votes, so its time ", &[&name]);
@@ -623,10 +639,10 @@ fn stop_validator(v: &View, q: &Fields) -> Result<Done, String> {
             out.raw("loses it for good.</p>");
         }
     }
-    form(&mut out, v, "/staking/remove");
+    form(&mut out, v, "/validating/remove");
     hidden(&mut out, "key", q.get("key"));
     hidden(&mut out, "sure", "yes");
-    out.fill("<button>Stop it</button></form><p><a href=\"{}/staking\">Keep it running</a></p></section>", &[&v.base]);
+    out.fill("<button>Stop it</button></form><p><a href=\"{}/validating\">Keep it running</a></p></section>", &[&v.base]);
     Ok(Done::Page(format!("Stop {}?", name), out))
 }
 
@@ -646,16 +662,34 @@ fn network(v: &View) -> Html {
     };
     let setup = &v.node.setup;
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><h1>Network</h1><div data-live=\"peers\"><h2>Connected nodes</h2>");
+    out.raw("<section class=\"band\"><h1>Network</h1>").add(&alone(v)).raw("<div data-live=\"peers\"><h2>Connected nodes</h2>");
     let peers: Vec<String> = v.node.peers.lock().unwrap().iter().map(|p| p.address.clone()).collect();
     if peers.is_empty() {
-        out.raw("<p class=\"empty\">None yet. Name one below: Yin has no public list of nodes.</p>");
+        out.raw(if v.node.expects_others() {
+            "<p class=\"empty\">None yet. The node tries the addresses that it knows every few seconds.</p>"
+        } else {
+            "<p class=\"empty\">None. A practice network has only the nodes that you name below.</p>"
+        });
     }
     out.raw("<ul class=\"peers\">");
     for p in &peers {
         out.fill("<li><code>{}</code>", &[p]).add(&button(v, "/network/drop", "peer", p, "Disconnect", "plain small")).raw("</li>");
     }
-    out.raw("</ul></div><div class=\"two\"><section><h2>Add a node</h2>");
+    out.raw("</ul></div>");
+    let (mut seeds, mut open) = (Vec::new(), 0);
+    for (a, k) in v.node.addresses.lock().unwrap().iter() {
+        if k.seed {
+            seeds.push(a.clone());
+        } else if k.open {
+            open += 1;
+        }
+    }
+    seeds.sort();
+    if !seeds.is_empty() {
+        out.fill("<p>New nodes meet the others through {}. ", &[&seeds.join(" and ")]);
+        out.fill("This node also knows {} other addresses where nodes answered, and keeps them for its next start.</p>", &[&count(open)]);
+    }
+    out.raw("<div class=\"two\"><section><h2>Add a node</h2>");
     form(&mut out, v, "/network/add");
     out.raw("<label for=\"peer\">Its address and port</label><input id=\"peer\" name=\"peer\" ");
     out.raw("placeholder=\"203.0.113.7:30946\" autocomplete=\"off\" spellcheck=\"false\"><button>Connect</button></form>");
@@ -675,7 +709,7 @@ fn network(v: &View) -> Html {
 
 fn add_peer(v: &View, q: &Fields) -> Result<String, String> {
     if !v.node.name_peer(q.get("peer")) {
-        return Err(String::from("An address looks like 203.0.113.7:30946."));
+        return Err(String::from("An address looks like 203.0.113.7:30946 or example.org:30946."));
     }
     remember(v.node);
     Ok(String::from("The node tries to connect every few seconds."))
@@ -726,20 +760,20 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/deploy" => shown("/deploy", deploy(v, q)),
         "/mining/start" => told("/mining", start_mining(v, q)),
         "/mining/stop" => told("/mining", stop_mining(v)),
-        "/staking/key" => told("/staking", validator_key(v, q)),
-        "/staking/open" => {
-            told("/staking", Signer::open(q.get("file")).and_then(|s| add_validator(v.node, &file_name(q.get("file")), s)))
+        "/validating/key" => told("/validating", validator_key(v, q)),
+        "/validating/open" => {
+            told("/validating", Signer::open(q.get("file")).and_then(|s| add_validator(v.node, &file_name(q.get("file")), s)))
         }
-        "/staking/begin" => shown("/staking", validating::begin(v, q)),
-        "/staking/lend" => shown("/staking", validating::lend(v, q)),
-        "/staking/claim" => shown("/staking", validating::collect(v, q)),
-        "/staking/leave" => shown("/staking", validating::leave(v, q)),
-        "/staking/withdraw" => shown("/staking", validating::withdraw(v, q)),
-        "/staking/remove" => shown("/staking", stop_validator(v, q)),
-        "/staking/fees" => told("/staking", set_fees(v, q)),
-        "/time/start" => shown("/time", time::start(v, q)),
-        "/time/end" => shown("/time", time::end(v, q)),
-        "/time/give" => shown("/time", time::give(v, q)),
+        "/validating/begin" => shown("/validating", validating::begin(v, q)),
+        "/validating/lend" => shown("/validating", validating::lend(v, q)),
+        "/validating/claim" => shown("/validating", validating::collect(v, q)),
+        "/validating/leave" => shown("/validating", validating::leave(v, q)),
+        "/validating/withdraw" => shown("/validating", validating::withdraw(v, q)),
+        "/validating/remove" => shown("/validating", stop_validator(v, q)),
+        "/validating/fees" => told("/validating", set_fees(v, q)),
+        "/stakes/start" => shown("/stakes", stakes::start(v, q)),
+        "/stakes/end" => shown("/stakes", stakes::end(v, q)),
+        "/stakes/give" => shown("/stakes", stakes::give(v, q)),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

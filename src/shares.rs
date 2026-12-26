@@ -1,4 +1,4 @@
-//! The shares of time stakes, as contracts/YinTimeStaking.sol counts them, and
+//! The shares of stakes, as contracts/YinStake.sol counts them, and
 //! what they earn. The node and the wallet show with these what a stake would
 //! get. The contract does the same arithmetic itself, and tests compare the two.
 

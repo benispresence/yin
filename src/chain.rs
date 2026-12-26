@@ -8,9 +8,9 @@
 //!
 //! A proof-of-stake block weighs as much as the proof of
 //! work that it stands in for, halved for each round that went by without a
-//! proposal. So a miner without stake can't outweigh the honest chain, because
-//! its fork has to wait out the 64 rounds of every proof-of-stake height, and a
-//! staker without hash power can't either, because it has no work.
+//! proposal. What miners make in the place of missing validators weighs next to
+//! nothing. So a miner without stake needs far more hash power than all others to
+//! outweigh the honest chain, and a staker without any can't do it at all.
 
 use crate::block::{
     add_to_bloom, seal_message, Block, Checkpoint, Evidence, Header, Payload, Receipt, Vote, KIND_STAKE, KIND_WORK,
@@ -20,17 +20,18 @@ use crate::crypto::keccak::keccak256_parts;
 use crate::ethash::Ethash;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::Env;
+use crate::ledger::Ledger;
 use crate::pool::Pool;
 use crate::schedule;
 use crate::stake::{self, Finality, Set, Validator, LOOKBACK, MAX_EVIDENCE, MAX_ROUNDS, MAX_VOTES, STAKING};
 use crate::state::{Account, Address, State, World};
-use crate::timestake;
+use crate::store::Store;
+use crate::timestake::{self, TIME};
 use crate::trie::{list_root, H256};
 use crate::tx::Tx;
 use crate::u256::U256;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::Arc;
 
 /// The most bytes of a block.
@@ -41,7 +42,12 @@ pub const MAX_TX_BYTES: usize = 128 << 10;
 const MAX_DRIFT: u64 = 15;
 /// How many recent states to keep, unless the node is an archive.
 const KEPT_STATES: u64 = 1024;
+/// How many recent blocks to keep in memory, if there is a disk for the others.
+/// New blocks need the 256 before the oldest state.
+const KEPT_BLOCKS: u64 = KEPT_STATES + 384;
 const DIFFICULTY_QUOTIENT: u64 = 512;
+/// Why a block is refused whose fork began before the oldest state.
+pub const TOO_OLD: &str = "it leaves the chain too far back";
 const VOTE_DEPTH: u64 = 4;
 /// How many slots miners leave a staked height to the validators. Each staked
 /// height that nobody staked takes one off, and each that somebody did puts one
@@ -49,7 +55,12 @@ const VOTE_DEPTH: u64 = 4;
 pub const PATIENCE: u64 = 5;
 
 pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    now_ms() / 1000
+}
+
+/// The time in milliseconds.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// A block with what its chain has added up to.
@@ -68,6 +79,8 @@ pub struct Entry {
     /// The new coins that it made for its miner, or for all validators.
     pub reward: U256,
     pub receipts: Vec<Receipt>,
+    /// Where it is in the file of blocks.
+    pub place: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,7 +113,11 @@ pub struct Chain {
     seen_votes: HashMap<u32, Vec<Vote>>,
     seen_headers: HashMap<(H256, u64, u64), (Header, Vec<u8>)>,
     evidence: Vec<Evidence>,
-    file: Option<File>,
+    /// Every stake, also those that are over.
+    pub stakes: Ledger,
+    store: Option<Store>,
+    /// The next block comes from the node's own disk.
+    loading: bool,
     archive: bool,
 }
 
@@ -184,6 +201,7 @@ impl Chain {
             set,
             reward: U256::ZERO,
             receipts: Vec::new(),
+            place: None,
         };
         let mut chain = Chain {
             config,
@@ -199,7 +217,9 @@ impl Chain {
             seen_votes: HashMap::new(),
             seen_headers: HashMap::new(),
             evidence: Vec::new(),
-            file: None,
+            stakes: Ledger::new(world.get(&TIME)),
+            store: None,
+            loading: false,
             archive,
         };
         chain.entries.insert(hash, Arc::new(entry));
@@ -211,6 +231,8 @@ impl Chain {
     /// executed again. A block that was only half written is cut off.
     pub fn open(&mut self, path: &str) -> std::io::Result<u64> {
         let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+        let rest = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(format!("{}.receipts", path))?;
+        self.store = Some(Store::new(file.try_clone()?, rest));
         let mut good = 0u64;
         // The blocks of another network stay as they are.
         let foreign = "it has the blocks of another network, or of an older Yin: move it away, or name another folder with --data";
@@ -234,14 +256,23 @@ impl Chain {
             if good == 0 && block.header.parent != self.genesis_hash() {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, foreign));
             }
-            match self.import(block, true) {
-                Ok(_) | Err(Refused::Known) => good += 4 + len as u64,
-                Err(_) => break,
+            self.loading = true;
+            let done = self.import(block, true);
+            self.loading = false;
+            match (&done, &mut self.store) {
+                (Err(Refused::Known), Some(s)) => {
+                    s.found(len);
+                }
+                (Err(_), _) => break,
+                _ => {}
             }
+            good += 4 + len as u64;
+            // The store reads old blocks through the same handle.
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(good))?;
         }
-        file.set_len(good)?;
-        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(good))?;
-        self.file = Some(file);
+        if let Some(s) = &mut self.store {
+            s.trim()?;
+        }
         Ok(self.head().block.header.number)
     }
 
@@ -254,7 +285,32 @@ impl Chain {
     }
 
     pub fn entry(&self, hash: &H256) -> Option<Arc<Entry>> {
-        self.entries.get(hash).cloned()
+        if let Some(e) = self.entries.get(hash) {
+            return Some(e.clone());
+        }
+        let store = self.store.as_ref()?;
+        store.get(store.number(hash)?).map(Arc::new)
+    }
+
+    fn knows(&self, hash: &H256) -> bool {
+        self.entries.contains_key(hash) || self.old_number(hash).is_some()
+    }
+
+    /// How many blocks are in memory.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether a search for transactions can skip this height. It may say no for
+    /// others that have none.
+    pub fn is_bare(&self, number: u64) -> bool {
+        self.store.as_ref().is_some_and(|s| s.is_bare(number))
+    }
+
+    /// The height of a block that is only on disk.
+    fn old_number(&self, hash: &H256) -> Option<u64> {
+        self.store.as_ref().and_then(|s| s.number(hash))
     }
 
     pub fn at(&self, number: u64) -> Option<Arc<Entry>> {
@@ -280,8 +336,16 @@ impl Chain {
 
     /// The block at `number` on the chain that ends in `from`.
     pub fn ancestor(&self, from: &H256, number: u64) -> Option<H256> {
-        let mut e = self.entries.get(from)?;
+        let mut from = *from;
         loop {
+            let e = match self.entries.get(&from) {
+                Some(e) => e,
+                // Only blocks of the chain leave the memory.
+                None => {
+                    let at = self.old_number(&from)?;
+                    return if number <= at { self.canonical.get(number as usize).copied() } else { None };
+                }
+            };
             let at = e.block.header.number;
             if at == number {
                 return Some(e.hash);
@@ -292,16 +356,21 @@ impl Chain {
             if self.canonical.get(at as usize) == Some(&e.hash) {
                 return self.canonical.get(number as usize).copied();
             }
-            e = self.entries.get(&e.block.header.parent)?;
+            from = e.block.header.parent;
         }
     }
 
     pub fn env(&self, parent: &Entry, coinbase: Address, timestamp: u64, gas_limit: u64) -> Env {
         let mut hashes = vec![parent.hash];
-        let mut e = parent;
-        while hashes.len() < 256 && e.block.header.number > 0 {
-            hashes.push(e.block.header.parent);
-            e = &self.entries[&e.block.header.parent];
+        let mut next = Some((parent.block.header.parent, parent.block.header.number));
+        while let Some((hash, above)) = next.filter(|n| n.1 > 0 && hashes.len() < 256) {
+            if self.canonical.get(above as usize - 1) == Some(&hash) {
+                let room = 256 - hashes.len();
+                hashes.extend(self.canonical[..above as usize].iter().rev().take(room));
+                break;
+            }
+            hashes.push(hash);
+            next = self.entries.get(&hash).map(|e| (e.block.header.parent, e.block.header.number));
         }
         Env {
             chain_id: self.config.chain_id,
@@ -508,10 +577,14 @@ impl Chain {
     /// `trusted` skips the seals, for blocks from the node's own disk.
     pub fn import(&mut self, block: Block, trusted: bool) -> Result<bool, Refused> {
         let hash = block.header.hash();
-        if self.entries.contains_key(&hash) {
+        if self.knows(&hash) {
             return Err(Refused::Known);
         }
-        let parent = self.entry(&block.header.parent).ok_or(Refused::UnknownParent)?;
+        let parent = match self.entries.get(&block.header.parent) {
+            Some(e) => e.clone(),
+            None if self.knows(&block.header.parent) => return Err(Refused::Invalid(TOO_OLD)),
+            None => return Err(Refused::UnknownParent),
+        };
         let encoded = block.encode();
         if encoded.len() > MAX_BLOCK_BYTES {
             return Err(Refused::Invalid("block too large"));
@@ -523,7 +596,7 @@ impl Chain {
         if !trusted {
             self.watch_header(&block);
         }
-        let world = self.worlds.get(&parent.hash).ok_or(Refused::Invalid("the parent's state is pruned"))?.clone();
+        let world = self.worlds.get(&parent.hash).ok_or(Refused::Invalid(TOO_OLD))?.clone();
         let h = &block.header;
         let env = self.env(&parent, h.coinbase, h.timestamp, h.gas_limit);
         let mut state = State::new(world);
@@ -554,7 +627,13 @@ impl Chain {
         // that a fork without validators is no shortcut.
         let filled = !h.is_stake() && self.is_stake_height(&parent);
         let total_difficulty = parent.total_difficulty.wadd(if filled { U256::ONE } else { h.difficulty });
+        let place = match &mut self.store {
+            Some(s) if self.loading => Some(s.found(encoded.len())),
+            Some(s) => s.append(&encoded),
+            None => None,
+        };
         let entry = Arc::new(Entry {
+            place,
             work: if h.is_stake() { parent.work } else { h.difficulty },
             silence: if filled {
                 (parent.silence + 1).min(PATIENCE)
@@ -570,13 +649,6 @@ impl Chain {
             receipts: ran.receipts,
             block,
         });
-        if let Some(file) = &mut self.file {
-            let mut record = (encoded.len() as u32).to_be_bytes().to_vec();
-            record.extend_from_slice(&encoded);
-            if file.write_all(&record).is_err() {
-                eprintln!("yin: can't write the block to disk");
-            }
-        }
         self.entries.insert(hash, entry.clone());
         self.worlds.insert(hash, ran.world);
         if entry.finality.justified.epoch > self.justified.epoch {
@@ -607,23 +679,33 @@ impl Chain {
 
     fn set_head(&mut self, entry: &Arc<Entry>) {
         // Find where the new chain leaves the old one.
-        let mut fresh = Vec::new();
-        let mut e = entry.clone();
-        while self.canonical.get(e.block.header.number as usize) != Some(&e.hash) {
-            fresh.push(e.clone());
-            e = self.entries[&e.block.header.parent].clone();
-        }
-        let keep = e.block.header.number as usize + 1;
+        let mut fresh = vec![entry.clone()];
+        let keep = loop {
+            let h = &fresh[fresh.len() - 1].block.header;
+            if self.canonical.get(h.number as usize - 1) == Some(&h.parent) {
+                break h.number as usize;
+            }
+            let e = self.entries[&h.parent].clone();
+            fresh.push(e);
+        };
         let mut returned = Vec::new();
-        for hash in self.canonical.split_off(keep) {
-            let old = self.entries[&hash].clone();
+        for hash in self.canonical[keep..].iter().rev().copied().collect::<Vec<H256>>() {
+            let old = self.entry(&hash).expect("a block of the chain");
             for tx in &old.block.txs {
                 self.tx_index.remove(&tx.hash);
                 returned.push(tx.clone());
             }
+            self.stakes.remove(&old.receipts);
+            // It is on a side chain now, and those stay in memory.
+            self.entries.insert(hash, old);
+        }
+        self.canonical.truncate(keep);
+        if let Some(s) = self.store.as_mut().filter(|s| s.next() > keep as u64) {
+            s.cut(keep as u64);
         }
         for e in fresh.iter().rev() {
             self.canonical.push(e.hash);
+            self.stakes.add(&e.receipts, e.block.header.timestamp);
             for (i, tx) in e.block.txs.iter().enumerate() {
                 self.tx_index.insert(tx.hash, (e.hash, i));
                 self.pool.remove(tx);
@@ -655,7 +737,17 @@ impl Chain {
         self.evidence.retain(|e| stake::convict(e, world.get(&STAKING), chain_id).is_some());
         if !self.archive && height > KEPT_STATES && height % 64 == 0 {
             let entries = &self.entries;
-            self.worlds.retain(|h, _| entries[h].block.header.number + KEPT_STATES > height);
+            self.worlds.retain(|h, _| entries.get(h).is_some_and(|e| e.block.header.number + KEPT_STATES > height));
+        }
+        // What is too old for new blocks to build on leaves the memory.
+        if let Some(store) = &mut self.store {
+            while store.next() + KEPT_BLOCKS <= height {
+                let hash = self.canonical[store.next() as usize];
+                if !self.entries.get(&hash).is_some_and(|e| store.put(e)) {
+                    break;
+                }
+                self.entries.remove(&hash);
+            }
         }
     }
 
@@ -874,11 +966,10 @@ impl Chain {
     pub fn after(&self, locator: &[H256], most: usize) -> Vec<Arc<Entry>> {
         let mut from = 0;
         for h in locator {
-            if let Some(e) = self.entries.get(h) {
-                if self.is_canonical(e) {
-                    from = e.block.header.number;
-                    break;
-                }
+            let known = self.entries.get(h).map(|e| e.block.header.number).or_else(|| self.old_number(h));
+            if let Some(n) = known.filter(|n| self.canonical.get(*n as usize) == Some(h)) {
+                from = n;
+                break;
             }
         }
         let mut out = Vec::new();

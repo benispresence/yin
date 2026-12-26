@@ -110,3 +110,39 @@ footer .in { display: flex; gap: 24px; padding-block: 18px; color: var(--dim); f
 .keep { white-space: nowrap; }
 table.fit { width: auto; min-width: min(100%, 640px); }
 .rules { max-width: 70ch; }
+
+.cards.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; max-width: none; }
+.tabs a { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 6px 16px; border: 1.5px solid var(--rule); border-radius: 22px; text-decoration: none; font-weight: 600; }
+.tabs a:hover { border-color: var(--kaya); }
+.tabs a[aria-current="true"] { background: var(--act); border-color: var(--act); color: var(--on-act); }
+.tabs span { font-weight: 400; opacity: 0.75; }
+progress { appearance: none; display: block; width: 100%; max-width: 260px; height: 8px; margin: 8px 0 4px; border: 0; border-radius: 4px; overflow: hidden; background: var(--rule); }
+progress::-webkit-progress-bar { background: var(--rule); }
+progress::-webkit-progress-value { background: var(--kaya); }
+progress::-moz-progress-bar { background: var(--kaya); }
+td.time { min-width: 130px; }
+td.time small { white-space: nowrap; }
+.state { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; }
+.state::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--ink); }
+.state.on::before { background: var(--ink); }
+.state.ready::before { background: var(--kaya); }
+.state.late { color: var(--red); }
+.state.late::before { background: var(--red); border-color: var(--red); }
+.card .big.good { color: var(--green); }
+.card .big.bad { color: var(--red); }
+.next { font-size: 21px; margin-bottom: 8px; }
+.next b { white-space: nowrap; }
+.warn.alone { margin: 24px 0 0; max-width: none; }
+@media (max-width: 760px) {
+  .cards.six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .curve text { font-size: 22px; }
+  .curve .strong { font-size: 24px; }
+  /* Each stake is a block of its own, so that nothing is off the screen. */
+  .stakes, .stakes tbody { display: block; }
+  .stakes thead { display: none; }
+  .stakes tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; padding: 14px 0; border-bottom: 1px solid var(--rule); }
+  .stakes td { padding: 0; border: 0; text-align: left; white-space: normal; }
+  .stakes td:first-child::before { content: "No. "; }
+  .stakes td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--dim); }
+}

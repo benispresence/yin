@@ -3,7 +3,7 @@
 -- choose the shorter lengths and the pauses, and whether they end stakes early, late or on time.
 -- If both validate with their stakes, the long one also gets at least as much from blocks.
 --
--- The model takes its arithmetic from contracts/YinTimeStaking.sol and src/shares.rs, with the
+-- The model takes its arithmetic from contracts/YinStake.sol and src/shares.rs, with the
 -- same rounding. It holds for whatever a day pays, so also for whatever others do.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, suc, zero
 from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le, le_of_mul-le-mul_left, lt-mul-div-succ, mul-add,

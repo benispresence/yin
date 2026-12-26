@@ -14,7 +14,7 @@ never_more_than_the_pot pot units divisor parts some whole fewer =
     let b : each * divisor ≤ pot * parts = div-mul-le_self (pot * parts) divisor in
     grind_qf (a, b)
 
--- The coins at the beginning of each day. A day makes at most one part for the time stakes and two
+-- The coins at the beginning of each day. A day makes at most one part for the stakes and two
 -- for its blocks, and burns something.
 mod _ (supply made burned : ℕ → ℕ)
       (day : (d : ℕ) → supply (suc d) ≡ supply d + made d - burned d)

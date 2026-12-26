@@ -102,7 +102,7 @@ pub fn charge(spent: u64, refund: u64, floor: u64, limit: u64) -> u64
     if due < limit { due } else { limit }
 }
 
-/// What each day of a time stake counts for, by the days that it was started
+/// What each day of a stake counts for, by the days that it was started
 /// for: 1820 for one day and 1 more for every further day, up to three times
 /// as much. So longer pays better, and the amount changes nothing.
 #[total]
@@ -118,7 +118,7 @@ pub fn weight(days: u64) -> u64
     }
 }
 
-/// The most that a day can make for the time stakes, by all coins that there
+/// The most that a day can make for the stakes, by all coins that there
 /// are at its beginning. The blocks of the day can make twice as much. So a day
 /// adds at most 99 millionths, and 366 days at most 3.69%. The product can't
 /// overflow, as it is made in two parts.

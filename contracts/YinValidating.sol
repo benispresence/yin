@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 pragma solidity 0.8.26;
 
-interface IYinTimeStaking {
+interface IYinStake {
     function today() external view returns (uint256);
     function lock(uint256 id, address owner)
         external
@@ -11,11 +11,11 @@ interface IYinTimeStaking {
 
 /// @title Yin's proof-of-stake validators.
 /// @notice Genesis places this contract at 0x0000000000000000000000000000000000000946.
-/// To validate, somebody puts a time stake (an NFT of YinTimeStaking.sol) behind a
+/// To validate, somebody puts a stake (an NFT of YinStake.sol) behind a
 /// key, and a bond on top of at least a quarter of the staked amount. Others can
-/// lend their time stakes to that validator, each with a bond of its own.
+/// lend their stakes to that validator, each with a bond of its own.
 ///
-/// - Votes and turns go by the bonds. Block rewards go by the time stakes' shares.
+/// - Votes and turns go by the bonds. Block rewards go by the stakes' shares.
 /// - If the validator breaks a rule, all bonds behind it are burned. The time
 ///   stakes themselves are never touched.
 /// - Everything begins and ends at the start of a day, and two days after it was
@@ -24,7 +24,7 @@ interface IYinTimeStaking {
 /// The client pays in, burns and shares out what blocks make, and it reads and
 /// writes the marked fields straight in storage. So the layout is part of
 /// consensus.
-contract YinStaking {
+contract YinValidating {
     struct Validator {
         address operator;
         uint16 fee; // of the lenders' and its own rewards, in hundredths of a percent
@@ -36,7 +36,7 @@ contract YinStaking {
         uint256 perUnit; // client: what a unit has earned here, in wei * 2^96
         uint256 fees; // client: what the operator can claim
         bytes32 keyHash; // keccak256 of the 40-byte leanSPHINCS public key and the operator's address
-        uint256 founder; // the operator's own time stake
+        uint256 founder; // the operator's own stake
     }
 
     /// @dev What begins or ends for a validator with a day.
@@ -60,8 +60,8 @@ contract YinStaking {
         uint64 place; // in the owner's list
     }
 
-    IYinTimeStaking private constant TIME = IYinTimeStaking(address(0x0947));
-    /// @notice A time stake must be for this many days to validate.
+    IYinStake private constant TIME = IYinStake(address(0x0947));
+    /// @notice A stake must be for this many days to validate.
     uint256 public constant MIN_DAYS = 364;
     /// @notice The bond is at least one part in 4 of the staked amount.
     uint256 public constant BOND_PART = 4;
@@ -86,7 +86,7 @@ contract YinStaking {
     /// @notice client: `perUnit` of a validator at the beginning of a listed day.
     mapping(uint256 validator => mapping(uint256 day => uint256)) public perUnitAt;
     mapping(uint256 id => Position) public positions;
-    /// @notice Time stakes of slashed operators, which never validate again.
+    /// @notice Stakes of slashed operators, which never validate again.
     mapping(uint256 id => bool) public banned;
     mapping(address owner => uint256[]) private lists;
 
@@ -110,7 +110,7 @@ contract YinStaking {
         return validators.length;
     }
 
-    /// @notice Begins a validator with the caller's time stake `id` and the coins of
+    /// @notice Begins a validator with the caller's stake `id` and the coins of
     /// the call as its bond. `keyHash` covers the key that it signs with and the
     /// caller, so nobody else can use that key's name. The fee can never change.
     function register(bytes32 keyHash, uint256 fee, uint256 id) external payable returns (uint256 validator) {
@@ -124,7 +124,7 @@ contract YinStaking {
         validators[validator].until = uint40(_enter(validator, id));
     }
 
-    /// @notice Lends the caller's time stake `id` to a validator, with the coins of
+    /// @notice Lends the caller's stake `id` to a validator, with the coins of
     /// the call as its bond. The bond is burned if that validator breaks a rule.
     function join(uint256 validator, uint256 id) external payable {
         Validator storage v = validators[validator];
@@ -132,7 +132,7 @@ contract YinStaking {
         _enter(validator, id);
     }
 
-    /// @notice Stops validating with a time stake, two days from now. If it is the
+    /// @notice Stops validating with a stake, two days from now. If it is the
     /// operator's own, the validator closes for everybody.
     function leave(uint256 id) external {
         Position storage p = positions[id];
@@ -158,7 +158,7 @@ contract YinStaking {
         for (uint256 i = 0; i < ids.length; i++) ids[i] = list[from + i];
     }
 
-    /// @notice What a time stake has earned by validating and not claimed yet. For
+    /// @notice What a stake has earned by validating and not claimed yet. For
     /// the operator's own, the fees are included.
     function earned(uint256 id) public view returns (uint256 amount) {
         Position storage p = positions[id];
@@ -175,7 +175,7 @@ contract YinStaking {
         _pay(amount);
     }
 
-    /// @notice Whether the bond of a time stake is burned, and from which day on it
+    /// @notice Whether the bond of a stake is burned, and from which day on it
     /// can be withdrawn.
     function bondState(uint256 id) public view returns (bool lost, uint256 free) {
         Position storage p = positions[id];
@@ -190,7 +190,7 @@ contract YinStaking {
 
     /// @notice Gives back the bond, seven days after the last one that counted, and
     /// with it all that is unclaimed. After a slashing there is no need to wait.
-    /// From then on the time stake can change hands or validate again.
+    /// From then on the stake can change hands or validate again.
     function withdraw(uint256 id) external {
         Position memory p = positions[id];
         if (p.owner != msg.sender) revert NotOwner();

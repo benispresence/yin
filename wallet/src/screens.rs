@@ -185,7 +185,7 @@ fn who(out: &mut Html, app: &App, a: &Address) {
     out.raw("<span class=\"who\">").add(&position(a, "seat"));
     match app.store.accounts.iter().find(|x| x.address == *a) {
         Some(x) => out.fill("<span>{}</span></span>", &[&x.name]),
-        None if *a == TIME => out.raw("<span>Time staking</span></span>"),
+        None if *a == TIME => out.raw("<span>Staking</span></span>"),
         None if *a == STAKING => out.raw("<span>Validating</span></span>"),
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
@@ -303,7 +303,12 @@ fn stakes(app: &App, out: &mut Html) {
     if app.seen.stakes.is_empty() {
         out.raw("<p class=\"dim\">Lock YIN for 1 to 5555 days and earn new YIN. The longer, the more each day counts.</p>");
     }
-    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"stake\">Start a time stake</button>");
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"stake\">Start a stake</button>");
+}
+
+/// Hundredths as a number, such as 1.2 for 120.
+fn hundredths(v: u64) -> String {
+    units(U256::from_u64(v), 2)
 }
 
 /// An amount that came on top.
@@ -311,17 +316,17 @@ fn plus(v: U256) -> String {
     format!("+{}", about(v, 18, 6).trim_start_matches('~'))
 }
 
-/// How far a time stake is.
+/// How far a stake is.
 fn progress(s: &Stake, out: &mut Html) {
     match s.state.as_str() {
         "pending" => out.raw("Counts from tomorrow"),
-        "active" => out.fill("{} YIN so far. Until {}", &[&plus(s.payout), &day(s.end)]),
+        "active" => out.fill("{} YIN so far, now {}% a year. Until {}", &[&plus(s.payout), &hundredths(s.rate), &day(s.end)]),
         "late" => out.raw("<span class=\"bad\">Over, and losing coins every day</span>"),
         _ => out.fill("Finished with {} YIN", &[&plus(s.payout)]),
     };
 }
 
-/// The button that ends a time stake. One that has validated has none until it
+/// The button that ends a stake. One that has validated has none until it
 /// is over.
 fn end_button(s: &Stake, out: &mut Html) {
     let label = match s.state.as_str() {
@@ -333,7 +338,7 @@ fn end_button(s: &Stake, out: &mut Html) {
     out.fill("<button class=\"quiet\" data-do=\"unstake\" data-value=\"{}\">{}</button>", &[&format!("{}", s.id), label]);
 }
 
-/// What a time stake does for its validator.
+/// What a stake does for its validator.
 fn validating(b: &Bond, out: &mut Html) {
     let number = count(b.validator);
     match b.state.as_str() {
@@ -346,11 +351,11 @@ fn validating(b: &Bond, out: &mut Html) {
 }
 
 fn one(app: &App, id: u64, out: &mut Html) {
-    title(out, "stakes", "Time stake");
+    title(out, "stakes", "Stake");
     let s = match app.seen.stakes.iter().find(|s| s.id == id) {
         Some(s) => s,
         None => {
-            out.raw("<p class=\"dim\">This account no longer has this time stake.</p>");
+            out.raw("<p class=\"dim\">This account no longer has this stake.</p>");
             return;
         }
     };
@@ -358,7 +363,12 @@ fn one(app: &App, id: u64, out: &mut Html) {
     out.fill("<p class=\"balance\">{} <small>YIN</small></p><dl class=\"facts\">", &[&about(s.amount, 18, 5)]);
     fact(out, "Number", &number);
     fact(out, "Locked for", &format!("{}, until {}", length(s.days), day(s.end)));
-    fact(out, "Earned", &format!("{} YIN by time", plus(s.payout)));
+    fact(out, "Earned", &format!("{} YIN, {}% of the amount", plus(s.payout), {
+        hundredths(s.payout.wmul(U256::from_u64(10_000)).div(s.amount.max(U256::ONE)).to_u64().unwrap_or(0))
+    }));
+    if s.state == "active" || s.state == "pending" {
+        fact(out, "Yield now", &format!("{}% a year", hundredths(s.rate)));
+    }
     fact(out, "State", match s.state.as_str() {
         "pending" => "Counts from tomorrow",
         "active" => "Active",
@@ -406,7 +416,7 @@ fn one(app: &App, id: u64, out: &mut Html) {
     end_button(s, out);
     out.raw("</div>");
     if s.days < LEAST_DAYS {
-        out.raw("<p class=\"dim\">Only a time stake of 364 days or more can validate.</p>");
+        out.raw("<p class=\"dim\">Only a stake of 364 days or more can validate.</p>");
     } else if s.locked {
         out.raw("<p class=\"dim\">A stake that is lent or validates can\u{2019}t end early any more, not even later.</p>");
     }
@@ -433,7 +443,7 @@ fn lend(app: &App, id: u64, out: &mut Html) {
 }
 
 fn give(app: &App, id: u64, out: &mut Html) {
-    title(out, "stakes", "Give a time stake away");
+    title(out, "stakes", "Give a stake away");
     let s = match app.seen.stakes.iter().find(|s| s.id == id) {
         Some(s) => s,
         None => return,
@@ -450,7 +460,7 @@ fn give(app: &App, id: u64, out: &mut Html) {
 }
 
 fn stake(app: &App, out: &mut Html) {
-    title(out, "stakes", "Start a time stake");
+    title(out, "stakes", "Start a stake");
     let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
     out.raw("<form data-do=\"stake\"><label for=\"amount\">Amount in YIN</label><input id=\"amount\" name=\"amount\" ");
     out.fill("inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"0\" value=\"{}\" required>", &[held("amount")]);
@@ -499,7 +509,7 @@ fn word(data: &[u8], i: usize) -> Option<U256> {
     data.get(4 + 32 * i..36 + 32 * i).map(U256::from_be)
 }
 
-/// What a time stake means for the owner, as facts and a warning.
+/// What a stake means for the owner, as facts and a warning.
 fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
     let mut warning = Html::new();
     match note {
@@ -527,7 +537,7 @@ fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
             }
         }
         TimeNote::Join(s, validator) => {
-            fact(out, "Time stake", &format!("number {}, {} YIN for {}", s.id, units(s.amount, 18), length(s.days)));
+            fact(out, "Stake", &format!("number {}, {} YIN for {}", s.id, units(s.amount, 18), length(s.days)));
             match validator {
                 Some(v) => {
                     out.fill("<div><dt>Validator</dt><dd>Number {} of ", &[&count(v.index)]);
@@ -538,14 +548,14 @@ fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
                 None => fact(out, "Validator", "not known to the node"),
             }
             warning.raw("<p class=\"warn bad\">This amount is your bond. If the validator breaks a rule, all of it is burned. ");
-            warning.raw("From now on, the time stake can no longer end early.</p>");
+            warning.raw("From now on, the stake can no longer end early.</p>");
         }
         TimeNote::Leave(b) => {
             fact(out, "Validator", &count(b.validator));
             fact(out, "Bond", &format!("{} YIN, free seven days after the end", units(b.bond, 18)));
             warning.raw("<p class=\"warn\">It stops in two days, and earns from blocks until then.");
             if b.own {
-                warning.raw(" This closes your validator, also for everybody who lent it a time stake.");
+                warning.raw(" This closes your validator, also for everybody who lent it a stake.");
             }
             warning.raw("</p>");
         }
@@ -558,7 +568,7 @@ fn explain_time(note: &TimeNote, out: &mut Html) -> Html {
             fact(out, "From blocks", &format!("{} YIN", about(b.earned, 18, 6)));
         }
         TimeNote::Give(s, _) => {
-            fact(out, "Gives away", &format!("time stake {}, {} YIN for {}", s.id, units(s.amount, 18), length(s.days)));
+            fact(out, "Gives away", &format!("stake {}, {} YIN for {}", s.id, units(s.amount, 18), length(s.days)));
             warning.raw("<p class=\"warn bad\">Whoever gets it owns the coins in it and all that they earn. ");
             warning.raw("You can\u{2019}t take that back.</p>");
         }
@@ -576,14 +586,14 @@ fn explain(d: &Draft, q: &Quote, out: &mut Html, app: &App) {
     };
     let given = |s: [u8; 4]| selector == Some(&s[..]);
     match words {
-        // For time stakes, the second word is a number and not an amount.
+        // For stakes, the second word is a number and not an amount.
         (Some(to), Some(id)) if given(APPROVE) && d.to == Some(TIME) && !to.is_zero() => {
             out.raw("</dl><p class=\"warn bad\">This lets ");
             who(out, app, &to.to_address());
-            out.fill(" take your <b>time stake number {}</b>, whenever it likes.</p><dl class=\"facts\">", &[&units(id, 0)]);
+            out.fill(" take your <b>stake number {}</b>, whenever it likes.</p><dl class=\"facts\">", &[&units(id, 0)]);
         }
         _ if given(REGISTER) && d.to == Some(STAKING) => {
-            out.raw("</dl><p class=\"warn bad\">This begins a validator with your time stake, and the amount is its bond. ");
+            out.raw("</dl><p class=\"warn bad\">This begins a validator with your stake, and the amount is its bond. ");
             out.raw("<b>Whoever has the validator\u{2019}s key can get the bond burned.</b> Only sign this if the key is yours.</p>");
             out.raw("<dl class=\"facts\">");
         }
@@ -636,7 +646,7 @@ fn review(app: &App, out: &mut Html) {
                 format!("{} YIN", plus(b.earned.wadd(bond)))
             }
             Some(TimeNote::Leave(b)) => format!("Leave validator {}", count(b.validator)),
-            Some(TimeNote::Give(s, _)) => format!("Time stake {}", s.id),
+            Some(TimeNote::Give(s, _)) => format!("Stake {}", s.id),
             _ => String::from("0 YIN"),
         },
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
@@ -682,7 +692,7 @@ fn review(app: &App, out: &mut Html) {
                 out.add(w);
             }
             let own = to.is_some_and(|t| app.store.accounts.iter().any(|a| a.address == t));
-            // A token or a time stake goes to somebody else than the contract that it calls.
+            // A token or a stake goes to somebody else than the contract that it calls.
             let gift = d.to != to;
             if gift && q.contract {
                 out.raw("<p class=\"warn\">This is the address of a contract. If it isn\u{2019}t made for this, nobody gets it ");

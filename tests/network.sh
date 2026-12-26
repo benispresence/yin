@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs three nodes for about a minute. A and B mine and hold two of the four
 # validators each, so nothing is final unless their votes travel. C joins late
-# and has to catch up. Meanwhile coins are staked for time, and days of ten seconds
+# and has to catch up. Meanwhile coins are staked, and days of ten seconds
 # go by. Then all of them must agree. Needs curl and python3.
 set -euo pipefail
 yin=${YIN:-$(dirname "$0")/../target/release/yin}
@@ -23,7 +23,7 @@ node b 18602 31602 --run-validators 2,3 --peer 127.0.0.1:31601 --mine 0x00000000
 sleep 5
 rich=$(call 18601 eth_accounts '[]' | field "d[4]")  # the other four have stakes that validate
 stake=0x675592ba$(printf '%064x' 5555)  # stakeStart(5555)
-call 18601 eth_sendTransaction "[{\"from\":\"$rich\",\"to\":\"0x0000000000000000000000000000000000000947\",\"value\":\"0x3635c9adc5dea00000\",\"data\":\"$stake\"}]" | grep -q '"result"' || { echo "FAIL: no time stake"; exit 1; }
+call 18601 eth_sendTransaction "[{\"from\":\"$rich\",\"to\":\"0x0000000000000000000000000000000000000947\",\"value\":\"0x3635c9adc5dea00000\",\"data\":\"$stake\"}]" | grep -q '"result"' || { echo "FAIL: no stake"; exit 1; }
 sleep 30
 node c 18603 31603 --run-validators none --threads 0 --peer 127.0.0.1:31602
 
@@ -40,8 +40,8 @@ want=$(call 18601 eth_getBlockByNumber "[$at,false]" | field "d['hash']")
 for port in 18601 18602 18603; do
     got=$(call $port eth_getBlockByNumber "[$at,false]" | field "d['hash']")
     [ "$got" = "$want" ] || { echo "FAIL: node $port has another block $final"; exit 1; }
-    paid=$(call $port yin_timeStakes "[\"$rich\"]" | field "int(d[0]['payout'],16) > 0")
-    [ "$paid" = True ] || { echo "FAIL: the time stake earned nothing on node $port"; exit 1; }
+    paid=$(call $port yin_stakes "[\"$rich\"]" | field "int(d[0]['payout'],16) > 0")
+    [ "$paid" = True ] || { echo "FAIL: the stake earned nothing on node $port"; exit 1; }
     call $port yin_consensus '[]' | field "'node $port: block %d, final %d, peers ok' % (int(d['block'],16), int(d['finalized']['number'],16))"
 done
 miners=$(for n in $(seq 1 60); do call 18603 eth_getBlockByNumber "[\"$(printf '0x%x' "$n")\",false]" | field "d['miner'] if d else ''"; done | sort -u | grep -c 0x)
@@ -50,4 +50,4 @@ if grep -hE 'panicked|refused|broke the protocol' "$dir"/*.log; then
     echo "FAIL: see the lines above"
     exit 1
 fi
-echo "ok: three nodes agree on a finalized chain that two of them made, and on what a time stake earned"
+echo "ok: three nodes agree on a finalized chain that two of them made, and on what a stake earned"

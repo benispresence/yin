@@ -58,15 +58,15 @@ back.
 
 ## Validating
 
-It takes a [time stake](TIME_STAKING.md) of 364 days or more, and a bond on top.
+It takes a [stake](STAKING.md) of 364 days or more, and a bond on top.
 
 | | |
 |---|---|
 | The bond | At least a quarter of the staked amount, and at least 32 YIN for whoever runs the validator |
 | What it decides | Votes and turns. So nobody has more say than they can lose |
-| What the time stake decides | The pay, by its shares. The same amount for 5555 days gets 2.5 times as much as for 364 |
-| Lending | Anyone can put their time stake and bond behind somebody else's validator, for a fee that its operator sets once and can never change |
-| If the validator breaks a rule | All bonds behind it are burned, the lent ones too. The time stakes stay whole, but the operator's own can never validate again |
+| What the stake decides | The pay, by its shares. The same amount for 5555 days gets 2.5 times as much as for 364 |
+| Lending | Anyone can put their stake and bond behind somebody else's validator, for a fee that its operator sets once and can never change |
+| If the validator breaks a rule | All bonds behind it are burned, the lent ones too. The stakes stay whole, but the operator's own can never validate again |
 | Beginning and leaving | Two days each |
 | The bond comes back | Seven days after leaving, so a late proof can still burn it |
 
@@ -77,7 +77,7 @@ that checkpoint get into blocks, by their shares. An eighth of each vote's pay i
 so that votes aren't left out. A vote has four checkpoints of time. What nobody voted for is burned: missing work lowers
 one's own pay and raises nobody else's. Proposers also get the tips of their blocks.
 
-The rules are in [YinStaking.sol](../contracts/YinStaking.sol), at `0x…0946`.
+The rules are in [YinValidating.sol](../contracts/YinValidating.sol), at `0x…0946`.
 
 ## No limit on validators
 
@@ -104,11 +104,11 @@ everything together:
 | | Of all coins, a day | A year | Once half of the blocks are staked, that is for |
 |---|---|---|---|
 | Blocks | 66 millionths | 2.4% | Miners and validators, half each |
-| Time stakes | 33 millionths | 1.2% | Everybody with a time stake, validating or not |
+| Stakes | 33 millionths | 1.2% | Everybody with a stake, validating or not |
 
 - **Miners** get the pay of their blocks in full. The pot of a day is spread over its blocks, so faster blocks pay less each.
-- **Validators and time stakes** get less than their part, by the square root of how many shares they have of all that there
-  could be. [TIME_STAKING.md](TIME_STAKING.md#the-rules) has the table. The rest is never made.
+- **Validators and stakes** get less than their part, by the square root of how many shares they have of all that there
+  could be. [STAKING.md](STAKING.md#the-rules) has the table. The rest is never made.
 - **Burning** lowers the sum further: base fees, half of all penalties, bonds, and pay for missing votes.
 
 **The launch is the exception.** Yin starts without any coins, and 3.69% of nothing is nothing. So in the first year, each

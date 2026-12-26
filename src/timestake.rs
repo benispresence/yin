@@ -1,5 +1,5 @@
-//! Staking for time, and the budget of new coins. The contract at `TIME`
-//! (contracts/YinTimeStaking.sol) keeps the stakes, and this module ends its
+//! Stakes, and the budget of new coins. The contract at `TIME`
+//! (contracts/YinStake.sol) keeps the stakes, and this module ends its
 //! days: with the first block of a new day, before that block's transactions, it
 //! mints what the stakes earned on the day that is over, raises the share rate,
 //! burns half of the penalties, and lets shares and validators begin and stop to
@@ -7,7 +7,7 @@
 //!
 //! It also decides how much a day can make at all: 99 millionths of all coins,
 //! which is 3.69% in 366 days (`a_year_makes_at_most` in verified/proofs). A
-//! third is for the time stakes and two thirds are for the blocks. What isn't
+//! third is for the stakes and two thirds are for the blocks. What isn't
 //! earned is never made. Only the blocks of the launch make more.
 
 pub use crate::account::TIME;
@@ -19,7 +19,7 @@ use crate::stake;
 use crate::state::{Account, Address, State};
 use crate::u256::U256;
 
-// The slots of YinTimeStaking.sol
+// The slots of YinStake.sol
 const TODAY: u64 = 0;
 const SUPPLY: u64 = 1;
 const PER_UNIT: u64 = 2;
@@ -54,13 +54,13 @@ pub fn first_of(list: U256) -> U256 {
     U256::from_be(&crate::crypto::keccak::keccak256(&list.to_be()))
 }
 
-/// What the time stakes can get for a day that begins with so many coins.
-fn day_part(supply: U256) -> U256 {
+/// What the stakes can get for a day that begins with so many coins.
+pub fn day_part(supply: U256) -> U256 {
     U256::from_u128(rules::day_part(supply.to_u128().unwrap_or(u128::MAX)))
 }
 
 /// What genesis writes into the contract, given all coins that it makes and the
-/// time stakes of its validators, which begin at once.
+/// stakes of its validators, which begin at once.
 pub fn genesis(config: &Config, supply: U256) -> Vec<(U256, U256)> {
     let mut out = Vec::new();
     let (mut active, mut locked) = (U256::ZERO, U256::ZERO);
@@ -216,7 +216,8 @@ pub fn count_supply(state: &mut State, made: U256, burned: U256) {
 
 // Reading the contract
 
-/// The state of all time stakes together.
+/// The state of all stakes together.
+#[derive(Clone, Copy)]
 pub struct Totals {
     pub today: u64,
     /// All coins that there are.
@@ -227,7 +228,7 @@ pub struct Totals {
     pub pending: U256,
     /// The price of a share in wei.
     pub rate: U256,
-    /// What the time stakes can get for today, without the penalties. The blocks
+    /// What the stakes can get for today, without the penalties. The blocks
     /// of a day can make twice as much.
     pub part: U256,
     pub day_length: u64,
@@ -279,8 +280,51 @@ impl Totals {
 
     /// What `more` new units would earn a day, if nothing else changes.
     pub fn day_payout(&self, more: U256) -> U256 {
-        shares::part(self.pot(), more, self.active.wadd(self.pending).wadd(more), self.whole())
+        shares::part(self.pot(), more, self.next_units().wadd(more), self.whole())
     }
+
+    /// The units that count from tomorrow on, unless a stake is over by then.
+    pub fn next_units(&self) -> U256 {
+        self.active.wadd(self.pending)
+    }
+
+    /// The ratio that the yield follows: these units, compared with all that
+    /// there would be if all coins were staked for the longest time. In
+    /// hundredths of a percent.
+    pub fn ratio(&self, units: U256) -> u64 {
+        units.wmul(slot(10_000)).div(self.whole().max(U256::ONE)).sat_u64()
+    }
+
+    /// What a new stake would earn in 365 days if so many units shared each
+    /// day's part, in hundredths of a percent of its amount. Penalties are extra:
+    /// there may be none tomorrow.
+    pub fn yearly(&self, days: u64, units: U256) -> u64 {
+        let coin = shares::RATE_ONE;
+        yearly(shares::part(self.part, self.units_for(coin, days), units, self.whole()), coin)
+    }
+
+    /// The same, but with a million coins if there are none yet, to show what
+    /// will pay how much.
+    pub fn with_coins(&self) -> Totals {
+        let some = shares::RATE_ONE.wmul(slot(1_000_000));
+        if self.supply.is_zero() { Totals { supply: some, part: day_part(some), ..*self } } else { *self }
+    }
+
+    /// What a stake earns now in 365 days, in hundredths of a percent of its
+    /// amount. None once it is over.
+    pub fn yearly_of(&self, s: &TimeStake) -> Option<u64> {
+        let units = match s.state(self.today) {
+            "pending" => self.next_units(),
+            "active" => self.active,
+            _ => return None,
+        };
+        Some(yearly(shares::part(self.part, s.units, units, self.whole()), s.amount))
+    }
+}
+
+/// What earns so much a day earns in 365 days, in hundredths of a percent.
+fn yearly(daily: U256, amount: U256) -> u64 {
+    daily.wmul(slot(365 * 10_000)).div(amount.max(U256::ONE)).sat_u64()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

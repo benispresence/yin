@@ -134,7 +134,7 @@ try {
   await until(async () => !(await text(p)).includes("Waiting"), "the activity");
   await keep(p, "home");
 
-  // A time stake: started, listed and ended again
+  // A stake: started, listed and ended again
   await press(p, "go", "stakes");
   await shows(p, "Lock YIN for 1 to 5555 days");
   await press(p, "go", "stake");
@@ -145,12 +145,12 @@ try {
   await keep(p, "stake");
   await press(p, "sign");
   await shows(p, "On its way");
-  const stakes = () => rpc("yin_timeStakes", me);
+  const stakes = () => rpc("yin_stakes", me);
   await until(async () => (await stakes())[0]?.days === "0xe39", "the stake of 3641 days");
   await press(p, "go", "stakes");
   await until(async () => /2 YIN for 3.641 days/.test(await text(p)), "the stake in the list");
   await keep(p, "stakes");
-  check(true, "the wallet starts a time stake");
+  check(true, "the wallet starts a stake");
   await press(p, "unstake");
   await shows(p, "Penalty");
   await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
@@ -164,7 +164,7 @@ try {
     await press(p, "go", "stake");
     await fill(p, "stake", { amount, days });
     await press(p, "sign");
-    await until(async () => (await stakes()).length === count, `${count} time stakes`);
+    await until(async () => (await stakes()).length === count, `${count} stakes`);
     await press(p, "go", "stakes");
     await until(async () => (await p.$$('button[data-do="one"]')).length === count, "the stakes in the list");
   };
@@ -172,15 +172,15 @@ try {
   await start("0.5", "10", 2);
   const [lent, gift] = (await stakes()).map((s) => String(Number(s.id)));
   await press(p, "one", gift);
-  await shows(p, "Only a time stake of 364 days or more can validate");
+  await shows(p, "Only a stake of 364 days or more can validate");
   check(!(await p.$('button[data-do="lend"]')), "a short stake can't be lent");
   await press(p, "give", gift);
   await fill(p, "hand", { to: other });
   await shows(p, "owns the coins");
   await keep(p, "give");
   await press(p, "sign");
-  await until(async () => (await rpc("yin_timeStakes", other)).some((s) => Number(s.id) === Number(gift)), "the other account's new stake");
-  check(true, "a time stake changes hands");
+  await until(async () => (await rpc("yin_stakes", other)).some((s) => Number(s.id) === Number(gift)), "the other account's new stake");
+  check(true, "a stake changes hands");
   await press(p, "go", "stakes");
   await until(async () => (await p.$$('button[data-do="one"]')).length === 1, "one stake in the list");
   await press(p, "one", lent);
@@ -198,10 +198,10 @@ try {
   await until(async () => (await bonds())[0]?.validator === "0x1", "the bond");
   await press(p, "go", "stakes");
   await until(async () => /validator 1/.test(await text(p)), "the validator in the list");
-  check(!(await p.$('button[data-do="unstake"]')), "a time stake is lent, and can't end early any more");
+  check(!(await p.$('button[data-do="unstake"]')), "a stake is lent, and can't end early any more");
   await keep(p, "lent");
   // With days of a few seconds, there is time to see it earn.
-  if (Number((await rpc("yin_timeStaking")).daySeconds) <= 10) {
+  if (Number((await rpc("yin_staking")).daySeconds) <= 10) {
     await until(async () => { const [b] = await bonds(); return b.state === "active" && BigInt(b.earned) > 0n; }, "pay from blocks", 120);
     await press(p, "go", "home");
     await press(p, "go", "stakes");
@@ -223,8 +223,8 @@ try {
     check(true, "it earns from blocks, and leaves");
   }
   await press(p, "go", "home");
-  await shows(p, "Lent a time stake");
-  await shows(p, "Ended a time stake");
+  await shows(p, "Lent a stake");
+  await shows(p, "Ended a stake");
   await until(async () => !(await text(p)).includes("Waiting"), "the activity");
 
   // A second account, and the first one's name
@@ -292,7 +292,7 @@ try {
   await shows(w, "Locked for");
   await keep(w, "ask-stake");
   await press(w, "refuse").catch(() => {});
-  check((await answer).code === 4001, "a website's time stake is explained, and can be refused");
+  check((await answer).code === 4001, "a website's stake is explained, and can be refused");
   check((await ask("eth_sendTransaction", [{ from: other, to: me, value: "0x1" }])).code === 4100, "a website can't use another account");
   check((await ask("eth_sendTransaction", [{ from: me, to: other, chainId: "0x1" }])).code === 4901, "a transaction for another chain is refused");
   check((await ask("wallet_switchEthereumChain", [{ chainId: "0x1" }])).code === 4902, "a website can't change the network");

@@ -5,14 +5,14 @@ use crate::chain::{now, Chain, Refused};
 use crate::ethash::Full;
 use crate::evm::THREAD_STACK;
 use crate::keys::Signer;
-use crate::p2p::{self, Peer};
+use crate::p2p::{self, Known, Peer};
 use crate::rpc::Filter;
 use crate::stake::Set;
 use crate::state::Address;
 use crate::trie::H256;
 use crate::tx::Tx;
 use crate::{ethash, hex};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,7 +65,12 @@ pub struct Node {
     pub peers: Mutex<Vec<Arc<Peer>>>,
     pub peer_id: AtomicU64,
     /// Addresses of other nodes, to dial.
-    pub addresses: Mutex<HashSet<String>>,
+    pub addresses: Mutex<HashMap<String, Known>>,
+    /// How many connections there can be, and how many others opened.
+    pub max_peers: AtomicU64,
+    pub callers: AtomicU64,
+    /// The owner knows that others have another chain.
+    pub is_astray: AtomicBool,
     /// Those that the owner named.
     pub named: Mutex<Vec<String>>,
     /// Where the rewards of mined blocks go. None stops mining.
@@ -108,7 +113,10 @@ impl Node {
             chain: Mutex::new(chain),
             peers: Mutex::new(Vec::new()),
             peer_id: AtomicU64::new(1),
-            addresses: Mutex::new(HashSet::new()),
+            addresses: Mutex::new(HashMap::new()),
+            max_peers: AtomicU64::new(p2p::MAX_PEERS),
+            callers: AtomicU64::new(0),
+            is_astray: AtomicBool::new(false),
             named: Mutex::new(Vec::new()),
             coinbase: Mutex::new(None),
             id,
@@ -131,19 +139,52 @@ impl Node {
         }
     }
 
-    /// Connects to a node that the owner named. False if it isn't an address.
+    /// Connects to a node that the owner named, as IP:PORT or NAME:PORT. False if
+    /// it isn't an address.
     pub fn name_peer(&self, address: &str) -> bool {
-        let at: std::net::SocketAddr = match address.parse() {
-            Ok(a) => a,
-            Err(_) => return false,
-        };
-        let at = at.to_string();
-        self.addresses.lock().unwrap().insert(at.clone());
+        let named = address.rsplit_once(':').is_some_and(|(host, port)| {
+            let letters = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            !host.is_empty() && letters && port.parse::<u16>().is_ok_and(|p| p != 0)
+        });
+        if !named && address.parse::<std::net::SocketAddr>().is_err() {
+            return false;
+        }
+        let at = address.to_ascii_lowercase();
+        self.addresses.lock().unwrap().entry(at.clone()).or_default().kept = true;
         let mut named = self.named.lock().unwrap();
         if !named.contains(&at) {
             named.push(at);
         }
         true
+    }
+
+    /// Meets others through an address that is built in.
+    pub fn add_seed(&self, address: &str) {
+        let seed = Known { kept: true, seed: true, ..Known::default() };
+        self.addresses.lock().unwrap().insert(String::from(address), seed);
+    }
+
+    /// Whether there should be other nodes: not on a practice network, unless the
+    /// owner named some.
+    pub fn expects_others(&self) -> bool {
+        self.addresses.lock().unwrap().values().any(|k| k.kept)
+    }
+
+    /// Keeps the addresses that answered for the next start.
+    pub fn save_addresses(&self, open: &[String]) {
+        if let Some(d) = &self.setup.dir {
+            if let Err(e) = std::fs::write(format!("{}/peers", d), open.join("\n")) {
+                println!("can't save the addresses of other nodes: {}", e);
+            }
+        }
+    }
+
+    /// Goes on with the addresses of the last time.
+    pub fn load_addresses(&self) {
+        let list = self.setup.dir.as_ref().and_then(|d| std::fs::read_to_string(format!("{}/peers", d)).ok());
+        for a in list.iter().flat_map(|l| l.lines()).filter(|a| a.parse::<std::net::SocketAddr>().is_ok()).take(1000) {
+            self.addresses.lock().unwrap().entry(String::from(a)).or_default().open = true;
+        }
     }
 
     /// Tells the owner something, on the terminal and on the control pages.

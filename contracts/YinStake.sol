@@ -5,11 +5,11 @@ interface IERC721Receiver {
     function onERC721Received(address operator, address from, uint256 id, bytes calldata data) external returns (bytes4);
 }
 
-/// @title Staking YIN for time: from 1 to 5555 days, and longer pays better.
+/// @title Staking YIN: from 1 to 5555 days, and longer pays better.
 /// @notice Genesis places this contract at 0x0000000000000000000000000000000000000947.
 /// It follows HEX's stakes and shares, without its bonus for large stakes. Each
 /// stake is an NFT (ERC-721), so it can be sold or given away before it is over.
-/// With YinStaking.sol, a stake can also validate or be lent to a validator.
+/// With YinValidating.sol, a stake can also validate or be lent to a validator.
 ///
 /// The client ends each day by itself: it mints the day's reward, spreads it over
 /// the shares, raises the share rate, and lets shares begin and stop to count.
@@ -23,8 +23,8 @@ interface IERC721Receiver {
 /// are base * weight(days). With each day the share rate rises by what the
 /// longest stakes earned for their base. So whatever a stake pays out buys no
 /// more than the same base again, and nobody can gain shares by staking the same
-/// coins over and over: see docs/TIME_STAKING.md.
-contract YinTimeStaking {
+/// coins over and over: see docs/STAKING.md.
+contract YinStake {
     struct Stake {
         address owner;
         uint40 firstDay; // the first day that pays: the one after the start
@@ -45,11 +45,11 @@ contract YinTimeStaking {
     uint256 public constant LATE_PENALTY_GRACE_DAYS = 14;
     uint256 public constant LATE_PENALTY_SCALE_DAYS = 700;
     uint256 public constant RATE_ONE = 1e18;
-    /// @dev YinStaking.sol, the only one that can lock a stake.
+    /// @dev YinValidating.sol, the only one that can lock a stake.
     address private constant VALIDATING = address(0x0946);
 
-    string public constant name = "Yin Time Stake";
-    string public constant symbol = "YINTIME";
+    string public constant name = "Yin Stake";
+    string public constant symbol = "YINSTAKE";
 
     // The client writes these. Day 1 begins with the first block.
     uint256 public today;
@@ -70,7 +70,7 @@ contract YinTimeStaking {
     uint256 public dayZero;
     /// @notice What a unit earns today if nothing changes, in wei * 2^96.
     uint256 public earning;
-    /// @notice What the time stakes can get for today, and what the blocks of today
+    /// @notice What the stakes can get for today, and what the blocks of today
     /// can still make, which begins at twice as much.
     uint256 public dayPart;
     uint256 public blockPot;
@@ -196,7 +196,7 @@ contract YinTimeStaking {
 
     // Validating
 
-    /// @notice YinStaking.sol locks a stake that begins to validate. From then on
+    /// @notice YinValidating.sol locks a stake that begins to validate. From then on
     /// it can't end early, or people would take the block rewards of a long stake
     /// and leave.
     function lock(uint256 id, address owner)
@@ -302,9 +302,9 @@ contract YinTimeStaking {
         );
         return string(
             abi.encodePacked(
-                "data:application/json;utf8,{\"name\":\"Yin Time Stake %23",
+                "data:application/json;utf8,{\"name\":\"Yin Stake %23",
                 _decimal(id),
-                "\",\"description\":\"YIN that is staked for time. Its owner gets the coins and what they earn.\",\"image\":\"data:image/svg+xml;utf8,",
+                "\",\"description\":\"YIN that is staked. Its owner gets the coins and what they earn.\",\"image\":\"data:image/svg+xml;utf8,",
                 picture,
                 "\",\"attributes\":[{\"trait_type\":\"Days\",\"value\":",
                 length,

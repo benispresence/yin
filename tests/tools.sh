@@ -35,12 +35,12 @@ c=$(field contractAddress <"$dir/r")
 [ "$(cast call "$c" 0x)" = "0x000000000000000000000000${a#0x}" ] || fail "msg.sender is wrong"
 echo "contract: at the address that Foundry predicts, gas $(($(field gasUsed <"$dir/r")))"
 
-# Time staking is a contract like any other for Ethereum's tools.
+# Staking is a contract like any other for Ethereum's tools.
 time=0x0000000000000000000000000000000000000947
 before=$(cast balance $time)
 cast send --unlocked --from "$a" $time 'stakeStart(uint256)' 30 --value 100ether --json >"$dir/r" || fail "stakeStart"
 [ "$(field status <"$dir/r")" = 0x1 ] || fail "stakeStart failed"
-echo "time stake: gas $(($(field gasUsed <"$dir/r")))"
+echo "stake: gas $(($(field gasUsed <"$dir/r")))"
 id=$(cast call $time 'lastId()(uint256)')
 [ "$(cast call $time 'stakeIds(address,uint256,uint256)(uint256[])' "$a" 0 10)" = "[1, $id]" ] || fail "the stake is not in the list"
 cast call $time 'stakeValue(uint256)(uint256,uint256,uint256)' "$id" >/dev/null || fail "stakeValue"
@@ -64,12 +64,12 @@ grep -q "^contract    0x" "$dir/r" || fail "no contract"
 [ "$(cast balance $b)" = 1000000000000000014 ] || fail "the new key's coins did not arrive"
 echo "key files: sending, deploying and moving to a new key work"
 
-# A time stake is an ERC-721 token, and validates with a bond and a key.
+# A stake is an ERC-721 token, and validates with a bond and a key.
 staking=0x0000000000000000000000000000000000000946
 cast send --unlocked --from "$a" $time 'stakeStart(uint256)' 364 --value 100ether >/dev/null || fail "stakeStart"
 id=$(cast call $time 'lastId()(uint256)')
 [ "$(cast call $time 'ownerOf(uint256)(address)' "$id" | tr A-F a-f)" = "$a" ] || fail "ownerOf"
-cast call $time 'tokenURI(uint256)(string)' "$id" | grep -q "Yin Time Stake" || fail "tokenURI"
+cast call $time 'tokenURI(uint256)(string)' "$id" | grep -q "Yin Stake" || fail "tokenURI"
 "$yin" key new "$dir/v.key" >/dev/null
 hash=$("$yin" key show "$dir/v.key" --operator "$a" | grep -oE '0x[0-9a-f]{64}' | tail -n 1)
 register=(--unlocked --from "$a" $staking 'register(bytes32,uint256,uint256)' "$hash" 500 "$id")
@@ -80,7 +80,7 @@ echo "validator: gas $(($(field gasUsed <"$dir/r")))"
 cast rpc yin_validators 0x4 | grep -q "$hash" || fail "the node doesn't know the validator"
 cast send --unlocked --from "$a" $time 'transferFrom(address,address,uint256)' "$a" $b "$id" >/dev/null 2>&1 && fail "a stake can be sold while it validates"
 cast send --unlocked --from "$a" $time 'stakeEnd(uint256)' "$id" >/dev/null 2>&1 && fail "a stake can end early while it validates"
-echo "validating: a time stake begins a validator, and is locked then"
+echo "validating: a stake begins a validator, and is locked then"
 
 # What must fail: MetaMask's kind of signature, a web page that spends, and an
 # agent that does.

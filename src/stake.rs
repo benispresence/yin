@@ -10,7 +10,7 @@
 //! what it may justify depends on what is already final. Two forks can disagree
 //! on that, and then both finalize without anyone breaking a rule.
 //!
-//! Anybody with a time stake and a bond can validate, and there is no limit on
+//! Anybody with a stake and a bond can validate, and there is no limit on
 //! how many do. Post-quantum signatures can't be merged into one, so blocks
 //! carry them all: up to 64 votes each. With more validators, checkpoints are
 //! further apart, so that every vote has its place, and blocks take longer to
@@ -18,7 +18,7 @@
 //! epochs, not by their heights.
 //!
 //! Votes weigh as much as the bond behind them. What they earn goes by the
-//! shares of the time stakes instead: see contracts/YinStaking.sol.
+//! shares of the stakes instead: see contracts/YinValidating.sol.
 
 use crate::block::{Block, Checkpoint, Evidence, Header, Vote};
 use crate::config::Config;
@@ -42,7 +42,7 @@ pub const MAX_EVIDENCE: usize = 2;
 pub const MAX_ROUNDS: u64 = 64;
 /// Votes count and earn while their target is one of so many latest checkpoints.
 pub const OPEN_EPOCHS: u64 = 4;
-/// A time stake must be for so many days to validate, as in YinStaking.sol.
+/// A stake must be for so many days to validate, as in YinValidating.sol.
 pub const MIN_DAYS: u64 = 364;
 /// The bond is at least one part in so many of the staked amount.
 pub const BOND_PART: u64 = 4;
@@ -56,7 +56,7 @@ pub const RELEASE: u64 = 7;
 /// Ethereum. Without that, leaving votes out would pay.
 const INCLUDER_PART: u64 = 8;
 
-// The slots of YinStaking.sol
+// The slots of YinValidating.sol
 const POT: u64 = 0;
 const OWED: u64 = 1;
 const LAST_CHANGE: u64 = 5;
@@ -84,12 +84,12 @@ pub struct Validator {
     pub bond: u128,
     /// The bonds that can be burned.
     pub risk: u128,
-    /// The units of the time stakes that earn.
+    /// The units of the stakes that earn.
     pub units: U256,
     pub per_unit: U256,
     pub fees: U256,
     pub key_hash: H256,
-    /// The operator's own time stake.
+    /// The operator's own stake.
     pub founder: u64,
 }
 
@@ -278,6 +278,12 @@ impl Finality {
         let next = rules::epoch_blocks(set.len() as u64);
         let poll = Poll { target: g, set, amount: U256::ZERO, voted: Vec::new(), bonds: Vec::new() };
         Finality { finalized: g, justified: g, next, links: vec![g], polls: vec![Arc::new(poll)] }
+    }
+
+    /// What an old block had made final. Nobody votes from there any more.
+    pub fn past(finalized: Checkpoint, justified: Checkpoint, next: u64, set: Arc<Set>) -> Finality {
+        let poll = Poll { target: justified, set, amount: U256::ZERO, voted: Vec::new(), bonds: Vec::new() };
+        Finality { finalized, justified, next, links: vec![justified], polls: vec![Arc::new(poll)] }
     }
 
     /// The latest checkpoint.
@@ -477,7 +483,7 @@ pub fn close_epoch(state: &mut State, epoch: u64) -> (U256, U256) {
 }
 
 /// Pays for a vote: a part to whoever put it into a block, the operator's fee,
-/// and the rest to all time stakes behind the validator, by their shares.
+/// and the rest to all stakes behind the validator, by their shares.
 pub fn pay_vote(state: &mut State, vote: &Vote, earned: U256, maker: &Address) {
     let at = slot(OWED + vote.target.epoch % OPEN_EPOCHS);
     let owed = state.sload(&STAKING, &at);
@@ -509,7 +515,7 @@ pub fn slash(state: &mut State, v: &Validator, today: u64) -> U256 {
 }
 
 /// What genesis writes into the contract for its validators, and their bonds.
-/// They act from the first block on, with the time stakes 1, 2 and so on.
+/// They act from the first block on, with the stakes 1, 2 and so on.
 pub fn genesis(config: &Config) -> (Vec<(U256, U256)>, U256) {
     let mut out = Vec::new();
     let count = config.validators.len() as u64;
@@ -559,7 +565,7 @@ pub fn genesis(config: &Config) -> (Vec<(U256, U256)>, U256) {
 
 // Reading positions
 
-/// A time stake that validates, or has done so and still has its bond here.
+/// A stake that validates, or has done so and still has its bond here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
     pub id: u64,
@@ -599,12 +605,12 @@ pub fn positions_of(staking: &Account, owner: &Address, most: u64) -> Vec<Positi
     (0..count).filter_map(|i| position(staking, staking.slot(&first.wadd(slot(i))).sat_u64())).collect()
 }
 
-/// Whether a time stake belonged to an operator that was slashed.
+/// Whether a stake belonged to an operator that was slashed.
 pub fn is_banned(staking: &Account, id: u64) -> bool {
     !staking.slot(&entry(slot(BANNED), slot(id))).is_zero()
 }
 
-/// The least bond for a time stake of this amount.
+/// The least bond for a stake of this amount.
 pub fn least_bond(amount: U256, operator: bool) -> U256 {
     let part = amount.wadd(slot(BOND_PART - 1)).div(slot(BOND_PART));
     if operator { part.max(MIN_BOND) } else { part }

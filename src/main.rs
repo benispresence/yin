@@ -19,6 +19,7 @@ mod history;
 mod html;
 mod json;
 mod keys;
+mod ledger;
 mod node;
 mod p2p;
 mod phrase;
@@ -32,6 +33,7 @@ mod settings;
 mod shares;
 mod stake;
 mod state;
+mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -71,13 +73,15 @@ yin - the client of the Yin blockchain
                                     with eth_sendTransaction (can be repeated)
     --rpc HOST:PORT                 JSON-RPC (default 127.0.0.1:8545)
     --p2p HOST:PORT                 peers (default 0.0.0.0:30946, or 127.0.0.1:30946 with --dev)
-    --peer IP:PORT                  connect to this node (can be repeated)
+    --peer HOST:PORT                connect to this node (can be repeated)
+    --no-seeds                      don't look for others at the addresses that are built in
+    --max-peers N                   how many connections to have (default 32)
     --archive                       keep the state of every block
     --quiet                         print no line for each block
   options for --dev
     --transition N                  blocks from 100% proof of work to 50/50 (default 100)
     --slot SECONDS                  time between blocks (default 12)
-    --day SECONDS                   length of a day of time staking (default 60)
+    --day SECONDS                   length of a day of staking (default 60)
     --validators N                  validators in genesis (default 4)
     --run-validators LIST           which of them this node runs, as 0,1,2 (default all)
 
@@ -183,6 +187,8 @@ fn run(mut o: Options) -> Result<(), String> {
     let rpc_at = o.value("--rpc")?.unwrap_or(String::from("127.0.0.1:8545"));
     let p2p_at = o.value("--p2p")?.unwrap_or(String::from(if dev { "127.0.0.1:30946" } else { "0.0.0.0:30946" }));
     let peers = o.values("--peer")?;
+    let seeds = !o.flag("--no-seeds");
+    let max_peers = o.number("--max-peers", p2p::MAX_PEERS)?.clamp(1, 1000);
     let files = o.values("--validator")?;
     let accounts = o.values("--account")?;
     let archive = o.flag("--archive") || dev;
@@ -264,8 +270,13 @@ fn run(mut o: Options) -> Result<(), String> {
     *node.fees.lock().unwrap() = fees;
     for p in peers {
         if !node.name_peer(&p) {
-            return Err(format!("--peer needs IP:PORT, not {}", p));
+            return Err(format!("--peer needs HOST:PORT, not {}", p));
         }
+    }
+    node.max_peers.store(max_peers, Ordering::SeqCst);
+    node.load_addresses();
+    for s in config.seeds.iter().filter(|_| seeds) {
+        node.add_seed(s);
     }
     if let Some(s) = &saved {
         settings::restore(&node, s, coinbase.is_some(), here);

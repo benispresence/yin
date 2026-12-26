@@ -4,7 +4,7 @@
 # Needs solc 0.8.26: set SOLC to its path if it is not on the PATH.
 set -euo pipefail
 cd "$(dirname "$0")"
-for pair in YinStaking:STAKING YinTimeStaking:TIME_STAKING; do
+for pair in YinValidating:STAKING YinStake:STAKES; do
     contract=${pair%:*}
     built=$("${SOLC:-solc}" --optimize --optimize-runs 200 --evm-version cancun --metadata-hash none \
         --no-cbor-metadata --bin-runtime "$contract.sol" 2>/dev/null | tail -n 1)

@@ -63,14 +63,14 @@ check(store.accounts[0].used === "0x1", "the signature is counted");
 const raw = JSON.parse(out.rpc.body)[0].params[0];
 check(raw.startsWith("0x06") && raw.length > 5000, "a signed transaction");
 check(reply(out.rpc, store.sent[0].hash).view.html.includes("Waiting"), "it is on its way");
-// Time stakes: the list, starting one and ending one
+// Stakes: the list, starting one and ending one
 const stake = { id: "0x7", owner: me, amount: hex(5e18), days: "0x16c", shares: hex(6e18), firstDay: "0x1", endDay: "0x16d", endTime: hex(1831507200), state: "active", payout: hex(1e16), penalty: hex(6e18), value: "0x0" };
 out = press("go", "stakes");
 check(reply(out.rpc, "0x3b2", "0x8", hex(2e18), history, [stake]).view.html.includes("Until 2028-01-15"), "the stake is in the list");
 press("go", "stake");
 check(press("stake", "", { amount: "1", days: "5556" }).view.html.includes("1 to 5555"), "no stake is longer than 5555 days");
 out = press("stake", "", { amount: "1", days: "5555" });
-check(JSON.parse(out.rpc.body).at(-1).method === "yin_quoteTimeStake", "the node says what a stake gets");
+check(JSON.parse(out.rpc.body).at(-1).method === "yin_quoteStake", "the node says what a stake gets");
 const terms = { shares: hex(3e18), bonusBps: "0x4e20", firstDay: "0x1", endDay: "0x15b4", endTime: hex(2278713600), dayPayout: hex(1e15), penaltyDays: "0xada" };
 out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", terms);
 check(["200% extra", "2042-03-18", "0.001 YIN a day", 'data-do="sign"'].every((t) => out.view.html.includes(t)), "what a new stake means");
@@ -78,7 +78,7 @@ press("go", "stakes");
 out = press("unstake", "7");
 out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", [stake]);
 check(out.view.html.includes("5 YIN less than you staked") && out.view.html.includes('data-do="sign"'), "ending early warns");
-// Validating with a time stake: lending it, what it earns, leaving, and the bond
+// Validating with a stake: lending it, what it earns, leaving, and the bond
 const quote = (rpc, ...more) => reply(rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x1", "0x6001", ...more);
 const staking = "0x" + "946".padStart(40, "0");
 const own = (bonds, more = {}) => {
@@ -123,7 +123,7 @@ check(["owns the coins", other, "never sent anything"].every((t) => out.view.htm
 out = press("go", "home");
 const did = (to, name) => ({ hash: "0x" + "44".repeat(32), blockNumber: "0x6", timestamp: hex(now - 9), from: me, to, value: "0x0", nonce: "0x3", status: "0x1", hasData: true, function: name, transfers: [] });
 html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(staking, "0x379607f5"), did(staking.replace("946", "947"), "0x23b872dd")], next: null }).view.html;
-check(html.includes("Collected from blocks") && html.includes("Gave a time stake away"), "the history names them");
+check(html.includes("Collected from blocks") && html.includes("Gave a stake away"), "the history names them");
 press("account");
 check(tell({ type: "later", name: "account" }).save.accounts.length === 2, "a second account");
 press("lock");
@@ -153,10 +153,10 @@ press("sign");
 out = tell({ type: "locked", store });
 check(out.save.accounts[0].used === "0x2", "the second signature is counted");
 check(reply(out.rpc, "0x" + "22".repeat(32)).answer.result.startsWith("0x"), "the website gets the hash");
-// A website that wants a time stake: the owner sees what it means.
+// A website that wants a stake: the owner sees what it means.
 out = tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to: "0x" + "947".padStart(40, "0"), value: hex(1e18), data: "0x675592ba" + "15b3".padStart(64, "0") }] } });
 out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", null, null, terms);
-check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's time stake is explained");
+check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's stake is explained");
 // Websites can also want to lend it, take it, or begin a validator with it.
 const want2 = (to, data, value = "0x0") => tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to, value, data }] } });
 const w32 = (x) => x.replace("0x", "").padStart(64, "0");
@@ -166,7 +166,7 @@ check(out.view.html.includes("all of it is burned"), "a website's lending is exp
 out = quote(want2(time, "0xb88d4fde" + w32(me) + w32(other) + w32("7") + w32("80") + w32("0")).rpc, null, null, [stake]);
 check(out.view.html.includes("owns the coins") && out.view.html.includes(other), "a website that takes a stake is explained");
 out = quote(want2(time, "0x095ea7b3" + w32(other) + w32("7")).rpc, null, null);
-check(out.view.html.includes("time stake number 7"), "a website that may take a stake later is explained");
+check(out.view.html.includes("stake number 7"), "a website that may take a stake later is explained");
 out = quote(want2(staking, "0xc2d6b020" + "33".repeat(32) + w32("0") + w32("7"), hex(32e18)).rpc, null, null);
 check(out.view.html.includes("Only sign this if the key is yours"), "a website's validator is explained");
 // Numbers that don't fit must not stop it either.

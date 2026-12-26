@@ -20,7 +20,7 @@ pub struct Config {
     /// The time between blocks that the chain aims for, in seconds. It is also
     /// the length of a proof-of-stake round.
     pub slot: u64,
-    /// How long a day of time staking is, in seconds.
+    /// How long a day of staking is, in seconds.
     pub day: u64,
     /// How many blocks it takes to go from 100% proof of work to 50/50.
     pub transition: u64,
@@ -34,10 +34,13 @@ pub struct Config {
     pub launch: u64,
     pub alloc: Vec<(Address, U256)>,
     /// Validators that genesis registers: the operator, and the hash of its key
-    /// as in `stake::key_hash`. Each one has a time stake for the longest time.
+    /// as in `stake::key_hash`. Each one has a stake for the longest time.
     pub validators: Vec<(Address, [u8; 32])>,
-    /// The amount of each of these time stakes. A quarter comes on top as bond.
+    /// The amount of each of these stakes. A quarter comes on top as bond.
     pub genesis_stake: U256,
+    /// Nodes that are always there, to meet others through. They have no say over
+    /// the chain. Any node that others can reach will do.
+    pub seeds: Vec<&'static str>,
 }
 
 /// One year of blocks at 12 seconds each.
@@ -59,18 +62,21 @@ impl Config {
         Config {
             name: String::from("mainnet"),
             chain_id: 946,
-            genesis_time: 1_803_859_200, // 2027-03-01T00:00:00Z
+            genesis_time: 1_798_761_600, // 2027-01-01T00:00:00Z
             slot: 12,
             day: 86_400,
             transition: YEAR,
             gas_limit: 30_000_000,
             base_fee: 1_000_000_000,
-            difficulty: 1 << 24,
-            min_difficulty: 1 << 17,
+            // One laptop can start the chain: at half its power it makes about
+            // 90,000 hashes a second. More miners raise this by themselves.
+            difficulty: 1 << 20,
+            min_difficulty: 1 << 12,
             launch: 4_000_000_000_000_000_000,
             alloc: Vec::new(),
             validators: Vec::new(),
             genesis_stake: U256::ZERO,
+            seeds: vec!["shard.work:30946", "swaysavings.com:30946"],
         }
     }
 
@@ -101,6 +107,7 @@ impl Config {
             alloc: accounts.iter().map(|a| (*a, COIN.wmul(U256::from_u64(1_000_000)))).collect(),
             validators: registered,
             genesis_stake: COIN.wmul(U256::from_u64(4000)),
+            seeds: Vec::new(),
         }
     }
 
@@ -144,7 +151,7 @@ impl Config {
             world.put(&at, account);
         };
         deploy(STAKING, predeploys::STAKING);
-        deploy(timestake::TIME, predeploys::TIME_STAKING);
+        deploy(timestake::TIME, predeploys::STAKES);
         deploy(hex::address("ca11bde05977b3631167028862be2a173976ca11").expect("an address"), predeploys::MULTICALL3);
         deploy(hex::address("4e59b44847b379578588920ca78fbf26c0b4956c").expect("an address"), predeploys::CREATE2_FACTORY);
         deploy(crate::evm::EXPIRY_VERIFIER, predeploys::EXPIRY);

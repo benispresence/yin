@@ -166,16 +166,16 @@ try {
 
   await press("go", "stakes");
   await press("go", "stake");
-  await until(() => run(() => Boolean(document.querySelector("#days"))), "the form of a time stake");
+  await until(() => run(() => Boolean(document.querySelector("#days"))), "the form of a stake");
   await fill("stake", { amount: "2", days: "3641" });
   await shows("with 200% extra for the time");
   await keep("stake");
   await press("sign");
-  await until(async () => (await rpc("yin_timeStakes", me))[0]?.days === "0xe39", "the time stake");
+  await until(async () => (await rpc("yin_stakes", me))[0]?.days === "0xe39", "the stake");
   await press("go", "stakes");
   await until(async () => /2 YIN for 3.641 days/.test(await text()), "the stake in the list");
   await keep("stakes");
-  check(true, "the phone starts a time stake");
+  check(true, "the phone starts a stake");
   await press("one");
   await press("lend");
   await fill("join", { validator: "2", bond: "" });
@@ -198,7 +198,7 @@ try {
   await keep("unlock");
   check(true, "a wallet that Android stopped is locked");
   await fill("unlock", { password });
-  await shows("Lent a time stake", 40);
+  await shows("Lent a stake", 40);
   check(true, "the password opens it, and nothing is lost");
   const fits = await run(() => document.documentElement.scrollWidth <= innerWidth);
   check(fits, "nothing scrolls sideways");

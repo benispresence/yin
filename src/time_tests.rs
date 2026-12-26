@@ -1,4 +1,4 @@
-//! Tests of time staking, with the contract that genesis deploys.
+//! Tests of staking, with the contract that genesis deploys.
 
 use crate::config::{Config, COIN};
 use crate::crypto::keccak::keccak256;
@@ -616,7 +616,7 @@ fn fewer_shares_earn_more_each() {
     }
 }
 
-/// A time stake is an ERC-721 token: whoever owns it gets what it pays.
+/// A stake is an ERC-721 token: whoever owns it gets what it pays.
 #[test]
 fn a_time_stake_changes_hands() {
     deep(|| {
@@ -633,7 +633,7 @@ fn a_time_stake_changes_hands() {
         let done = m.call(me, U256::ZERO, input("tokenURI(uint256)", &[big(second)]));
         let uri = crate::json::abi_text(&done.output).unwrap();
         let json = crate::json::parse(uri.strip_prefix("data:application/json;utf8,").unwrap()).unwrap();
-        assert_eq!(json.get("name").and_then(|v| v.str()), Some("Yin Time Stake %232"));
+        assert_eq!(json.get("name").and_then(|v| v.str()), Some("Yin Stake %232"));
         assert!(json.get("image").and_then(|v| v.str()).unwrap().contains(">400 days<"));
 
         // Only the owner, or somebody that the owner named, can give it away.
@@ -668,4 +668,45 @@ fn a_time_stake_changes_hands() {
         assert!(!m.call(me, U256::ZERO, input("unlock(uint256,uint256)", &[big(first), big(1)])).success);
         m.audit();
     });
+}
+
+/// The yields that docs/STAKING.md and the pages show for a ratio.
+#[test]
+fn yields_follow_the_ratio() {
+    let zero = U256::ZERO;
+    let empty = Totals {
+        today: 1,
+        supply: zero,
+        pool: zero,
+        active: zero,
+        pending: zero,
+        rate: shares::RATE_ONE,
+        part: zero,
+        day_length: 86_400,
+        day_zero: 0,
+        locked: zero,
+        last_id: 0,
+    };
+    assert_eq!(empty.yearly(shares::MAX_DAYS, zero), 0);
+    let mut t = empty.with_coins();
+    for rate in [shares::RATE_ONE, shares::RATE_ONE.wmul(U256::from_u64(3))] {
+        t.rate = rate;
+        let at = |ratio: u64| t.whole().wmul(U256::from_u64(ratio)).div(U256::from_u64(100));
+        for (ratio, short, year, long) in
+            [(100, 40, 48, 120), (50, 56, 68, 170), (25, 80, 96, 240), (10, 127, 152, 380), (4, 200, 240, 602), (1, 401, 481, 1204), (0, 401, 481, 1204)]
+        {
+            for (days, yielded) in [(1, short), (364, year), (3641, long), (5555, long)] {
+                let y = t.yearly(days, at(ratio));
+                assert!(y.abs_diff(yielded) <= 1, "{} days at {}%: {}", days, ratio, y);
+            }
+            assert!(t.ratio(at(ratio)).abs_diff(ratio * 100) <= 1);
+        }
+        // A stake that is one of them earns the same.
+        t.active = at(25);
+        let amount = shares::RATE_ONE.wmul(U256::from_u64(1000));
+        let mut s = TimeStake { id: 1, owner: [1; 20], first: 1, days: 5555, settled: 0, amount, units: t.units_for(amount, 5555), locked_until: 0 };
+        assert!(t.yearly_of(&s).unwrap().abs_diff(240) <= 1);
+        s.days = 0;
+        assert_eq!(t.yearly_of(&s), None);
+    }
 }

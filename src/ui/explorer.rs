@@ -1,6 +1,6 @@
 //! The block explorer.
 
-use super::{time, Fields, Page, View};
+use super::{stakes, Fields, Page, View};
 use crate::account::{Address, EXPIRY_VERIFIER};
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
@@ -33,7 +33,8 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         ("tx", Some(h)) => transaction(v, &hex::hash(h)?),
         ("address", Some(a)) => address(v, &hex::address(a)?, q),
         ("validators", None) => Some(validators(v, q)),
-        ("time", None) => Some((String::from("Time staking"), time::page(v))),
+        ("stakes", None) => Some((String::from("Stake"), stakes::page(v, q))),
+        ("stake", Some(id)) => Some((format!("Stake {}", id), stakes::one(v, id.parse().ok()?)?)),
         ("consensus", None) => Some(consensus(v)),
         ("pending", None) => Some(pending(v)),
         _ => None,
@@ -121,6 +122,42 @@ fn board(v: &View, head: u64) -> Html {
     out
 }
 
+/// When the next block is due. live.js counts down from there.
+fn countdown(v: &View, head: u64, last: u64, validators: bool) -> Html {
+    let (slot, staked) = {
+        let c = v.node.chain.lock().unwrap();
+        (c.config.slot, validators && schedule::is_stake(head + 1, c.config.transition))
+    };
+    let now = crate::chain::now_ms();
+    let mut out = Html::new();
+    if head == 0 && last * 1000 > now {
+        out.raw("<p class=\"next\">The first block can come in ");
+        out.fill("<b role=\"timer\" data-left=\"{}\" data-late=\"no time\">", &[&format!("{}", last * 1000 - now)]);
+        let minutes = (last * 1000 - now).div_ceil(60_000);
+        out.fill("{} d {} h {} min</b></p>", &[minutes / 1440, minutes / 60 % 24, minutes % 60].map(|n| format!("{}", n)).each_ref().map(|s| s.as_str()));
+        return out;
+    }
+    let (due, every) = ((last + slot) * 1000, slot * 1000);
+    if staked {
+        // Each time that a validator misses its turn, it is the next one's.
+        let left = if due > now { due - now } else { every - (now - due) % every };
+        out.raw("<p class=\"next\">Next block <b role=\"timer\" data-before=\"in \" data-late=\"any moment\" ");
+        out.fill("data-left=\"{}\" ", &[&format!("{}", due as i64 - now as i64)]);
+        out.fill("data-again=\"{}\">in {} s</b></p>", &[&format!("{}", every), &format!("{}", left.div_ceil(1000))]);
+    } else {
+        // Mining takes as long as it takes. This is the average.
+        let left = due.saturating_sub(now);
+        out.raw("<p class=\"next\">Next block <b role=\"timer\" data-before=\"in about \" ");
+        out.fill("data-left=\"{}\" data-late=\"any moment\">", &[&format!("{}", left)]);
+        if left == 0 {
+            out.raw("any moment</b></p>");
+        } else {
+            out.fill("in about {} s</b></p>", &[&format!("{}", left.div_ceil(1000))]);
+        }
+    }
+    out
+}
+
 /// The latest blocks and the state of the chain, over the width of the page.
 pub fn hero(v: &View) -> Html {
     let (head, last_final, share, base_fee, waiting, active, silent) = {
@@ -137,8 +174,10 @@ pub fn hero(v: &View) -> Html {
     let mut out = Html::new();
     out.raw("<section class=\"kaya-band\" data-live=\"hero\"><div class=\"in hero\"><div>");
     out.fill("<h1>Block <a href=\"{}/block/{}\">{}</a></h1>", &[&v.base, &format!("{}", h.number), &count(h.number)]);
+    let active_now = active > 0 && !silent;
+    out.add(&countdown(v, h.number, h.timestamp, active_now));
     if h.number == 0 && h.timestamp > v.now {
-        out.fill("<p class=\"lead\">The first block can be mined from {}.</p>", &[&date(h.timestamp)]);
+        out.fill("<p class=\"lead\">Yin begins on {}.</p>", &[&date(h.timestamp)]);
     } else if h.number == 0 {
         out.raw("<p class=\"lead\">Nobody has made a block yet.</p>");
     } else {
@@ -176,7 +215,7 @@ fn home(v: &View) -> (String, Html) {
         let chain = v.node.chain.lock().unwrap();
         let mut n = head;
         while list.len() < 10 && head - n < 2000 {
-            if let Some(e) = chain.at(n) {
+            if let Some(e) = if chain.is_bare(n) { None } else { chain.at(n) } {
                 for i in (0..e.block.txs.len()).rev() {
                     list.push((e.clone(), i));
                 }
@@ -553,7 +592,7 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     }
     for b in rpc::bonds_of(v.node, a).iter().take(20) {
         let mut line = Html::new();
-        line.fill("{} YIN behind <a href=\"{}/validators\">validator {}</a>, for time stake {}", &[
+        line.fill("{} YIN behind <a href=\"{}/validators\">validator {}</a>, for stake {}", &[
             &units(b.position.bond, 18),
             &v.base,
             &count(b.position.validator as u64),
@@ -564,8 +603,10 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     for x in rpc::time_stakes_of(v.node, a).iter().take(20) {
         let days = if x.stake.days == 1 { String::from("1 day") } else { format!("{} days", count(x.stake.days)) };
         let mut line = Html::new();
+        let id = format!("{}", x.stake.id);
+        line.fill("<a href=\"{}/stake/{}\">Number {}</a>: ", &[&v.base, &id, &count(x.stake.id)]);
         line.fill("{} YIN for {}, with {} YIN earned", &[&units(x.stake.amount, 18), &days, &about(x.payout, 18, 6)]);
-        row(&mut out, "Time stake", &line);
+        row(&mut out, "Stake", &line);
     }
     out.raw("</dl><h2>Transactions</h2>");
     if found.list.is_empty() {
@@ -601,7 +642,7 @@ fn validators(v: &View, q: &Fields) -> (String, Html) {
         &about(total, 18, 2),
     ]);
     if all == 0 {
-        out.raw("<p>Nobody validates yet, so miners make every block. It takes a time stake of 364 days or more, and a ");
+        out.raw("<p>Nobody validates yet, so miners make every block. It takes a stake of 364 days or more, and a ");
         out.raw("bond of a quarter of it, which is at least 32 YIN.</p></section>");
         return (String::from("Validators"), out);
     }

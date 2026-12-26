@@ -1,7 +1,7 @@
 //! Tests of the consensus and of transactions.
 
 use crate::block::{Block, Checkpoint, Evidence, Vote};
-use crate::chain::{Chain, Refused, Turn};
+use crate::chain::{Chain, Entry, Refused, Turn};
 use crate::config::{dev_account_seed, dev_seed, Config, COIN, YEAR};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile, SIGNATURE_SIZE};
@@ -363,7 +363,7 @@ fn a_double_vote_burns_the_stake() {
         assert!(head.set.get(2).is_none() && head.set.len() == 3);
         let v = stake::validator(net.chain.head_world().get(&STAKING).unwrap(), 2).unwrap();
         assert_eq!((v.bond, v.risk, v.slashed), (0, 0, net.time().today));
-        // Its time stake isn't touched.
+        // Its stake isn't touched.
         let s = timestake::stake(net.chain.head_world().get(&TIME).unwrap(), 3).unwrap();
         assert_eq!(s.amount, COIN.wmul(big(4000)));
         assert_eq!(net.chain.evidence_count(), 0);
@@ -471,6 +471,115 @@ fn blocks_come_back_from_disk() {
         assert!(Net::new(11).chain.open(&path).is_err());
         assert_eq!(std::fs::metadata(&path).unwrap().len(), whole as u64);
         std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(format!("{}.receipts", path)).unwrap();
+    });
+}
+
+/// Two chains have the same blocks, and know the same about them.
+fn same(a: &Chain, b: &Chain) {
+    assert_eq!(a.head().hash, b.head().hash);
+    for n in 0..=b.head().block.header.number {
+        let (x, y) = (a.at(n).unwrap(), b.at(n).unwrap());
+        assert_eq!((x.hash, x.size, x.silence, x.work), (y.hash, y.size, y.silence, y.work), "block {}", n);
+        assert_eq!((x.total_difficulty, x.reward), (y.total_difficulty, y.reward));
+        assert_eq!((x.finality.finalized, x.finality.justified), (y.finality.finalized, y.finality.justified));
+        assert_eq!((x.finality.next, x.set.len()), (y.finality.next, y.set.len()));
+        assert_eq!(x.block.encode(), y.block.encode());
+        let all = |e: &Entry| e.receipts.iter().flat_map(|r| [r.save(), r.encode()].concat()).collect::<Vec<u8>>();
+        assert_eq!(all(&x), all(&y));
+        for (i, tx) in y.block.txs.iter().enumerate() {
+            let (e, at) = a.find_tx(&tx.hash).unwrap();
+            assert_eq!((e.hash, at), (y.hash, i));
+        }
+        assert_eq!(a.entry(&y.hash).unwrap().hash, y.hash);
+        assert!(!a.is_bare(n) || y.block.txs.is_empty());
+        assert_eq!(a.ancestor(&a.head().hash, n), Some(y.hash));
+    }
+    assert!(a.stakes.latest().eq(b.stakes.latest()));
+    assert_eq!(a.stakes.over, b.stakes.over);
+}
+
+/// Old blocks are only on disk, and nobody can tell: not when somebody asks for
+/// them, not when a fork that began before them wins, and not after a restart.
+#[test]
+fn old_blocks_leave_the_memory() {
+    deep(|| {
+        let path = format!("{}/yin-old-{}.rlp", std::env::temp_dir().display(), std::process::id());
+        let new = || Chain::new(Config::dev(1 << 40, 12, 0), false);
+        let next = |c: &Chain, coinbase: u8, after: u64| {
+            c.build([coinbase; 20], c.head().block.header.timestamp + after, b"test", false).unwrap()
+        };
+        let mut chain = new();
+        chain.open(&path).unwrap();
+        // One that keeps everything, and one that leaves it at block 300.
+        let (mut plain, mut fork) = (new(), new());
+        let mut me = key(4);
+        for n in 1..=2000u64 {
+            let id = chain.config.chain_id;
+            let nonce = plain.head_world().get(&owner(4)).unwrap().nonce;
+            let data = match n {
+                10 | 50 | 900 => Some((COIN.wmul(big(100)), timestake::call("stakeStart(uint256)", 5))),
+                100 => Some((U256::ZERO, timestake::call("stakeEnd(uint256)", 1))),
+                _ => None,
+            };
+            if let Some((value, input)) = data {
+                plain.submit(call(&mut me, id, nonce, TIME, value, input)).unwrap();
+            }
+            let block = next(&plain, 1, 12);
+            assert_eq!(plain.import(block.clone(), true), Ok(true));
+            if n <= 300 {
+                assert_eq!(fork.import(block.clone(), true), Ok(true));
+            } else {
+                // Slower, so it is lighter.
+                let side = next(&fork, 2, 13);
+                assert_eq!(fork.import(side.clone(), true), Ok(true));
+                if n > 310 {
+                    assert_eq!(chain.import(fork.at(n - 10).unwrap().block.clone(), true), Ok(false));
+                }
+            }
+            assert_eq!(chain.import(block, true), Ok(true));
+        }
+        assert_eq!((plain.stakes.len(), plain.stakes.over), (3, 1));
+        assert!(plain.kept() == 2001 && chain.kept() < 1500 + 1700, "{} in memory", chain.kept());
+        same(&chain, &plain);
+        assert!(chain.is_bare(20) && !chain.is_bare(10) && !chain.is_bare(2000));
+        for who in [owner(4), TIME] {
+            let find = |c: &Chain| crate::history::search(c, &who, None, 25).list.iter().map(|(e, i)| (e.hash, *i)).collect::<Vec<_>>();
+            assert_eq!(find(&chain), find(&plain));
+            assert_eq!(find(&chain).len(), 4);
+        }
+        let old = plain.at(20).unwrap().block.clone();
+        assert_eq!(chain.import(old, true), Err(Refused::Known));
+        let late = plain.at(1).unwrap();
+        assert_eq!(chain.after(&[late.hash], 3)[0].hash, plain.at(2).unwrap().hash);
+
+        // After a restart it is the same chain.
+        drop(chain);
+        let mut chain = new();
+        assert_eq!(chain.open(&path).unwrap(), 2000);
+        same(&chain, &plain);
+
+        // The fork gets heavier. Most of what it replaces is only on disk.
+        for n in 1991..=2000 {
+            assert_eq!(chain.import(fork.at(n).unwrap().block.clone(), true), Ok(false));
+        }
+        while fork.head().total_difficulty <= plain.head().total_difficulty {
+            let block = next(&fork, 2, 1);
+            assert_eq!(fork.import(block.clone(), true), Ok(true));
+            let _ = chain.import(block, true).unwrap();
+        }
+        assert_eq!((fork.stakes.len(), fork.stakes.over), (2, 1));
+        same(&chain, &fork);
+        // And it goes on from there.
+        for _ in 0..100 {
+            let block = next(&fork, 3, 12);
+            assert_eq!(fork.import(block.clone(), true), Ok(true));
+            assert_eq!(chain.import(block, true), Ok(true));
+        }
+        same(&chain, &fork);
+        for f in [path.clone(), format!("{}.receipts", path)] {
+            std::fs::remove_file(f).unwrap();
+        }
     });
 }
 
@@ -1184,7 +1293,7 @@ fn lenders_share_the_slashing() {
         let mut crowd = Crowd::new();
         let of = timestake::call_with;
         let none = U256::ZERO;
-        // Genesis gave account 2 the time stake 3 behind validator 2.
+        // Genesis gave account 2 the stake 3 behind validator 2.
         assert_eq!(crowd.send(&mut net, vec![(4, TIME, coins(400), timestake::call("stakeStart(uint256)", 364))]), [true]);
         let lent = 5;
         assert_eq!(crowd.send(&mut net, vec![(4, STAKING, coins(100), of(JOIN, &[big(2), big(lent)]))]), [true]);
@@ -1221,7 +1330,7 @@ fn lenders_share_the_slashing() {
             assert_eq!(ask(&net, STAKING, "bondState(uint256)", &[big(id)]), [U256::ONE, none]);
         }
         // Nobody can join it any more. What both earned before is still theirs,
-        // and so are the time stakes.
+        // and so are the stakes.
         let withdraw = |id: u64| timestake::call("withdraw(uint256)", id);
         let had = balance(net.chain.head_world(), &owner(4));
         let rest = earned(&net, lent);
@@ -1391,4 +1500,37 @@ fn forks_do_not_both_finalize() {
     // Both justified their own checkpoints, but only what they share is final.
     assert_eq!([forks[0].justified, forks[1].justified], [point(1, 10), point(2, 12)]);
     assert_eq!([forks[0].finalized, forks[1].finalized], [point(1, 1), point(2, 0)]);
+}
+
+/// How much memory empty blocks take. Not a test: it prints what it measures.
+#[test]
+#[ignore]
+fn memory_of_empty_blocks() {
+    deep(|| {
+        let size = || {
+            let me = format!("{}", std::process::id());
+            let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &me]).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().parse::<u64>().unwrap()
+        };
+        let mut config = Config::dev(1 << 40, 12, 0);
+        config.day = 86_400;
+        let mut chain = Chain::new(config, false);
+        let path = format!("{}/yin-memory-{}.rlp", std::env::temp_dir().display(), std::process::id());
+        chain.open(&path).unwrap();
+        let mut before = size();
+        for part in 1..=4 {
+            for _ in 0..5000 {
+                let time = chain.head().block.header.timestamp + 12;
+                let block = chain.build([1; 20], time, b"test", false).unwrap();
+                assert_eq!(chain.import(block, true), Ok(true));
+            }
+            let now = size();
+            println!("{} blocks: {} MB, {} bytes a block", part * 5000, now / 1024, (now - before) * 1024 / 5000);
+            before = now;
+        }
+        for f in [path.clone(), format!("{}.receipts", path)] {
+            println!("{} bytes a block on disk", std::fs::metadata(&f).unwrap().len() / 20_000);
+            std::fs::remove_file(f).unwrap();
+        }
+    });
 }

@@ -61,7 +61,7 @@ weight days = 1820 + min (days - 1) 3640
 
 -- ---- New coins
 
--- What a day can make for the time stakes. Its blocks can make twice as much.
+-- What a day can make for the stakes. Its blocks can make twice as much.
 abbrev pub day_part : ℕ → ℕ
 day_part supply = supply * 33 / 1000000
 

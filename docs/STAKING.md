@@ -1,9 +1,9 @@
-# Time staking
+# Staking
 
 Lock YIN for 1 to 5555 days, chosen at the start, and earn new YIN every day by your shares. That needs no computer. Any
 amount will do.
 
-A time stake is also what validating takes. One of 364 days or more can go behind a validator, with a bond on top, and then
+A stake is also what validating takes. One of 364 days or more can go behind a validator, with a bond on top, and then
 it also earns from blocks. Only the bond can be burned for breaking a rule. [CONSENSUS.md](CONSENSUS.md#validating) has
 that part.
 
@@ -12,20 +12,22 @@ its bonus for longer stakes and without its bonus for bigger ones.
 
 ## How to use it
 
-- **In the browser:** the page "Time staking" of your node shows what a stake would get before you sign.
+- **In the browser:** the page "Stake" of your node shows what a stake would get before you sign. It also has the overview,
+  which anybody can see in the block explorer: how much is staked, today's yield, the yield for every ratio, and all stakes
+  that there have been, active and ended, with what each one has earned and earns now.
 - **In the wallet:** the tab "Stakes", in the extension and on Android.
 - **On the command line,** with an account that the node signs for:
 
 ```sh
 TIME=0x0000000000000000000000000000000000000947
 cast send --unlocked --from 0xYOU $TIME 'stakeStart(uint256)' 5555 --value 100ether
-cast rpc yin_timeStakes 0xYOU           # your stakes, and what ending each one pays now
+cast rpc yin_stakes 0xYOU           # your stakes, and what ending each one pays now
 cast send --unlocked --from 0xYOU $TIME 'stakeEnd(uint256)' ID
 ```
 
-For programs there are also `yin_timeStaking` (the totals), `yin_quoteTimeStake` (what a stake would get) and `yin_bonds`
-(your stakes that validate). On a
-practice network a day takes a minute, or what `yin run --dev --day SECONDS` says.
+For programs there are also `yin_staking` (the totals and today's yield), `yin_stake` (any stake by its number, also if it
+has ended), `yin_quoteStake` (what a stake would get) and `yin_bonds` (your stakes that validate). On a practice network a
+day takes a minute, or what `yin run --dev --day SECONDS` says.
 
 ## The rules
 
@@ -49,12 +51,12 @@ are HEX's numbers. The amount never changes the weight. The last column is for d
 **The pot** of a day is 33 millionths of all coins, which is 1.2% a year. It is a third of
 [all new coins](CONSENSUS.md#new-coins), which are at most 3.69% a year with those for blocks.
 
-**The yield** follows how many shares there are, compared with all that there could be: with every coin staked for the
-longest time. If there are fewer shares, less of the pot is paid, but each share gets more. With a quarter of the shares, half
+**The yield** follows the ratio: how many shares there are, compared with all that there could be, with every coin staked for
+the longest time. For 3641 days or more, it is 1.2% a year divided by the square root of the ratio. If there are fewer shares, less of the pot is paid, but each share gets more. With a quarter of the shares, half
 of the pot is paid, so each share gets twice as much. This is the square root that Ethereum pays its validators by. What isn't
 paid is never made.
 
-| Shares, of all that there could be | Of the pot, paid | 1 day at a time, a year | 364 days | 3641 days or more |
+| Ratio | Of the pot, paid | 1 day at a time, a year | 364 days | 3641 days or more |
 |---|---|---|---|---|
 | 100% | 100% | 0.40% | 0.48% | 1.20% |
 | 50% | 71% | 0.57% | 0.68% | 1.70% |
@@ -76,7 +78,7 @@ yield no longer rises. Otherwise a single small stake would get most of the pot.
   Anyone can stop this for you with `stakeGoodAccounting(ID)`. The coins then wait for you.
 - Half of each penalty goes into the next day's pot, for the others who stake. The other half is burned.
 
-**A stake is an NFT:** an ERC-721 token called "Yin Time Stake" (YINTIME). You can sell it or give it away with all that it
+**A stake is an NFT:** an ERC-721 token called "Yin Stake" (YINSTAKE). You can sell it or give it away with all that it
 has earned, in Yin's wallet, on your node's page, or with any contract for such tokens. Two things are different for a stake
 that validates:
 
@@ -131,7 +133,7 @@ one long stake, and stakes of 364 days 19% to 37%.
 
 ## How it is part of Yin
 
-The stakes are in a contract at `0x…0947`, [YinTimeStaking.sol](../contracts/YinTimeStaking.sol), which genesis puts
+The stakes are in a contract at `0x…0947`, [YinStake.sol](../contracts/YinStake.sol), which genesis puts
 there, next to the validators' at `0x…0946`. This way every tool for Ethereum can read and use it.
 
 The money comes from the node itself. In `src/timestake.rs`, the first block of a new day ends the old one before any

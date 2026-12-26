@@ -9,7 +9,7 @@
 
 mod control;
 mod explorer;
-mod time;
+mod stakes;
 mod validating;
 
 use crate::account::Address;
@@ -106,7 +106,7 @@ impl<'a> View<'a> {
         }
         let known = match hex::encode(a).as_str() {
             "0000000000000000000000000000000000000946" => "Validators' stakes",
-            "0000000000000000000000000000000000000947" => "Time staking",
+            "0000000000000000000000000000000000000947" => "Stakes",
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
@@ -147,7 +147,8 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     let first = path.split('/').nth(1).unwrap_or("");
     let here = match first {
         "block" => "blocks",
-        "validators" if v.owner => "staking",
+        "stake" => "stakes",
+        "validators" if v.owner => "validating",
         other => other,
     };
     let mut link = |to: &str, label: &str| {
@@ -158,14 +159,14 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
         link("node", "My node");
         link("accounts", "Accounts");
         link("mining", "Mining");
-        link("staking", "Validating");
+        link("validating", "Validating");
         link("network", "Network");
     }
     link("", "Explorer");
     if !v.owner {
         link("blocks", "Blocks");
     }
-    link("time", "Time staking");
+    link("stakes", "Stake");
     if !v.owner {
         link("validators", "Validators");
     }

@@ -10,7 +10,9 @@ async function refresh() {
   if (busy || document.hidden || parts().every((p) => p.dataset.live === "none")) return;
   busy = true;
   try {
-    const answer = await fetch(location.href.replace(/([?&])(done|problem)=[^&]*/g, "$1"));
+    const here = location.href.replace(/([?&])(done|problem)=[^&#]*/g, "$1");
+    // Programs that don't ask for a page get something else at "/".
+    const answer = await fetch(here, { headers: { accept: "text/html" } });
     if (!answer.ok) return;
     const fresh = new DOMParser().parseFromString(await answer.text(), "text/html");
     for (const part of parts()) {
@@ -18,7 +20,9 @@ async function refresh() {
       // What waited for a block has one now.
       if (!next && part.dataset.live === "wait") return location.reload();
       if (next && !inUse(part) && part.innerHTML !== next.innerHTML) part.replaceWith(document.adoptNode(next));
+      else if (next && inUse(part)) renew(part, next);
     }
+    tick();
   } catch {
     // The node is away. The next try may find it.
   } finally {
@@ -26,6 +30,51 @@ async function refresh() {
   }
 }
 
+// How long it is until something, in the units that matter.
+function spell(ms) {
+  const s = Math.ceil(ms / 1000);
+  const all = [[Math.floor(s / 86400), "d"], [Math.floor(s / 3600) % 24, "h"], [Math.floor(s / 60) % 60, "min"], [s % 60, "s"]];
+  const first = all.findIndex(([n]) => n > 0);
+  return all.slice(first < 0 ? 3 : first).map(([n, unit]) => `${n} ${unit}`).join(" ");
+}
+
+// When each countdown came to the page. The node says how much was left then, so
+// the clock of this computer doesn't matter.
+const since = new WeakMap();
+let asked = 0;
+const clocks = (part) => [...part.querySelectorAll("[data-left]")];
+
+function tick() {
+  for (const clock of clocks(document)) {
+    if (!since.has(clock)) since.set(clock, performance.now());
+    let left = Number(clock.dataset.left) - (performance.now() - since.get(clock));
+    // What is due should be there soon.
+    if (left <= 0 && left > -10000 && performance.now() - asked > 1000) {
+      asked = performance.now();
+      refresh();
+    }
+    // If it doesn't come, somebody else's turn begins.
+    const again = Number(clock.dataset.again);
+    const missed = -left % again;
+    if (left <= 0 && again && missed > Math.min(3000, again / 2)) left = again - missed;
+    const text = left > 0 ? (clock.dataset.before ?? "") + spell(left) : clock.dataset.late;
+    if (clock.textContent !== text) clock.textContent = text;
+  }
+}
+
+// The countdown goes on in a part that stays as it is because it is in use.
+function renew(part, next) {
+  const fresh = clocks(next);
+  clocks(part).forEach((clock, i) => {
+    if (!fresh[i]) return;
+    for (const name of clock.getAttributeNames()) if (name.startsWith("data-")) clock.removeAttribute(name);
+    for (const { name, value } of fresh[i].attributes) clock.setAttribute(name, value);
+    since.set(clock, performance.now());
+  });
+}
+
 if (parts().length) setInterval(refresh, 3000);
+tick();
+setInterval(tick, 200);
 // A message is for once: a reload should not show it again.
 if (/[?&](done|problem)=/.test(location.search)) history.replaceState(null, "", location.pathname);

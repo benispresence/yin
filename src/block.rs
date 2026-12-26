@@ -367,7 +367,75 @@ fn encode_logs(logs: &[Log]) -> Vec<u8> {
     rlp::list(&all)
 }
 
+fn load_logs(item: &Item) -> Option<Vec<Log>> {
+    let mut out = Vec::new();
+    for l in item.list()? {
+        let i = l.list()?;
+        if i.len() != 3 {
+            return None;
+        }
+        let mut topics = Vec::new();
+        for t in i[1].list()? {
+            topics.push(t.array()?);
+        }
+        out.push(Log { address: i[0].array()?, topics, data: i[2].bytes()?.to_vec() });
+    }
+    Some(out)
+}
+
 impl Receipt {
+    /// All of it for the node's own disk, unlike what the header commits to.
+    pub fn save(&self) -> Vec<u8> {
+        let mut p = Vec::new();
+        for v in [self.kind as u64, self.success as u64, self.cumulative_gas, self.gas_used] {
+            rlp::put_u64(&mut p, v);
+        }
+        rlp::put_u256(&mut p, &self.gas_price);
+        p.extend_from_slice(&encode_logs(&self.logs));
+        rlp::put_bytes(&mut p, self.created.as_ref().map_or(&[], |a| &a[..]));
+        rlp::put_bytes(&mut p, &self.payer);
+        let mut frames = Vec::new();
+        for f in &self.frames {
+            let mut one = Vec::new();
+            rlp::put_u64(&mut one, f.status as u64);
+            rlp::put_u64(&mut one, f.gas_used);
+            one.extend_from_slice(&encode_logs(&f.logs));
+            frames.extend_from_slice(&rlp::list(&one));
+        }
+        p.extend_from_slice(&rlp::list(&frames));
+        rlp::list(&p)
+    }
+
+    pub fn load(item: &Item) -> Option<Receipt> {
+        let i = item.list()?;
+        if i.len() != 9 {
+            return None;
+        }
+        let logs = load_logs(&i[5])?;
+        let mut bloom = [0; 256];
+        add_to_bloom(&mut bloom, &logs);
+        let mut frames = Vec::new();
+        for f in i[8].list()? {
+            let f = f.list()?;
+            if f.len() != 3 {
+                return None;
+            }
+            frames.push(FrameReceipt { status: f[0].u64()? as u8, gas_used: f[1].u64()?, logs: load_logs(&f[2])? });
+        }
+        Some(Receipt {
+            kind: i[0].u64()? as u8,
+            success: i[1].u64()? != 0,
+            cumulative_gas: i[2].u64()?,
+            gas_used: i[3].u64()?,
+            gas_price: i[4].u256()?,
+            logs,
+            bloom,
+            created: if i[6].bytes()?.is_empty() { None } else { Some(i[6].array()?) },
+            payer: i[7].array()?,
+            frames,
+        })
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut p = Vec::new();
         if self.kind == FRAME_TYPE {
