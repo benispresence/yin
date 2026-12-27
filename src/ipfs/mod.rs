@@ -1,8 +1,9 @@
-//! Makes this node one of IPFS too, for one purpose: the images of tokens. It
-//! gives them to everybody on IPFS who asks, tells IPFS's directory that they are
-//! here, and gets from IPFS what no node of Yin has.
+//! Makes this node one of IPFS too, for one purpose: pictures. It gives those that
+//! were uploaded to it to everybody on IPFS who asks, and tells IPFS's directory
+//! that they are here. When somebody looks at a picture that no node of Yin has,
+//! it gets it from IPFS.
 //!
-//! Every node can get images from there. Only one that others have reached from
+//! Every node can get pictures from there. Only one that others have reached from
 //! the internet gives them, since nobody would find the way to the rest.
 //!
 //! Everything here is what IPFS programs speak: libp2p over TCP on the same port
@@ -14,13 +15,13 @@ mod wire;
 
 use crate::account::H256;
 use crate::chain::now;
-use crate::cid;
+use crate::cid::{self, Codec};
 use crate::crypto::sha2::sha256;
 use crate::keys;
 use crate::node::Node;
 use crate::p2p::is_public;
 use link::{Link, Me};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,6 +48,29 @@ const BURST: u64 = 20;
 const PACE: u64 = 180;
 /// The most that this node sends to IPFS in an hour, in bytes
 const HOURLY: u64 = 1 << 30;
+/// How many bytes wait on a connection at most, and how many files that the other
+/// side has asked for
+const AHEAD: usize = 512 << 10;
+const OWED: usize = 20_000;
+/// How many files to look for at once, how many to ask for at once, and after how
+/// many seconds to try again what didn't work
+const SEARCHES: usize = 4;
+const TOGETHER: usize = 32;
+const RETRY: u64 = 60;
+/// For how long to remember who has a file, in seconds
+const REMEMBERED: u64 = 3600;
+
+struct Source {
+    holders: Vec<Contact>,
+    found: u64,
+    /// When this node may ask them, or look for others
+    next: u64,
+    busy: bool,
+}
+
+/// What the other side of a connection has asked for and will still get: each file
+/// under the name that it gave.
+type Owed = VecDeque<(H256, Codec)>;
 
 pub struct Ipfs {
     pub on: bool,
@@ -59,9 +83,10 @@ pub struct Ipfs {
     /// Where others see this node, and how many said so
     seen: HashMap<IpAddr, u32>,
     guests: usize,
-    /// When each file was announced last, and when it was looked for
+    /// When each file was announced last
     announced: HashMap<H256, u64>,
-    looked: HashMap<H256, u64>,
+    /// Who has the files or folders that this node has looked for
+    sources: HashMap<H256, Source>,
     sent: (u64, u64),
 }
 
@@ -76,7 +101,7 @@ impl Ipfs {
             seen: HashMap::new(),
             guests: 0,
             announced: HashMap::new(),
-            looked: HashMap::new(),
+            sources: HashMap::new(),
             sent: (0, 0),
         }
     }
@@ -176,9 +201,9 @@ pub fn serve(node: &Node, stream: TcpStream) {
         ipfs.me.clone()
     };
     if let Some(mut link) = Link::new(stream, &me, false, offers()) {
-        let (start, mut last) = (now(), now());
-        while link.step(1000).is_some() {
-            if tend(node, &mut link, &mut Vec::new()) {
+        let (start, mut last, mut owed) = (now(), now(), Owed::new());
+        while link.step(if owed.is_empty() { 1000 } else { 20 }).is_some() {
+            if tend(node, &mut link, &mut Vec::new(), &mut owed) {
                 last = now();
             }
             if now() > last + QUIET || now() > start + LONGEST {
@@ -191,7 +216,7 @@ pub fn serve(node: &Node, stream: TcpStream) {
 
 /// Answers what the other side of a connection asks. Files that come are added to
 /// `got`. Returns whether there was anything.
-fn tend(node: &Node, link: &mut Link, got: &mut Vec<Vec<u8>>) -> bool {
+fn tend(node: &Node, link: &mut Link, got: &mut Vec<Vec<u8>>, owed: &mut Owed) -> bool {
     let mut any = false;
     for (id, what) in link.guests() {
         if what == WHO {
@@ -206,12 +231,37 @@ fn tend(node: &Node, link: &mut Link, got: &mut Vec<Vec<u8>>) -> bool {
         } else {
             while let Some(m) = link.message(id) {
                 any = true;
-                files(node, link, what, &m, got);
+                files(node, link, what, &m, got, owed);
             }
         }
         if !link.is_open(id) {
             link.finish(id);
         }
+    }
+    any | pay(node, link, owed)
+}
+
+/// Sends some of what the other side has asked for, once it has read enough of
+/// what came before.
+fn pay(node: &Node, link: &mut Link, owed: &mut Owed) -> bool {
+    let (mut out, mut any) = (Vec::new(), false);
+    while link.waiting() + out.len() < AHEAD {
+        let (file, codec) = match owed.pop_front() {
+            Some(x) => x,
+            None => break,
+        };
+        let data = node.images.lock().unwrap().get(&file);
+        if let Some(d) = data.filter(|d| node.ipfs.lock().unwrap().spend(d.len())) {
+            let mut block = Vec::with_capacity(d.len() + 16);
+            put(&mut block, 1, &codec.prefix());
+            put(&mut block, 2, &d);
+            put(&mut out, 3, &block);
+        }
+        any = true;
+    }
+    if !out.is_empty() {
+        let id = link.open(FILES, &framed(&out));
+        link.finish(id);
     }
     any
 }
@@ -233,12 +283,12 @@ fn about(node: &Node) -> Vec<u8> {
 
 /// Reads a message of Bitswap: which files the other side wants, and files that it
 /// sends. The answer goes over a stream of this side's own, as is the custom.
-fn files(node: &Node, link: &mut Link, kind: &'static str, m: &[u8], got: &mut Vec<Vec<u8>>) {
+fn files(node: &Node, link: &mut Link, kind: &'static str, m: &[u8], got: &mut Vec<Vec<u8>>, owed: &mut Owed) {
     for block in parts(m, 3) {
-        got.extend(parts(block, 2).first().filter(|b| b.len() <= crate::images::LARGEST).map(|b| b.to_vec()));
+        got.extend(parts(block, 2).first().filter(|b| b.len() <= crate::folder::LARGEST).map(|b| b.to_vec()));
     }
     let mut out = Vec::new();
-    for wish in parts(m, 1).into_iter().flat_map(|list| parts(list, 1)).take(256) {
+    for wish in parts(m, 1).into_iter().flat_map(|list| parts(list, 1)).take(4096) {
         let (mut name, mut cancel, mut only_ask, mut tell) = (&[][..], false, false, false);
         for (field, v) in fields(wish) {
             match (field, v) {
@@ -249,19 +299,16 @@ fn files(node: &Node, link: &mut Link, kind: &'static str, m: &[u8], got: &mut V
                 _ => {}
             }
         }
+        let file = cid::from_bytes(name);
         if cancel {
+            owed.retain(|o| Some(*o) != file);
             continue;
         }
-        let file = cid::from_bytes(name);
-        let is_here = file.is_some_and(|f| node.images.lock().unwrap().is_listed(&f));
-        if is_here && !only_ask {
-            // Somebody who doesn't read what they asked for gets no more.
-            let data = if link.waiting() + out.len() > 1 << 20 { None } else { file.and_then(|f| node.images.lock().unwrap().get(&f)) };
-            if let Some(d) = data.filter(|d| node.ipfs.lock().unwrap().spend(d.len())) {
-                let mut block = Vec::with_capacity(d.len() + 16);
-                put(&mut block, 1, &cid::PREFIX);
-                put(&mut block, 2, &d);
-                put(&mut out, 3, &block);
+        let here = file.filter(|f| node.images.lock().unwrap().is_listed(&f.0));
+        let is_here = here.is_some();
+        if let (Some(f), false) = (here, only_ask) {
+            if owed.len() < OWED && !owed.contains(&f) {
+                owed.push_back(f);
             }
         } else if is_here || tell {
             let mut there = Vec::new();
@@ -276,37 +323,92 @@ fn files(node: &Node, link: &mut Link, kind: &'static str, m: &[u8], got: &mut V
     }
 }
 
-/// Gets a file from a node that says it has it.
-fn fetch(node: &Node, from: &Contact, file: &H256) -> Option<Vec<u8>> {
-    let mut link = from.at.iter().find_map(|a| greet(node, a))?;
-    let (mut wish, mut list, mut m) = (Vec::new(), Vec::new(), Vec::new());
-    put(&mut wish, 1, &cid::to_bytes(file));
-    put_number(&mut wish, 2, 1);
-    put_number(&mut wish, 5, 1);
-    put(&mut list, 1, &wish);
+/// Gets files from a node that says it has them, and hands each one on. Returns
+/// how many came.
+fn fetch(node: &Node, from: &Contact, files: &[(H256, Codec)], take: &mut dyn FnMut(Vec<u8>)) -> usize {
+    let mut link = match from.at.iter().find_map(|a| greet(node, a)) {
+        Some(l) => l,
+        None => return 0,
+    };
+    let (mut list, mut m) = (Vec::new(), Vec::new());
+    for (file, codec) in files {
+        let mut wish = Vec::new();
+        put(&mut wish, 1, &cid::to_bytes(file, *codec));
+        put_number(&mut wish, 2, 1);
+        put_number(&mut wish, 5, 1);
+        put(&mut list, 1, &wish);
+    }
     put_number(&mut list, 2, 1);
     put(&mut m, 1, &list);
     let id = link.open(FILES, &framed(&m));
-    let until = now() + 20;
-    let mut got = Vec::new();
-    while now() <= until {
-        link.step(200)?;
-        tend(node, &mut link, &mut got);
-        if let Some(at) = got.iter().position(|d| sha256(d) == *file) {
-            link.finish(id);
-            let _ = link.step(1);
-            return Some(got.swap_remove(at));
+    let (mut last, mut got, mut left) = (now(), Vec::new(), files.to_vec());
+    while now() <= last + 20 && link.step(100).is_some() {
+        tend(node, &mut link, &mut got, &mut Owed::new());
+        for data in got.drain(..) {
+            let hash = sha256(&data);
+            if let Some(at) = left.iter().position(|f| f.0 == hash) {
+                left.swap_remove(at);
+                last = now();
+                take(data);
+            }
         }
-        got.clear();
+        if left.is_empty() {
+            break;
+        }
     }
-    None
+    link.finish(id);
+    let _ = link.step(1);
+    files.len() - left.len()
 }
 
-/// Announces the images that are here, and looks for those that are missing.
+/// Gets the files that belong together, such as those of one folder, from whoever
+/// has them.
+fn get(node: &Arc<Node>, look: &H256, files: &[(H256, Codec)]) {
+    let known = {
+        let ipfs = node.ipfs.lock().unwrap();
+        ipfs.sources.get(look).map(|s| (s.holders.clone(), s.found)).filter(|s| !s.0.is_empty() && s.1 + REMEMBERED > now())
+    };
+    let (mut holders, found) = known.unwrap_or_else(|| (search::find(node, look).holders, now()));
+    holders.truncate(5);
+    let mut take = |data: Vec<u8>| node.images.lock().unwrap().receive(data);
+    let best = holders.iter().position(|h| fetch(node, h, files, &mut take) > 0);
+    match best {
+        // The one that has worked is the first to ask the next time.
+        Some(i) => holders.swap(0, i),
+        None => holders.clear(),
+    }
+    let next = if best.is_some() { 0 } else { now() + RETRY };
+    node.ipfs.lock().unwrap().sources.insert(*look, Source { holders, found, next, busy: false });
+}
+
+/// Which search to begin, if any: what to look for, and the files.
+fn choose(ipfs: &mut Ipfs, missing: Vec<(H256, H256, Codec)>, budget: &mut u64) -> Option<(H256, Vec<(H256, Codec)>)> {
+    let now = now();
+    ipfs.sources.retain(|_, s| s.busy || s.found.max(s.next) + REMEMBERED > now);
+    if ipfs.sources.values().filter(|s| s.busy).count() >= SEARCHES {
+        return None;
+    }
+    let is_known = |s: &Source| !s.holders.is_empty();
+    let can = |look: &H256| match ipfs.sources.get(look) {
+        Some(s) => !s.busy && s.next <= now && (is_known(s) || *budget > 0),
+        None => *budget > 0,
+    };
+    let look = missing.iter().map(|m| m.0).find(can)?;
+    let files = missing.iter().filter(|m| m.0 == look).map(|m| (m.1, m.2)).take(TOGETHER).collect();
+    let old = ipfs.sources.remove(&look).unwrap_or(Source { holders: Vec::new(), found: 0, next: 0, busy: false });
+    if !is_known(&old) {
+        *budget -= 1;
+    }
+    ipfs.sources.insert(look, Source { busy: true, ..old });
+    Some((look, files))
+}
+
+/// Announces the pictures that are here, and looks for those that somebody wants
+/// to see.
 pub fn keep(node: Arc<Node>) {
     let (mut budget, mut paid) = (BURST, now());
     loop {
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(500));
         let earned = now().saturating_sub(paid) / PACE;
         budget = (budget + earned).min(BURST);
         paid += earned * PACE;
@@ -314,34 +416,32 @@ pub fn keep(node: Arc<Node>) {
             let ipfs = node.ipfs.lock().unwrap();
             (ipfs.on, ipfs.reached)
         };
-        if !on || budget == 0 {
+        if !on {
             continue;
         }
         let (here, missing) = {
             let images = node.images.lock().unwrap();
             (images.listed(), images.missing())
         };
-        let due = |times: &mut HashMap<H256, u64>, files: Vec<H256>, pause: u64| {
-            let last = |f: &H256| times.get(f).copied().unwrap_or(0);
-            let next = files.into_iter().min_by_key(last).filter(|f| last(f) + pause <= now());
-            next.inspect(|f| {
-                times.insert(*f, now());
-            })
-        };
-        let wanted = due(&mut node.ipfs.lock().unwrap().looked, missing, 3600);
-        if let Some(file) = wanted {
-            budget -= 1;
-            let holders = search::find(&node, &file).holders;
-            if let Some(data) = holders.iter().take(5).find_map(|h| fetch(&node, h, &file)) {
-                let world = node.chain.lock().unwrap().head_world().clone();
-                node.images.lock().unwrap().receive(data, &world, now());
+        let next = choose(&mut node.ipfs.lock().unwrap(), missing, &mut budget);
+        if let Some((look, files)) = next {
+            let n = node.clone();
+            if !crate::node::spawn(move || get(&n, &look, &files)) {
+                node.ipfs.lock().unwrap().sources.remove(&look);
             }
             continue;
         }
-        if !reached {
+        if !reached || budget == 0 {
             continue;
         }
-        let file = due(&mut node.ipfs.lock().unwrap().announced, here, AGAIN);
+        let file = {
+            let mut ipfs = node.ipfs.lock().unwrap();
+            let last = |f: &H256| ipfs.announced.get(f).copied().unwrap_or(0);
+            let next = here.into_iter().min_by_key(last).filter(|f| last(f) + AGAIN <= now());
+            next.inspect(|f| {
+                ipfs.announced.insert(*f, now());
+            })
+        };
         if let Some(file) = file {
             budget -= 1;
             let ip = node.ipfs.lock().unwrap().address();
@@ -455,6 +555,7 @@ mod tests {
         assert!(found.near.len() > 10 && !found.holders.is_empty());
         let ipfs = node.ipfs.lock().unwrap().address();
         println!("they see this node at a public address: {}", ipfs.is_some());
-        assert!(found.holders.iter().any(|h| fetch(&node, h, &file).is_some()));
+        let files = [(file, Codec::Raw)];
+        assert!(found.holders.iter().any(|h| fetch(&node, h, &files, &mut |_| {}) == 1));
     }
 }

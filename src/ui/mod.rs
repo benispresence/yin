@@ -10,6 +10,8 @@
 mod control;
 mod explorer;
 mod meme;
+mod names;
+mod nfts;
 mod pools;
 mod stakes;
 mod swap;
@@ -19,7 +21,8 @@ use crate::account::Address;
 use crate::html::{self, Html};
 use crate::node::Node;
 use crate::look::{icon, MARK};
-use crate::{chain, hex};
+use crate::state::World;
+use crate::{chain, goods, hex, nft};
 use std::sync::Arc;
 
 const CSS: &str = include_str!("base.css");
@@ -28,6 +31,7 @@ const SCRIPT: &str = include_str!("live.js");
 const MORPH: &str = include_str!("morph.js");
 const WALLET_SCRIPT: &str = include_str!("wallet.js");
 const UPLOAD: &str = include_str!("upload.js");
+const CREATE: &str = include_str!("create.js");
 const TIPS: &str = include_str!("tips.js");
 
 pub struct Reply {
@@ -152,12 +156,25 @@ pub struct View<'a> {
     pub base: String,
     pub owner: bool,
     pub now: u64,
+    /// The state after the latest block.
+    pub world: World,
     /// The owner's accounts and their names.
     own: Vec<(Address, String)>,
 }
 
 impl<'a> View<'a> {
-    /// A name for an address that this node knows.
+    /// Whether an account is one of the owner's.
+    pub fn is_own(&self, a: &Address) -> bool {
+        self.own.iter().any(|o| o.0 == *a)
+    }
+
+    /// Reads an address, or a name that stands for one.
+    pub fn who(&self, text: &str) -> Option<Address> {
+        hex::address(text).or_else(|| crate::names::resolve(&self.world, &goods::label(text).ok()?, self.now))
+    }
+
+    /// A name for an address: the one that this node knows, or the one that it
+    /// goes by.
     fn name(&self, a: &Address) -> Option<String> {
         if let Some((_, name)) = self.own.iter().find(|o| o.0 == *a) {
             return Some(name.clone());
@@ -174,12 +191,32 @@ impl<'a> View<'a> {
             "000000000000000000000000000000000000094e" => "Swap prices",
             "000000000000000000000000000000000000094f" => "Meme",
             "0000000000000000000000000000000000000950" => "Token images",
+            "0000000000000000000000000000000000000951" => "Names",
+            "0000000000000000000000000000000000000952" => "Collections",
+            "0000000000000000000000000000000000000953" => "NFT market",
+            "0000000000000000000000000000000000000954" => "Profile pictures",
+            "0000000000000000000000000000000000000955" => "Collections' code",
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
-            _ => return None,
+            _ => return crate::names::of(&self.world, a, self.now).map(|l| format!("{}.yin", l)),
         };
         Some(String::from(known))
+    }
+
+    /// The picture of an address: the one that it shows, or else its stones.
+    pub fn face(&self, a: &Address, class: &'static str) -> Html {
+        let mut out = Html::new();
+        match nft::profile(&self.world, a) {
+            Some((at, id)) => {
+                let id = format!("{}", id);
+                out.fill("<img class=\"{} face\" data-art src=\"/picture/{}/{}\" alt=\"\">", &[class, &hex::encode0x(&at), &id]);
+            }
+            None => {
+                out.add(&html::position(a, class));
+            }
+        }
+        out
     }
 
     /// A link to an account, with its picture.
@@ -187,7 +224,7 @@ impl<'a> View<'a> {
         let mut out = Html::new();
         let full = hex::encode0x(a);
         out.fill("<a class=\"who\" href=\"{}/address/{}\" title=\"{}\">", &[&self.base, &full, &full]);
-        out.add(&html::position(a, "seat"));
+        out.add(&self.face(a, "seat"));
         match self.name(a) {
             Some(n) => out.fill("<span>{}</span></a>", &[&n]),
             None => out.fill("<span class=\"mono\">{}</span></a>", &[&html::short(a)]),
@@ -212,7 +249,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
         p.fill("<span class=\"net\">{} network</span>", &[&name]);
     }
     p.fill("<form class=\"find\" action=\"{}/search\" role=\"search\">", &[&v.base]).raw(icon("search"));
-    p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction or address\" autocomplete=\"off\" ");
+    p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction, address or name\" autocomplete=\"off\" ");
     p.raw("spellcheck=\"false\"></form></header><nav class=\"rail\">");
     let first = path.split('/').nth(1).unwrap_or("");
     let here = match first {
@@ -239,6 +276,8 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     }
     link("swap", "Swap", "swap");
     link("meme", "Meme", "meme");
+    link("nfts", "NFTs", "nfts");
+    link("names", "Names", "names");
     link("stakes", "Stake", "stake");
     if !v.owner {
         link("validators", "Validators", "validating");
@@ -302,7 +341,8 @@ fn view<'a>(node: &'a Arc<Node>, base: String, owner: bool) -> View<'a> {
             own.push((a.signer.account(), a.name.clone()));
         }
     }
-    View { node, base, owner, now: chain::now(), own }
+    let world = node.chain.lock().unwrap().head_world().clone();
+    View { node, base, owner, now: chain::now(), world, own }
 }
 
 /// Answers a GET request.
@@ -314,6 +354,7 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
         "/ui/morph.js" => return found("text/javascript; charset=utf-8", String::from(MORPH)),
         "/ui/wallet.js" => return found("text/javascript; charset=utf-8", String::from(WALLET_SCRIPT)),
         "/ui/upload.js" => return found("text/javascript; charset=utf-8", String::from(UPLOAD)),
+        "/ui/create.js" => return found("text/javascript; charset=utf-8", String::from(CREATE)),
         "/ui/tips.js" => return found("text/javascript; charset=utf-8", String::from(TIPS)),
         "/ui/mark.svg" => {
             return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
@@ -364,6 +405,14 @@ pub fn post(node: &Arc<Node>, path: &str, body: &[u8]) -> Reply {
             };
         }
     };
+    // What create.js sends isn't a form.
+    if let Some(what @ ("upload" | "pack")) = path.strip_prefix("/nfts/") {
+        let (status, body) = match nfts::take(&view(node, base, true), what, body) {
+            Ok(place) => ("200 OK", place),
+            Err(why) => ("400 Bad Request", why),
+        };
+        return Reply { status, kind: "text/plain; charset=utf-8", location: None, body: body.into_bytes() };
+    }
     // With a file in it, a form comes in parts.
     let fields = if body.starts_with(b"--") { in_parts(node, body) } else { Fields::read(&String::from_utf8_lossy(body)) };
     let v = view(node, base, true);

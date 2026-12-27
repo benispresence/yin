@@ -117,20 +117,20 @@ impl Contender {
     }
 }
 
-fn part(word: U256, from: u64, bits: u64) -> U256 {
+pub fn part(word: U256, from: u64, bits: u64) -> U256 {
     word.shr(from).and(U256::ONE.shl(bits).wsub(U256::ONE))
 }
 
 /// A text as Solidity stores it: up to 31 bytes in its slot, or else in those
 /// that begin at the hash of its slot.
-fn text_at(a: &Account, at: U256) -> String {
+pub fn text_at(a: &Account, at: U256) -> String {
     let word = a.slot(&at);
     let bytes = word.to_be();
     let mut out = Vec::new();
     if bytes[31] & 1 == 0 {
         out.extend_from_slice(&bytes[..(bytes[31] / 2).min(31) as usize]);
     } else {
-        // The contract takes no text of more than 280 bytes.
+        // No contract here takes a text of more than 500 bytes.
         let len = (word.sat_u64() / 2).min(1024) as usize;
         for i in 0..len.div_ceil(32) {
             out.extend_from_slice(&a.slot(&first_of(at).wadd(slot(i as u64))).to_be());
@@ -272,11 +272,4 @@ pub fn contracts(world: &crate::state::World) -> (Option<&Account>, Option<&Acco
 pub fn token_of(a: &Account, id: u64) -> Option<Address> {
     let token = a.slot(&entry(slot(MEMES), slot(id)).wadd(slot(6)));
     if token.is_zero() { None } else { Some(token.to_address()) }
-}
-
-/// How much a meme's image matters to a node without room: the YIN behind it, or
-/// the most once it has launched.
-pub fn weight(a: &Account, id: u64) -> U256 {
-    let at = entry(slot(MEMES), slot(id));
-    if part(a.slot(&at), 200, 24).is_zero() { part(a.slot(&at.wadd(U256::ONE)), 0, 128) } else { U256::MAX }
 }

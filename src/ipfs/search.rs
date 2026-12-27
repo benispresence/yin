@@ -118,7 +118,7 @@ fn ask(node: &Node, link: &mut Link, file: &H256) -> Option<(Vec<Contact>, Vec<C
     let until = now() + 8;
     loop {
         link.step(200)?;
-        tend(node, link, &mut Vec::new());
+        tend(node, link, &mut Vec::new(), &mut Default::default());
         if let Some(answer) = link.message(id) {
             link.finish(id);
             let read = |field| parts(&answer, field).into_iter().take(40).filter_map(read_contact).collect();

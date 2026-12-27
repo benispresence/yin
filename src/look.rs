@@ -126,6 +126,16 @@ pub fn icon(name: &str) -> &'static str {
              3.9L16.3 2.9L17.3 1.9L17.7 2.2C18.7 3.1 23 7.3 23 7.4C23 7.4 21.7 8.7 20.1 10.2L17.3 13L16.6 12.3zM1.8 \
              7.4L1.8 6.2L5.2 6.2L8.6 6.2L8.6 7.4L8.6 8.6L5.2 8.6L1.8 8.6L1.8 7.4z\"/></svg>"
         }
+        "names" => {
+            "<svg class=\"icon-of\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" \
+             fill-rule=\"evenodd\" d=\"M2 4.4L4.4 2L12.4 2L22.4 12L12 22.4L2 12.4zM7.4 5A2.4 2.4 0 1 0 7.4 9.8A2.4 2.4 0 \
+             1 0 7.4 5z\"/></svg>"
+        }
+        "nfts" => {
+            "<svg class=\"icon-of\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" \
+             fill-rule=\"evenodd\" d=\"M1.6 3.4L2.4 2.6L21.6 2.6L22.4 3.4L22.4 20.6L21.6 21.4L2.4 21.4L1.6 20.6zM4.4 \
+             5.4L4.4 16.4L9 11.4L12.8 15.4L15.2 13L19.6 17.4L19.6 5.4zM15.8 7A2 2 0 1 0 15.8 11A2 2 0 1 0 15.8 7z\"/></svg>"
+        }
         "meme" => {
             "<svg class=\"icon-of\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" \
              fill-rule=\"evenodd\" d=\"M3.1 19.6C2 18.5 1.1 17.6 1.1 17.6C1 17.5 1 16.1 1 14.4L1 11.5L1.4 11.1L1.7 \

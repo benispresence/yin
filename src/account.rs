@@ -35,6 +35,13 @@ pub const QUOTER: Address = native(0x4e);
 /// Where memes are proposed and launched, and the registry of tokens' images.
 pub const MEME: Address = native(0x4f);
 pub const IMAGES: Address = native(0x50);
+/// Names such as alice.yin, collections of pictures, where NFTs are sold, and
+/// which picture an address shows. All collections run the code of the last one.
+pub const NAMES: Address = native(0x51);
+pub const COLLECTIONS: Address = native(0x52);
+pub const MARKET: Address = native(0x53);
+pub const PROFILES: Address = native(0x54);
+pub const COLLECTION: Address = native(0x55);
 
 /// The longest stake, in days.
 pub const MAX_DAYS: u64 = 5555;

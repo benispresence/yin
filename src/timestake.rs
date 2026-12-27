@@ -39,6 +39,8 @@ const LOCKED: u64 = 15;
 const LAST_ID: u64 = 16;
 const STAKES: u64 = 17;
 const LISTS: u64 = 18;
+/// Who may move one stake, and who may move all of an owner's.
+pub const APPROVALS: (u64, u64) = (19, 20);
 
 pub fn slot(n: u64) -> U256 {
     U256::from_u64(n)

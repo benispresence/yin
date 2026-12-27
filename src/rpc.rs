@@ -6,6 +6,7 @@ use crate::battle::{self, Battle, Contender};
 use crate::block::{Header, Receipt};
 use crate::chain::{next_base_fee, now, Entry};
 use crate::crypto::keccak::keccak256;
+use crate::crypto::sha2::sha256;
 use crate::evm::transaction::{execute, Checks, Executed};
 use crate::evm::{frames, Env, MAX_TX_GAS};
 use crate::exchange::{self, Asker};
@@ -20,7 +21,7 @@ use crate::trie::{EMPTY_ROOT, H256};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
 use crate::keys::Signer;
-use crate::{cid, ethash, hex, history, html, json, keys, schedule, shares, stake, ui, wallet};
+use crate::{cid, ethash, hex, history, html, images, json, keys, nft, schedule, shares, stake, ui, wallet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2062,25 +2063,75 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str, close: bool)
     stream.write_all(&out).is_ok()
 }
 
-/// Answers a request for a file on IPFS, as its gateways do. If `or` names a
-/// token, there is always a picture: the one that its address gives.
+/// How long a request for a picture waits for it, in milliseconds.
+const PICTURE_WAIT: u64 = 1500;
+
+/// Looks for a file that isn't here for a moment, since others may have it.
+fn wait_for(mut look: impl FnMut() -> images::Found<Arc<Vec<u8>>>) -> Option<Arc<Vec<u8>>> {
+    for _ in 0..PICTURE_WAIT / 100 {
+        match look() {
+            images::Found::Loading => std::thread::sleep(Duration::from_millis(100)),
+            other => return other.here(),
+        }
+    }
+    look().here()
+}
+
+/// The picture of an NFT. Its collection names the folder that it is in.
+fn picture_of(node: &Node, nft: &Address, id: u64) -> Option<Arc<Vec<u8>>> {
+    let world = node.chain.lock().unwrap().head_world().clone();
+    let c = nft::collection(&world, nft).filter(|c| (1..=c.supply).contains(&id))?;
+    wait_for(|| node.images.lock().unwrap().of_collection(&c.folder, id, now()))
+}
+
+/// Finds the file for a path of the gateway, and its place on IPFS. What isn't
+/// here only comes from others if the chain names it.
+fn file_at(node: &Node, path: &str, token: Option<Address>) -> Option<(Arc<Vec<u8>>, String)> {
+    if let Some((nft, id)) = path.strip_prefix("/picture/").and_then(|p| p.split_once('/')) {
+        let data = picture_of(node, &hex::address(nft)?, id.parse().ok()?)?;
+        let place = cid::show(&sha256(&data));
+        return Some((data, place));
+    }
+    let path = path.strip_prefix("/ipfs/")?;
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    let mut images = node.images.lock().unwrap();
+    let data = if let Some(folder) = cid::read_folder(first) {
+        if rest.is_empty() { images.get(&folder) } else { images.inside(&folder, rest) }
+    } else {
+        let file = cid::read(path)?;
+        let found = images.get(&file);
+        drop(images);
+        match (found, token) {
+            (None, Some(t)) => {
+                let world = node.chain.lock().unwrap().head_world().clone();
+                if !images::is_named(&world, &file, &t) {
+                    return None;
+                }
+                wait_for(|| node.images.lock().unwrap().picture(&file, now()))
+            }
+            (found, _) => found,
+        }
+    };
+    data.map(|d| (d, String::from(path)))
+}
+
+/// Answers a request for a file on IPFS, as its gateways do, or for the picture of
+/// an NFT. If `or` names a token, there is always a picture: the one that its
+/// address gives.
 fn write_file(stream: &mut TcpStream, node: &Node, r: &Request) -> bool {
     let (path, query) = r.path.split_once('?').unwrap_or((&r.path, ""));
-    let file = path.strip_prefix("/ipfs/").and_then(cid::read);
-    let found = file.and_then(|f| node.images.lock().unwrap().get(&f));
-    let raw = r.accept.contains("application/vnd.ipld.raw") || query.split('&').any(|p| p == "format=raw");
     let or = query.split('&').find_map(|p| p.strip_prefix("or=")).and_then(hex::address);
+    let found = file_at(node, path, or);
+    let raw = r.accept.contains("application/vnd.ipld.raw") || query.split('&').any(|p| p == "format=raw");
     let forever = "public, max-age=29030400, immutable";
+    let kind = |d: &[u8]| cid::kind(d).unwrap_or(if path.ends_with(".json") { "application/json" } else { "application/octet-stream" });
     let (status, kind, cache, body) = match (&found, or) {
-        (Some(d), _) if raw => ("200 OK", "application/vnd.ipld.raw", forever, d.to_vec()),
-        (Some(d), _) => ("200 OK", cid::kind(d).unwrap_or("application/octet-stream"), forever, d.to_vec()),
+        (Some((d, _)), _) if raw => ("200 OK", "application/vnd.ipld.raw", forever, d.to_vec()),
+        (Some((d, _)), _) => ("200 OK", kind(d), forever, d.to_vec()),
         (None, Some(token)) => ("200 OK", "image/svg+xml", "no-store", html::coin_file(&token).into_bytes()),
         (None, None) => ("404 Not Found", "text/plain; charset=utf-8", "no-store", b"This node doesn't have the file.\n".to_vec()),
     };
-    let known = match (&found, &file) {
-        (Some(_), Some(f)) => format!("Etag: \"{}\"\r\nX-Ipfs-Path: /ipfs/{}\r\n", cid::show(f), cid::show(f)),
-        _ => String::new(),
-    };
+    let known = found.as_ref().map_or(String::new(), |(_, p)| format!("Etag: \"{}\"\r\nX-Ipfs-Path: /ipfs/{}\r\n", p, p));
     let head = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: {}\r\n\
          Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n\
@@ -2138,7 +2189,7 @@ fn serve(node: &Arc<Node>, mut stream: TcpStream) {
         // Web pages may ask the chain, as wallets do. Agents' tools and
         // spending are only for programs on this computer.
         let foreign = r.origin.as_ref().is_some_and(|o| !is_local(o));
-        if (r.method == "GET" || r.method == "HEAD") && r.path.starts_with("/ipfs/") {
+        if (r.method == "GET" || r.method == "HEAD") && (r.path.starts_with("/ipfs/") || r.path.starts_with("/picture/")) {
             if !write_file(&mut stream, node, &r) || r.close {
                 return;
             }

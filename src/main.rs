@@ -19,6 +19,8 @@ mod evm;
 mod exchange;
 #[cfg(test)]
 mod exchange_tests;
+mod folder;
+mod goods;
 mod hex;
 mod history;
 mod html;
@@ -32,6 +34,10 @@ mod market;
 mod meme;
 #[cfg(test)]
 mod meme_tests;
+mod names;
+mod nft;
+#[cfg(test)]
+mod nft_tests;
 mod node;
 mod p2p;
 mod phrase;
@@ -94,11 +100,12 @@ yin - the client of the Yin blockchain
     --max-peers N                   how many connections to have (default 32)
     --archive                       keep the state of every block, and the signatures of old ones
     --disk GB                       stop when the files of blocks take that much (default: no limit)
-    --images MB                     how much room the images of tokens can take (default 512). With 0, the
-                                    node neither keeps them nor passes them on
-    --ipfs on|off|HOST:PORT         get missing images from IPFS, and give IPFS all of them if others can
-                                    reach this node (default on, or off with --dev). HOST:PORT is a node
-                                    of IPFS to begin with
+    --images MB                     how much room your own uploads can take (default 2048). Pictures of others
+                                    are only in memory, while somebody looks at them. With 0, the node has
+                                    nothing to do with pictures
+    --ipfs on|off|HOST:PORT         get pictures from IPFS, and give IPFS your uploads if others can reach
+                                    this node (default on, or off with --dev). HOST:PORT is a node of IPFS
+                                    to begin with
     --router on|off                 ask the router at home to let other nodes in at the port of --p2p
                                     (default on, or off with --dev)
     --quiet                         print no line for each block

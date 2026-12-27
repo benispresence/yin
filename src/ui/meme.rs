@@ -304,7 +304,7 @@ fn calls_of(act: Option<&Act>) -> Vec<Call> {
 
 /// Who acts: the owner chooses one of their accounts, and a visitor has theirs
 /// in the wallet.
-fn who_acts(out: &mut Html, v: &View, accounts: &[Held], who: &Option<Address>, q: &Fields) {
+pub fn who_acts(out: &mut Html, v: &View, accounts: &[Held], who: &Option<Address>, q: &Fields) {
     if v.owner && !accounts.is_empty() {
         choose_account(out, accounts, q);
     } else if let Some(who) = who {
@@ -313,11 +313,11 @@ fn who_acts(out: &mut Html, v: &View, accounts: &[Held], who: &Option<Address>, 
 }
 
 /// The end of a card: its button, for the owner or for a visitor's wallet.
-fn finish(out: &mut Html, v: &View, accounts: &[Held], who: &Option<Address>, label: [&str; 2], on: bool, act: Option<&Act>) {
+pub fn finish(out: &mut Html, v: &View, accounts: &[Held], who: &Option<Address>, label: [&str; 2], on: bool, calls: Vec<Call>) {
     if !v.owner {
         hidden(out, "from", &who.map_or(String::new(), |w| hex::encode0x(&w)));
         hidden(out, "sent", "");
-        let calls = if on && who.is_some() { calls_of(act) } else { Vec::new() };
+        let calls = if on && who.is_some() { calls } else { Vec::new() };
         visitor(out, v, label[1], "To do this here", who.is_some(), &calls);
     } else if accounts.is_empty() {
         out.fill("<a class=\"button main\" href=\"{}/accounts\">Make an account first</a>", &[&v.base]);
@@ -451,7 +451,7 @@ fn one(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, id: u64
         words.raw("<p>Your part of the tokens gets smaller with every YIN that others add.</p>");
         out.raw("<div class=\"warn\">Locked until the round ends.").info_with(&words).raw("</div>");
     }
-    finish(out, v, &accounts, &who, [label, doing], on, w.ok().map(|w| w.act).as_ref());
+    finish(out, v, &accounts, &who, [label, doing], on, calls_of(w.ok().map(|w| w.act).as_ref()));
     out.raw("</form></div>");
     Some(c.name)
 }
@@ -606,7 +606,7 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
         _ => {}
     }
     let proposal = first.ok().map(|amount| Act::Propose { texts, image: file.ok().flatten().unwrap_or([0; 32]), amount });
-    finish(out, v, &accounts, &who, [label, if on { "Create the meme" } else { label }], on, proposal.as_ref());
+    finish(out, v, &accounts, &who, [label, if on { "Create the meme" } else { label }], on, calls_of(proposal.as_ref()));
     out.raw("</form>");
 }
 
@@ -748,7 +748,7 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
         None => {}
     }
     let act = act.and_then(|a| a.ok());
-    finish(out, v, &accounts, &who, [label, if on { "Set the picture" } else { label }], on, act.as_ref());
+    finish(out, v, &accounts, &who, [label, if on { "Set the picture" } else { label }], on, calls_of(act.as_ref()));
     out.raw("</form>");
 }
 

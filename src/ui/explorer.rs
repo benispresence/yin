@@ -1,7 +1,7 @@
 //! The block explorer.
 
-use super::{meme, stakes, swap, Fields, Page, View};
-use crate::account::{Address, EXPIRY_VERIFIER, IMAGES, MEME, POSITIONS, ROUTER};
+use super::{meme, names, nfts, stakes, swap, Fields, Page, View};
+use crate::account::{Address, COLLECTIONS, EXPIRY_VERIFIER, IMAGES, MARKET, MEME, NAMES, POSITIONS, PROFILES, ROUTER};
 use crate::battle;
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
@@ -13,7 +13,7 @@ use crate::trie::H256;
 use crate::tx::{Tx, MODE_PROOF, MODE_SENDER, MODE_VERIFY};
 use crate::u256::U256;
 use crate::timestake::{self, Totals};
-use crate::{hex, rpc, schedule, shares, stake};
+use crate::{goods, hex, rpc, schedule, shares, stake};
 use std::sync::Arc;
 
 /// The board of recent blocks has 19 columns, as a Go board does.
@@ -30,6 +30,9 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
     if let Some(rest) = path.strip_prefix("/meme").filter(|r| r.is_empty() || r.starts_with('/')) {
         return meme::page(v, rest.trim_matches('/'), q);
     }
+    if let Some(rest) = path.strip_prefix("/nfts").filter(|r| r.is_empty() || r.starts_with('/')) {
+        return nfts::page(v, rest.trim_matches('/'), q);
+    }
     let mut parts = path.trim_matches('/').split('/');
     let (kind, what) = (parts.next().unwrap_or(""), parts.next());
     if parts.next().is_some() {
@@ -44,6 +47,7 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
         ("validators", None) => Some(validators(v, q)),
         ("stakes", None) => Some((String::from("Stake"), stakes::page(v, q))),
         ("stake", Some(id)) => Some((format!("Stake {}", id), stakes::one(v, id.parse().ok()?)?)),
+        ("names", None) => names::page(v, q),
         ("consensus", None) => Some(consensus(v)),
         ("pending", None) => Some(pending(v)),
         _ => None,
@@ -61,7 +65,18 @@ pub fn search(v: &View, text: &str) -> Option<String> {
     if let Some(a) = hex::address(text) {
         return Some(format!("/address/{}", hex::encode0x(&a)));
     }
-    let h = hex::hash(text)?;
+    let h = match hex::hash(text) {
+        Some(h) => h,
+        None => {
+            // A name leads to its address, or to where it can be registered.
+            drop(chain);
+            let label = goods::label(text).ok()?;
+            return Some(match v.who(&label) {
+                Some(a) => format!("/address/{}", hex::encode0x(&a)),
+                None => format!("/names?q={}", label),
+            });
+        }
+    };
     if chain.find_tx(&h).is_some() || chain.pool.get(&h).is_some() {
         return Some(format!("/tx/{}", hex::encode0x(&h)));
     }
@@ -307,6 +322,7 @@ fn action(tx: &Tx) -> &'static str {
         (1, Some(ROUTER)) if input.len() > 4 => if Swap::is_one(input) { "Swap" } else { "Liquidity" },
         (1, Some(POSITIONS)) if input.len() > 4 => "Liquidity",
         (1, Some(MEME | IMAGES)) if input.len() > 4 => did(&input[..4]),
+        (1, Some(NAMES | COLLECTIONS | MARKET | PROFILES)) if input.len() >= 4 => goods::did(&input[..4]).unwrap_or("Contract call"),
         (0, _) => "No call",
         (1, None) => "Contract deployment",
         (1, Some(a)) if a == tx.sender && input.first() == Some(&1) => "New key",
@@ -519,6 +535,9 @@ fn transaction(v: &View, hash: &H256) -> Page {
     if let Some(words) = call.as_ref().and_then(Act::read).and_then(|a| meme::words(v, &a)) {
         row(&mut out, "What it does", &plain(&words));
     }
+    if let Some(words) = call.as_ref().and_then(goods::Act::read).and_then(|a| nfts::words(v, &a)) {
+        row(&mut out, "What it does", &plain(&words));
+    }
     if let Some(words) = swapped.and_then(|s| swap::words(v, &s)) {
         row(&mut out, "Swaps", &plain(&words));
     }
@@ -606,7 +625,7 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
     let keyed = crate::evm::is_keyed(&account.code);
     let contract = !account.code.is_empty() && !keyed;
     let mut out = Html::new();
-    out.raw("<section class=\"band\"><div class=\"title\">").add(&crate::html::position(a, "seat big"));
+    out.raw("<section class=\"band\"><div class=\"title\">").add(&v.face(a, "seat big"));
     let name = v.name(a).unwrap_or(String::from(if contract { "Contract" } else { "Account" }));
     out.fill("<div><h1>{}</h1><code>{}</code></div></div>", &[&name, &hex::encode0x(a)]);
     out.raw("<dl class=\"facts\" data-live=\"account\">");
@@ -646,7 +665,17 @@ fn address(v: &View, a: &Address, q: &Fields) -> Page {
         line.fill("{} YIN for {}, with {} YIN earned", &[&units(x.stake.amount, 18), &days, &about(x.payout, 18, 6)]);
         row(&mut out, "Stake", &line);
     }
-    out.raw("</dl><h2>Transactions</h2>");
+    for n in crate::names::owned(&v.world, a, 20).iter().filter(|n| n.is_valid(v.now)) {
+        let mut line = Html::new();
+        line.fill("<a href=\"{}{}\">{}</a>, until {}", &[&v.base, &nfts::place(&NAMES, n.id), &n.show(), &nfts::day(n.until)]);
+        row(&mut out, "Name", &line);
+    }
+    out.raw("</dl>");
+    let wall = nfts::wall_of(v, a, 24);
+    if !wall.is_empty() {
+        out.raw("<h2>NFTs</h2><div class=\"nfts\" data-live=\"nfts\">").add(&wall).raw("</div>");
+    }
+    out.raw("<h2>Transactions</h2>");
     if found.list.is_empty() {
         out.raw("<p class=\"empty\">None in the blocks that were searched</p>");
     } else {

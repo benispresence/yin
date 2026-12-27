@@ -34,4 +34,9 @@ exchange/Positions.sol YinPositions POSITIONS
 exchange/Quoter.sol YinQuoter QUOTER
 meme/YinMeme.sol YinMeme MEME
 meme/YinImages.sol YinImages IMAGES
+nft/YinNames.sol YinNames NAMES
+nft/YinCollections.sol YinCollections COLLECTIONS
+nft/YinCollections.sol YinCollection COLLECTION
+nft/YinMarket.sol YinMarket MARKET
+nft/YinProfiles.sol YinProfiles PROFILES
 LIST

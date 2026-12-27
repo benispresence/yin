@@ -7,7 +7,7 @@ use crate::predeploys;
 use crate::stake::{self, STAKING};
 use crate::state::{Account, Address, World};
 use crate::u256::U256;
-use crate::{battle, hex, timestake};
+use crate::{battle, hex, names, timestake};
 use std::sync::Arc;
 
 /// 10^18
@@ -129,6 +129,7 @@ impl Config {
         let (staking, bonds) = stake::genesis(self);
         let time = timestake::genesis(self, coins.wadd(stakes).wadd(bonds));
         let battle = battle::genesis(self);
+        let names = names::genesis(self);
         let none = Vec::new();
         let mut deploy = |at: Address, code: &str| {
             let code = hex::decode(code).expect("a predeploy's code is hexadecimal");
@@ -144,6 +145,8 @@ impl Config {
                 &time
             } else if at == account::MEME {
                 &battle
+            } else if at == account::NAMES {
+                &names
             } else {
                 &none
             };
@@ -165,6 +168,11 @@ impl Config {
         deploy(account::QUOTER, predeploys::QUOTER);
         deploy(account::MEME, predeploys::MEME);
         deploy(account::IMAGES, predeploys::IMAGES);
+        deploy(account::NAMES, predeploys::NAMES);
+        deploy(account::COLLECTIONS, predeploys::COLLECTIONS);
+        deploy(account::COLLECTION, predeploys::COLLECTION);
+        deploy(account::MARKET, predeploys::MARKET);
+        deploy(account::PROFILES, predeploys::PROFILES);
         deploy(hex::address("ca11bde05977b3631167028862be2a173976ca11").expect("an address"), predeploys::MULTICALL3);
         deploy(hex::address("4e59b44847b379578588920ca78fbf26c0b4956c").expect("an address"), predeploys::CREATE2_FACTORY);
         deploy(crate::evm::EXPIRY_VERIFIER, predeploys::EXPIRY);

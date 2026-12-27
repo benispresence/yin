@@ -482,8 +482,7 @@ fn handle(node: &Node, peer: &Peer, kind: u8, item: &Item) -> Option<()> {
         }
         IMAGE => {
             let data = list.first()?.bytes()?.to_vec();
-            let world = node.chain.lock().unwrap().head_world().clone();
-            node.images.lock().unwrap().receive(data, &world, now());
+            node.images.lock().unwrap().receive(data);
         }
         _ => return None,
     }

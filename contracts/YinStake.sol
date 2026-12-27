@@ -292,9 +292,9 @@ contract YinStake {
         string memory length = _decimal(s.stakedDays);
         string memory coins = _decimal(s.amount / 1 ether);
         bytes memory picture = abi.encodePacked(
-            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' font-family='sans-serif' text-anchor='middle'>",
-            "<rect width='200' height='200' fill='%23e0ac52'/><circle cx='100' cy='75' r='45' fill='%23fff'/>",
-            "<path d='M100 30a45 45 0 0 0 0 90z' fill='%2314150f'/><text x='100' y='150' font-size='20'>",
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' font-family='sans-serif' text-anchor='middle' fill='%23eaf7fc'>",
+            "<rect width='200' height='200' fill='%23050b14'/><circle cx='100' cy='75' r='45'/>",
+            "<path d='M100 30a45 45 0 0 0 0 90z' fill='%23fa298f'/><text x='100' y='150' font-size='20'>",
             length,
             " days</text><text x='100' y='176' font-size='16'>",
             coins,

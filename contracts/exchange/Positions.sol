@@ -297,8 +297,8 @@ contract YinPositions {
             number,
             "\",\"description\":\"Asymmetrical liquidity in Yin's exchange. Its owner gets the tokens and their fees.\",",
             "\"image\":\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' ",
-            "font-family='sans-serif' text-anchor='middle'><rect width='200' height='200' fill='%23e0ac52'/>",
-            "<path d='M30 120h50v-60h40v60h50' fill='none' stroke='%2314150f' stroke-width='8'/>",
+            "font-family='sans-serif' text-anchor='middle' fill='%23eaf7fc'><rect width='200' height='200' fill='%23050b14'/>",
+            "<path d='M30 120h50v-60h40v60h50' fill='none' stroke='%23fa298f' stroke-width='8'/>",
             "<text x='100' y='165' font-size='20'>",
             number,
             "</text></svg>\"}"

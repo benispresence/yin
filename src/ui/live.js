@@ -204,6 +204,19 @@ function renew(part, next) {
   });
 }
 
+// A picture that isn't here may come, because the node asks others for it.
+const tries = new WeakMap();
+function later(picture) {
+  const n = (tries.get(picture) ?? 0) + 1;
+  if (n > 9) return;
+  tries.set(picture, n);
+  setTimeout(() => {
+    if (picture.isConnected) picture.src = `${picture.getAttribute("src").split("?")[0]}?try=${n}`;
+  }, Math.min(500 * 2 ** n, 20000));
+}
+document.addEventListener("error", ({ target }) => target.matches?.("img[data-art]") && later(target), true);
+for (const picture of document.querySelectorAll("img[data-art]")) if (picture.complete && !picture.naturalWidth) later(picture);
+
 if (parts().length) setInterval(refresh, 3000);
 settle();
 tick();

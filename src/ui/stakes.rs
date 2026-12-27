@@ -514,7 +514,7 @@ pub fn end(v: &View, q: &Fields) -> Result<Done, String> {
 
 pub fn give(v: &View, q: &Fields) -> Result<Done, String> {
     let id = q.number("id").ok_or("Which stake?")?;
-    let to = crate::hex::address(q.get("to")).ok_or("That is not an address.")?;
+    let to = v.who(q.get("to")).ok_or("There is no such address or name.")?;
     let mut mine = held(v).into_iter().flat_map(|h| rpc::time_stakes_of(v.node, &h.account));
     let x = mine.find(|x| x.stake.id == id).ok_or("None of your accounts has this stake.")?;
     let words = [U256::from_address(&x.stake.owner), U256::from_address(&to), U256::from_u64(id)];

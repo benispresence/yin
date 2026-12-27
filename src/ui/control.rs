@@ -1,9 +1,9 @@
 //! The control pages: what the command line can do, for the node's owner.
 
-use super::{explorer, meme, pools, stakes, swap, validating, Fields, Page, View};
+use super::{explorer, meme, names, nfts, pools, stakes, swap, validating, Fields, Page, View};
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
-use crate::html::{about, ago, count, parse_units, position, units, Html};
+use crate::html::{about, ago, count, parse_units, units, Html};
 use crate::keys::{self, Signer};
 use crate::look::icon;
 use crate::node::{self, spawn, Node, Owned, Running};
@@ -194,7 +194,7 @@ fn accounts(v: &View) -> Html {
     out.raw("<ul class=\"accounts\">");
     for h in &list {
         let a = hex::encode0x(&h.account);
-        out.raw("<li>").add(&position(&h.account, "seat big")).fill("<div class=\"grow\"><h2>{}</h2>", &[&h.name]);
+        out.raw("<li>").add(&v.face(&h.account, "seat big")).fill("<div class=\"grow\"><h2>{}</h2>", &[&h.name]);
         out.fill("<a class=\"address\" href=\"{}/address/{}\"><code>{}</code></a>", &[&v.base, &a, &a]);
         let mut key = Html::new();
         key.fill("<p>Exactly {} YIN.</p>", &[&units(h.balance, 18)]);
@@ -363,7 +363,7 @@ fn send_form(v: &View, from: &str) -> Html {
     }
     form(&mut out, v, "/send");
     choose(&mut out, "from", "From", &list, from);
-    out.raw("<label for=\"to\">To</label><input id=\"to\" name=\"to\" placeholder=\"0x…\" autocomplete=\"off\" ");
+    out.raw("<label for=\"to\">To</label><input id=\"to\" name=\"to\" placeholder=\"0x… or alice.yin\" autocomplete=\"off\" ");
     out.raw("spellcheck=\"false\" required><label for=\"amount\">Amount in YIN</label><input id=\"amount\" ");
     out.raw("name=\"amount\" inputmode=\"decimal\" value=\"0\" autocomplete=\"off\"><details><summary>Call a contract");
     out.raw("</summary><label for=\"data\">Data in hexadecimal</label><textarea id=\"data\" name=\"data\" rows=\"4\" ");
@@ -541,13 +541,15 @@ pub fn sender(q: &Fields) -> Result<Address, String> {
 }
 
 fn send(v: &View, q: &Fields) -> Result<Done, String> {
-    let to = hex::address(q.get("to")).ok_or("An address has 0x and 40 hexadecimal digits.")?;
+    let to = v.who(q.get("to")).ok_or("There is no such address or name. An address has 0x and 40 hexadecimal digits.")?;
     let data = hex::decode(q.get("data")).ok_or("The data must be hexadecimal.")?;
     let call = rpc::a_call(sender(q)?, Some(to), amount(q)?, data);
     if q.get("sure") == "yes" {
         return Ok(Done::Go("/accounts", sent(&rpc::spend(v.node, &[call])?)));
     }
-    let fields = ["from", "to", "amount", "data"].map(|n| (n, q.get(n)));
+    // The question is about the address that the name stands for now.
+    let address = hex::encode0x(&to);
+    let fields = [("from", q.get("from")), ("to", address.as_str()), ("amount", q.get("amount")), ("data", q.get("data"))];
     review(v, "Send this?", "/send", &call, &fields)
 }
 
@@ -781,9 +783,12 @@ fn network(v: &View) -> Html {
         out.raw("<div><dt>Meeting points</dt><dd>").add(&meet).raw("</dd></div>");
         line(&mut out, "Other known nodes", &count(open));
     }
-    let (here, missing, bytes) = v.node.images.lock().unwrap().sums();
-    let lack = if missing == 0 { String::new() } else { format!(", and {} to come", count(missing as u64)) };
-    line(&mut out, "Pictures of tokens", &format!("{} files, {} MB{}", count(here as u64), units(U256::from_u64(bytes / 10_000), 2), lack));
+    let (own, bytes, others) = v.node.images.lock().unwrap().sums();
+    let mega = |b: u64| format!("{} MB", units(U256::from_u64(b / 10_000), 2));
+    line(&mut out, "Your pictures", &format!("{} files, {}", count(own as u64), mega(bytes)));
+    let mut memory = Html::new();
+    memory.text(&mega(others)).info("They come from other nodes or from IPFS when you look at them, and are only in memory.");
+    out.raw("<div><dt>Pictures of others</dt><dd>").add(&memory).raw("</dd></div>");
     let (on, reached, told, id) = {
         let i = v.node.ipfs.lock().unwrap();
         (i.on, i.is_reached(), i.announced(), i.name())
@@ -794,7 +799,7 @@ fn network(v: &View) -> Html {
         (_, false) => {
             let port = v.node.p2p_port;
             let mut why = Html::new();
-            why.raw("Nodes that others can reach give the pictures to IPFS. ").raw(match *v.node.door.lock().unwrap() {
+            why.raw("Nodes that others can reach give their owner's pictures to IPFS. ").raw(match *v.node.door.lock().unwrap() {
                 Door::Open => "Your router lets them in, but nobody has come over the internet yet.",
                 _ => "Your router doesn't let them in by itself. In its settings, forward this port to your computer: ",
             });
@@ -889,6 +894,8 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         "/swap/add" => pools::add(v, q).unwrap_or_else(|why| Done::Again(String::from("/swap/add"), why)),
         "/swap/take" => shown("/swap/liquidity", pools::take(v, q)),
         _ if path.starts_with("/meme/") => meme::act(v, &path[6..], q),
+        "/names" => names::register(v, q).unwrap_or_else(|why| Done::Again(String::from("/names"), why)),
+        _ if path.starts_with("/nfts/") => nfts::act(v, &path[6..], q),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
         "/stop" => stop(v),

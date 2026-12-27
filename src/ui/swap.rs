@@ -4,7 +4,7 @@
 //! script, which only puts the new parts in place.
 
 use super::control::{confirm, held, hidden, options, sender, Done, Held, Question};
-use super::{meme, pools};
+use super::{meme, nfts, pools};
 use super::stakes::fact;
 use super::{Fields, Page, View};
 use crate::account::{Address, H256, BURN, POSITIONS, ROUTER, WYIN};
@@ -15,7 +15,7 @@ use crate::meme::Act;
 use crate::ticks::mul_div;
 use crate::trade::{in_pools, Call, Swap, PATIENCE, YIN};
 use crate::u256::U256;
-use crate::{cid, hex, history, rpc};
+use crate::{cid, goods, hex, history, rpc};
 
 /// How many tokens a list offers.
 const OFFERED: usize = 60;
@@ -399,13 +399,16 @@ pub fn news(out: &mut Html, v: &View, a: &Asker, q: &Fields) {
         };
         let did = place.as_ref().and_then(|(e, i)| {
             let (to, value, input) = e.block.txs[*i].main_call();
-            Act::read(&Call { to: to?, value, data: input.to_vec() })
+            let call = Call { to: to?, value, data: input.to_vec() };
+            match Act::read(&call) {
+                Some(act) => Some(meme::told(v, &act, &e.receipts[*i])),
+                None => nfts::told(v, &goods::Act::read(&call)?, &e.receipts[*i]),
+            }
         });
         let mut next = None;
         let (state, words) = match (&place, &waiting) {
-            (Some((e, i)), _) if e.receipts[*i].success => match &did {
-                Some(act) => {
-                    let (words, to) = meme::told(v, act, &e.receipts[*i]);
+            (Some((e, i)), _) if e.receipts[*i].success => match did {
+                Some((words, to)) => {
                     next = Some(to);
                     ("on", words)
                 }
