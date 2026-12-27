@@ -436,8 +436,8 @@ impl Images {
         self.within(root, &folder::picture(id), now)
     }
 
-    /// Whether that picture would be there at once.
-    pub fn is_here(&mut self, root: &H256, id: u64) -> bool {
+    #[cfg(test)]
+    fn is_here(&mut self, root: &H256, id: u64) -> bool {
         let file = self.folders.get(root).and_then(|f| f.0.get(&folder::picture(id))).map(|x| x.0);
         file.is_some_and(|f| self.has(&f))
     }

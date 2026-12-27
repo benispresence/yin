@@ -962,8 +962,9 @@ fn manage_plan(v: &View, w: &World, c: &Collection, me: &Address, act: &str, q: 
     }
     if act == "sale" {
         let open = q.get("open") != "no";
-        let price = parse_units(if q.get("pay").is_empty() { "0" } else { q.get("pay") }, 18).filter(|p| p.bits() < 96).ok_or("Enter a number such as 1.5")?;
-        let price = if open { price } else { c.price };
+        // What nobody touched stays as it is.
+        let typed = parse_units(q.get("pay"), 18).filter(|p| p.bits() < 96);
+        let price = if !open || q.get("pay").is_empty() { c.price } else { typed.ok_or("Enter a number such as 1.5")? };
         let mut d = deed("Change the sale", "Change the sale?", vec![Act::SetSale { nft: c.at, price, open }]);
         fact(&mut d.facts, "New pictures", &if !open { String::from("Not for sale") } else if price.is_zero() { String::from("Free for everybody") } else { coins(price) });
         return Ok(d);

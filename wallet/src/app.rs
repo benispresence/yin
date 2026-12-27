@@ -2,7 +2,7 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, H256, IMAGES, MAX_DAYS, MEME, POSITIONS, ROUTER, STAKING, TIME, WYIN};
+use crate::account::{address_of, Address, H256, COLLECTIONS, IMAGES, MARKET, MAX_DAYS, MEME, NAMES, POSITIONS, PROFILES, ROUTER, STAKING, TIME, WYIN};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::crypto::sha2::sha256;
@@ -10,12 +10,13 @@ use crate::html::{self, parse_units, units};
 use crate::json::{self, abi_text, data, number, object, quantity, text, Json};
 use crate::meme::{self, Act};
 use crate::memes::{self, Battle, Meme};
+use crate::nfts::{self, Named, Thing};
 use crate::provider;
 use crate::screens;
 use crate::store::{Account, Network, Secret, Sent, Site, Store, Token, LIMIT};
 use crate::trade::{self, Call, Part, Swap, YIN};
 use crate::u256::U256;
-use crate::{cid, hex, phrase, wallet};
+use crate::{cid, goods, hex, phrase, wallet};
 
 /// Where the wallet is.
 #[derive(Clone, PartialEq)]
@@ -41,6 +42,10 @@ pub enum Screen {
     /// The battle of the memes, and one of them.
     Memes,
     Meme(u64),
+    /// The owner's NFTs and those for sale, one of them, and getting a name.
+    Nfts,
+    Nft(Address, u64),
+    Name,
     Send,
     Swap,
     Review,
@@ -181,6 +186,9 @@ pub struct Quote {
     pub time: Option<TimeNote>,
     /// The meme that this is about, and when the round ends.
     pub meme: Option<(Meme, u64)>,
+    /// The NFT that this is about, or the offer: what for, and how much.
+    pub thing: Option<Thing>,
+    pub offer: Option<(String, U256)>,
 }
 
 /// A stake of the account that validates, or did until its bond is back.
@@ -276,13 +284,24 @@ impl Draft {
         match (&self.token, self.time_call()) {
             (Some(t), _) => Some(t.2),
             (None, Some(TimeCall::Give(_, to, _))) => Some(to),
-            _ => self.to,
+            _ => match self.good() {
+                Some(goods::Act::Give { to, .. }) => Some(to),
+                _ => self.to,
+            },
         }
     }
 
     /// What this does with memes or pictures.
     pub fn act(&self) -> Option<Act> {
         Act::read(&Call { to: self.to?, value: self.value, data: self.data.clone() })
+    }
+
+    /// What this does with names or NFTs. If it calls a contract that is none of
+    /// Yin's own, the node has to know that one as a collection.
+    pub fn good(&self) -> Option<goods::Act> {
+        let act = goods::Act::read(&Call { to: self.to?, value: self.value, data: self.data.clone() })?;
+        // What gives stakes away is known already.
+        if self.time_call().is_some() { None } else { Some(act) }
     }
 
     pub fn time_call(&self) -> Option<TimeCall> {
@@ -328,6 +347,24 @@ pub struct Item {
     pub ok: bool,
 }
 
+/// NFTs: the owner's, those for sale, new ones, and the one on the screen.
+pub struct Goods {
+    pub mine: Vec<Thing>,
+    pub sale: Vec<Thing>,
+    pub new: Vec<Thing>,
+    pub shown: Option<Thing>,
+}
+
+/// The picture of an NFT: when the wallet asked for it, how often, and its file.
+struct Art {
+    chain: u64,
+    at: Address,
+    id: u64,
+    asked: u64,
+    tries: u64,
+    file: Option<H256>,
+}
+
 /// What the node said last.
 #[derive(Default)]
 pub struct Seen {
@@ -341,6 +378,9 @@ pub struct Seen {
     /// The memes that the owner has committed to, and the one on the screen.
     pub mine: Vec<Meme>,
     pub shown: Option<Meme>,
+    pub goods: Option<Goods>,
+    /// The name that the account goes by, and its profile picture.
+    pub profile: (Option<String>, Option<(Address, u64)>),
     pub problem: Option<String>,
 }
 
@@ -355,6 +395,12 @@ enum Purpose {
     /// Which pictures tokens have in the registry.
     Coins(Vec<Address>),
     Picture(H256),
+    /// NFTs for an account on a chain, the picture of one, and what a name leads to.
+    Goods(Address, u64),
+    Art(u64, Address, u64),
+    Name,
+    /// The address of a name, for what the owner does with it.
+    Resolve(&'static str),
     /// What was sent, and its hash.
     Submit(String, String),
     Token(Address),
@@ -379,6 +425,10 @@ pub struct App {
     coins: Vec<(u64, Address, Option<H256>)>,
     /// The files that were asked for, when, and whether they came.
     pictures: Vec<(H256, u64, bool)>,
+    arts: Vec<Art>,
+    pub named: Option<Named>,
+    /// A name that the owner sends to, and its address.
+    pub resolved: Option<(String, Address)>,
     pub ask: Option<Ask>,
     /// What the fields hold when a screen comes back.
     pub fields: Vec<(String, String)>,
@@ -547,6 +597,9 @@ impl App {
             glimpse: None,
             coins: Vec::new(),
             pictures: Vec::new(),
+            arts: Vec::new(),
+            named: None,
+            resolved: None,
             ask: None,
             fields: Vec::new(),
             fresh: None,
@@ -729,7 +782,7 @@ impl App {
                 if self.secret.is_some() && !self.store.vault.is_null() && self.now >= self.until {
                     self.lock();
                     draw = true;
-                } else if matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Swap | Screen::Memes | Screen::Meme(_)) && self.now >= self.last_refresh + 4 {
+                } else if matches!(self.screen, Screen::Home | Screen::Tokens | Screen::Swap | Screen::Memes | Screen::Meme(_) | Screen::Nfts | Screen::Nft(..)) && self.now >= self.last_refresh + 4 {
                     self.refresh();
                     if self.screen == Screen::Swap {
                         self.look();
@@ -773,7 +826,7 @@ impl App {
     /// Asks for what a screen shows.
     fn enter(&mut self) {
         match self.screen {
-            Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) | Screen::Memes | Screen::Meme(_) => self.refresh(),
+            Screen::Home | Screen::Tokens | Screen::Stakes | Screen::One(_) | Screen::Memes | Screen::Meme(_) | Screen::Nfts | Screen::Nft(..) => self.refresh(),
             Screen::Review if self.ask.is_some() && self.draft.is_none() => self.read_ask(),
             Screen::Watch => {
                 let token = self.ask.as_ref().and_then(|a| a.params.first()).and_then(|p| p.get("options"));
@@ -832,6 +885,8 @@ impl App {
                     "stakes" => Screen::Stakes,
                     "stake" => Screen::Stake,
                     "memes" => Screen::Memes,
+                    "nfts" => Screen::Nfts,
+                    "name" => Screen::Name,
                     "send" => Screen::Send,
                     "swap" => Screen::Swap,
                     "receive" => Screen::Receive,
@@ -852,7 +907,9 @@ impl App {
                 }
                 // Back from its review, a swap is as it was.
                 let same = to == Screen::Swap && self.screen == Screen::Review;
-                if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake | Screen::Memes) {
+                if matches!(to, Screen::Send | Screen::Swap | Screen::Home | Screen::Stakes | Screen::Stake | Screen::Memes | Screen::Nfts | Screen::Name) {
+                    self.named = None;
+                    self.resolved = None;
                     self.draft = None;
                     if !same {
                         self.fields = Vec::new();
@@ -1003,6 +1060,29 @@ impl App {
                     }
                 }
             }
+            "thing" => {
+                if let Some((at, id)) = nfts::read_key(value) {
+                    self.draft = None;
+                    self.fields = Vec::new();
+                    self.resolved = None;
+                    self.go(Screen::Nft(at, id));
+                }
+            }
+            "look-up" => {
+                self.fields = vec![(String::from("name"), f("name"))];
+                self.named = None;
+                match goods::label(&f("name")) {
+                    Ok(l) => self.ask_net(Purpose::Name, vec![call("eth_chainId", Vec::new()), call("yin_resolveName", vec![text(&l)])]),
+                    Err(why) => self.say(false, &format!("{}.", why)),
+                }
+            }
+            "register" => {
+                let label = self.named.as_ref().filter(|n| n.is_free).and_then(|n| goods::label(&n.name).ok());
+                if let Some((label, years)) = label.zip(value.parse().ok().filter(|y| (1..=goods::YEARS).contains(y))) {
+                    self.call_good(Vec::new(), goods::Act::Register { label, years });
+                }
+            }
+            _ if matches!(self.screen, Screen::Nft(..)) => self.on_thing(name, value, &f),
             "claim" | "leave" | "withdraw" => {
                 if let Some(s) = self.held(value) {
                     let function = match name {
@@ -1306,6 +1386,7 @@ impl App {
         // Last, since a node without staking has no answer.
         calls.push(call("yin_stakes", vec![data(&me)]));
         calls.push(call("yin_bonds", vec![data(&me)]));
+        calls.push(call("yin_profile", vec![data(&me)]));
         let chain = self.store.net().chain;
         self.ask_net(Purpose::Refresh(me, chain), calls);
         if let Screen::Memes | Screen::Meme(_) = self.screen {
@@ -1316,6 +1397,16 @@ impl App {
                 calls.push(call("yin_meme", vec![quantity(id), data(&me)]));
             }
             self.ask_net(Purpose::Memes(me, chain), calls);
+        }
+        if let Screen::Nfts | Screen::Nft(..) = self.screen {
+            self.waiting.retain(|w| !matches!(w.1, Purpose::Goods(..)));
+            let mut calls = vec![call("eth_chainId", Vec::new()), call("yin_nfts", vec![data(&me)])];
+            calls.push(call("yin_market", Vec::new()));
+            calls.push(call("yin_collections", Vec::new()));
+            if let Screen::Nft(at, id) = self.screen {
+                calls.push(call("yin_nft", vec![data(&at), quantity(id)]));
+            }
+            self.ask_net(Purpose::Goods(me, chain), calls);
         }
         // Once for each token: a picture hardly ever changes.
         let new = |t: &Token| !self.coins.iter().any(|c| (c.0, c.1) == (chain, t.address));
@@ -1333,16 +1424,21 @@ impl App {
     fn ask_pictures(&mut self) {
         let known = self.seen.battle.iter().flat_map(|b| b.list.iter().take(20)).chain(&self.seen.mine).chain(&self.seen.shown);
         let signs = self.draft.iter().filter_map(|d| memes::file_of(&d.act()?));
-        let files: Vec<H256> = signs.chain(known.filter_map(|m| m.image)).chain(self.coins.iter().filter_map(|c| c.2)).collect();
+        // With the token that has it, the node may get a file from others.
+        let signs = signs.map(|f| (f, None));
+        let known = known.filter_map(|m| Some((m.image?, Some(m.token))));
+        let files: Vec<(H256, Option<Address>)> = signs.chain(known).chain(self.coins.iter().filter_map(|c| Some((c.2?, Some(c.1))))).collect();
         let mut some = self.waiting.iter().filter(|w| matches!(w.1, Purpose::Picture(_))).count();
-        for f in files {
-            // One that didn't come may be there a minute later.
-            if some >= 4 || self.pictures.iter().any(|p| p.0 == f && (p.2 || p.1 + 60 > self.now)) {
+        for (f, token) in files {
+            // One that didn't come may be there soon after.
+            if some >= 4 || self.pictures.iter().any(|p| p.0 == f && (p.2 || p.1 + 10 > self.now)) {
                 continue;
             }
             self.pictures.retain(|p| p.0 != f);
             self.pictures.push((f, self.now, false));
-            self.ask_net(Purpose::Picture(f), vec![call("eth_chainId", Vec::new()), call("yin_getImage", vec![text(&cid::show(&f))])]);
+            let mut params = vec![text(&cid::show(&f))];
+            params.extend(token.map(|t| data(&t)));
+            self.ask_net(Purpose::Picture(f), vec![call("eth_chainId", Vec::new()), call("yin_getImage", params)]);
             some += 1;
         }
     }
@@ -1489,7 +1585,12 @@ impl App {
                     Some(Ok(list)) => read_bonds(list),
                     _ => Vec::new(),
                 };
+                self.seen.profile = match answers.get(6 + held.len()) {
+                    Some(Ok(p)) => nfts::read_profile(p),
+                    _ => (None, None),
+                };
                 self.seen.tokens = held;
+                self.ask_arts();
             }
             Purpose::Token(a) => {
                 let bytes = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes());
@@ -1526,6 +1627,27 @@ impl App {
                 self.seen.shown = part(3).and_then(memes::read_meme);
                 self.ask_pictures();
             }
+            Purpose::Goods(me, chain) => {
+                if self.store.account().map(|a| a.address) != Some(me) || self.store.net().chain != chain {
+                    return;
+                }
+                let part = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok());
+                self.seen.goods = Some(Goods {
+                    mine: part(1).map_or(Vec::new(), nfts::read_list),
+                    sale: part(2).map_or(Vec::new(), nfts::read_list),
+                    new: part(3).map_or(Vec::new(), nfts::read_new),
+                    shown: part(4).and_then(nfts::read),
+                });
+                self.ask_arts();
+            }
+            Purpose::Art(chain, at, id) => self.on_art((chain, at, id), answers.get(1)),
+            Purpose::Name => {
+                self.named = answers.get(1).and_then(|a| a.as_ref().ok()).and_then(nfts::read_named);
+                if self.named.is_none() {
+                    self.say(false, "The node can\u{2019}t look up names.");
+                }
+            }
+            Purpose::Resolve(action) => self.on_resolved(action, answers.get(1)),
             Purpose::Coins(tokens) => {
                 let chain = self.store.net().chain;
                 for (i, t) in tokens.iter().enumerate() {
@@ -1558,7 +1680,8 @@ impl App {
             Purpose::Refresh(..) => self.seen.problem = Some(what),
             Purpose::Quote => self.fail_quote(what),
             Purpose::Glimpse => self.on_glimpse(&Err(what)),
-            Purpose::Memes(..) | Purpose::Coins(_) | Purpose::Picture(_) => {}
+            Purpose::Memes(..) | Purpose::Coins(_) | Purpose::Picture(_) | Purpose::Goods(..) | Purpose::Art(..) => {}
+            Purpose::Name | Purpose::Resolve(_) => self.say(false, &what),
             // It may have arrived all the same, so nobody should sign another.
             Purpose::Submit(..) => self.on_rejected(String::from(
                 "The node did not answer, but it may have the transaction. Look at your activity before you try again.",
@@ -1637,6 +1760,10 @@ impl App {
                 let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
                 item.what = String::from(meme::did(&function));
             }
+            if out && matches!(to, Some(NAMES | COLLECTIONS | MARKET | PROFILES)) {
+                let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
+                item.what = String::from(goods::did(&function).unwrap_or("Called a contract"));
+            }
             // A known token's transfer says more than the call behind it.
             for m in t.get("transfers").and_then(|t| t.array()).unwrap_or(&[]) {
                 let b = |n: &str| m.get(n).and_then(|v| v.str()).and_then(hex::address);
@@ -1668,10 +1795,10 @@ impl App {
     // Transactions
 
     fn on_send(&mut self, f: &impl Fn(&str) -> String) {
-        self.fields = ["to", "amount", "token"].map(|n| (String::from(n), f(n))).to_vec();
-        let to = match hex::address(&f("to")) {
+        self.fields = ["to", "amount", "token", "all"].map(|n| (String::from(n), f(n))).to_vec();
+        let to = match self.recipient("send", &f("to")) {
             Some(a) => a,
-            None => return self.say(false, "An address has 0x and 40 hexadecimal digits."),
+            None => return,
         };
         if Some(to) == self.me() {
             return self.say(false, "This is your own address.");
@@ -1870,13 +1997,164 @@ impl App {
             _ => return,
         };
         self.fields = vec![(String::from("to"), f("to"))];
-        match (hex::address(&f("to")), self.me()) {
+        match (self.recipient("hand", &f("to")), self.me()) {
             (Some(to), Some(me)) if to != me => {
                 self.call_stake(TIME, U256::ZERO, GIVE, &[U256::from_address(&me), U256::from_address(&to), U256::from_u64(id)]);
             }
             (Some(_), _) => self.say(false, "This is your own address."),
-            (None, _) => self.say(false, "An address has 0x and 40 hexadecimal digits."),
+            (None, _) => {}
         }
+    }
+
+    /// Reads whom something goes to. For a name, the wallet has to ask the node
+    /// first, and does the same again with the answer.
+    fn recipient(&mut self, action: &'static str, typed: &str) -> Option<Address> {
+        if let Some(a) = hex::address(typed) {
+            if self.resolved.as_ref().is_some_and(|r| r.1 != a) {
+                self.resolved = None;
+            }
+            return Some(a);
+        }
+        match goods::label(typed) {
+            Ok(l) if !typed.starts_with("0x") => {
+                self.ask_net(Purpose::Resolve(action), vec![call("eth_chainId", Vec::new()), call("yin_resolveName", vec![text(&l)])]);
+            }
+            _ => self.say(false, "This is no address and no name. An address has 0x and 40 hexadecimal digits."),
+        }
+        None
+    }
+
+    fn on_resolved(&mut self, action: &'static str, answer: Option<&Result<Json, String>>) {
+        let found = answer.and_then(|a| a.as_ref().ok()).and_then(nfts::read_named);
+        let fits = match action {
+            "send" => self.screen == Screen::Send,
+            "hand" => matches!(self.screen, Screen::Give(_)),
+            _ => matches!(self.screen, Screen::Nft(..)),
+        };
+        let (name, address) = match found {
+            _ if !fits => return,
+            Some(Named { name, address: Some(a), .. }) => (name, a),
+            Some(n) => return self.say(false, &format!("{} stands for no address.", n.name)),
+            None => return self.say(false, "The node can\u{2019}t look up names."),
+        };
+        if let Some(to) = self.fields.iter_mut().find(|x| x.0 == "to") {
+            to.1 = hex::encode0x(&address);
+        }
+        self.resolved = Some((name, address));
+        let fields = self.fields.clone();
+        let f = |n: &str| fields.iter().find(|x| x.0 == n).map_or(String::new(), |x| x.1.clone());
+        match action {
+            "send" => self.on_send(&f),
+            "hand" => self.on_hand(&f),
+            _ => self.on_thing("give-thing", "", &f),
+        }
+    }
+
+    // NFTs
+
+    /// An NFT that the node has told of.
+    pub fn thing(&self, at: &Address, id: u64) -> Option<&Thing> {
+        let g = self.seen.goods.as_ref()?;
+        g.shown.iter().chain(&g.mine).chain(&g.sale).chain(&g.new).find(|t| t.at == *at && t.id == id)
+    }
+
+    pub fn art_of(&self, at: &Address, id: u64) -> Option<H256> {
+        let chain = self.store.net().chain;
+        self.arts.iter().find(|a| (a.chain, a.at, a.id) == (chain, *at, id)).and_then(|a| a.file)
+    }
+
+    /// Asks for the pictures of NFTs that are on the screen, a few at a time. The
+    /// node may first have to get them from others.
+    fn ask_arts(&mut self) {
+        let chain = self.store.net().chain;
+        let mut wanted: Vec<(Address, u64)> = self.seen.profile.1.into_iter().collect();
+        let shown = |t: &Thing| if t.is_picture() { Some((t.at, t.id)) } else { None };
+        wanted.extend(self.draft.iter().filter_map(|d| shown(d.quote.as_ref()?.thing.as_ref()?)));
+        if let (Some(g), Screen::Nfts | Screen::Nft(..)) = (&self.seen.goods, &self.screen) {
+            wanted.extend(g.shown.iter().chain(&g.mine).chain(&g.new).chain(&g.sale).filter_map(shown));
+        }
+        let mut some = self.waiting.iter().filter(|w| matches!(w.1, Purpose::Art(..))).count();
+        for (at, id) in wanted {
+            let known = self.arts.iter().position(|a| (a.chain, a.at, a.id) == (chain, at, id));
+            // At first again soon, and then less often.
+            let wait = known.is_some_and(|i| self.arts[i].file.is_some() || self.now < self.arts[i].asked + 2 * self.arts[i].tries);
+            if some >= 4 || wait {
+                continue;
+            }
+            match known {
+                Some(i) => (self.arts[i].asked, self.arts[i].tries) = (self.now, self.arts[i].tries + 1),
+                None => self.arts.push(Art { chain, at, id, asked: self.now, tries: 1, file: None }),
+            }
+            self.ask_net(Purpose::Art(chain, at, id), vec![call("eth_chainId", Vec::new()), call("yin_getPicture", vec![data(&at), quantity(id)])]);
+            some += 1;
+        }
+    }
+
+    fn on_art(&mut self, place: (u64, Address, u64), answer: Option<&Result<Json, String>>) {
+        let bytes = answer.and_then(|a| a.as_ref().ok()).and_then(|v| v.bytes()).filter(|b| b.len() <= 1 << 20);
+        if let Some((b, kind)) = bytes.as_ref().and_then(|b| Some((b, cid::kind(b)?))) {
+            let file = sha256(b);
+            if let Some(a) = self.arts.iter_mut().find(|a| (a.chain, a.at, a.id) == place) {
+                a.file = Some(file);
+            }
+            self.effect("picture", object(vec![("cid", text(&cid::show(&file))), ("kind", text(kind)), ("data", data(b))]));
+        }
+        self.ask_arts();
+    }
+
+    /// Prepares a call, with others that have to come before it.
+    fn call_good(&mut self, before: Vec<goods::Act>, act: goods::Act) {
+        let c = act.call();
+        let before = before.iter().map(|a| a.call()).collect();
+        self.draft = Some(Draft { before, ..Draft::new(Some(c.to), c.value, c.data) });
+        self.ask_quote();
+        self.screen = Screen::Review;
+    }
+
+    fn on_thing(&mut self, name: &str, value: &str, f: &impl Fn(&str) -> String) {
+        let (nft, id) = match self.screen {
+            Screen::Nft(at, id) => (at, id),
+            _ => return,
+        };
+        let (me, t) = match (self.me(), self.thing(&nft, id)) {
+            (Some(me), Some(t)) => (me, t),
+            _ => return,
+        };
+        let (price, is_listed, is_new) = (t.price, t.owner.is_some() && t.price.is_some(), t.owner.is_none());
+        let label = goods::label(&t.title).unwrap_or_default();
+        // What is for sale already, the market may move already.
+        let leave = if is_listed { Vec::new() } else { vec![goods::Act::Allow { nft, id }] };
+        let amount = parse_units(&f("amount"), 18).filter(|v| !v.is_zero() && v.bits() < 96);
+        let act = match (name, amount) {
+            ("buy", _) => match price {
+                Some(price) if is_new => goods::Act::First { nft, id, price },
+                Some(price) => goods::Act::Buy { nft, id, price },
+                None => return,
+            },
+            ("offer" | "offer-for-sale", None) => return self.say(false, "The amount must be a number such as 1.5, with up to 18 decimal places."),
+            ("offer", Some(amount)) => goods::Act::Offer { nft, id, amount, until: self.now + nfts::STANDS },
+            ("offer-for-sale", Some(price)) => return self.call_good(leave, goods::Act::List { nft, id, price }),
+            ("unlist", _) => goods::Act::Unlist { nft, id },
+            ("accept" | "unoffer", _) => match value.parse::<u64>() {
+                Ok(offer) if name == "accept" => return self.call_good(leave, goods::Act::Accept { offer }),
+                Ok(offer) => goods::Act::TakeBack { offer },
+                Err(_) => return,
+            },
+            ("show-picture", _) => goods::Act::Show { nft, id },
+            ("hide-picture", _) => goods::Act::ShowNone,
+            ("renew", _) => goods::Act::Renew { id, years: 1, price: goods::price_of(&label) },
+            ("go-by", _) => goods::Act::Choose { id },
+            ("give-thing", _) => {
+                self.fields = vec![(String::from("to"), f("to"))];
+                match self.recipient("give-thing", &f("to")) {
+                    Some(to) if to == me => return self.say(false, "This is your own address."),
+                    Some(to) => goods::Act::Give { nft, from: me, to, id },
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        self.call_good(Vec::new(), act);
     }
 
     /// Prepares a call to one of the two contracts for staking.
@@ -1936,6 +2214,12 @@ impl App {
                 let amount = Json::String(w.amount.to_hex());
                 call("yin_quoteSwap", vec![swap_name(&w.give.address), swap_name(&w.get.address), amount, text("in"), data(&me), quantity(SLIPPAGE)])
             }
+            None if !d.before.is_empty() => {
+                let one = |c: &Call| object(vec![("to", data(&c.to)), ("value", Json::String(c.value.to_hex())), ("data", data(&c.data))]);
+                let last = Call { to, value: d.value, data: d.data.clone() };
+                let all = d.before.iter().chain([&last]).map(one).collect();
+                call("yin_estimateCalls", vec![data(&me), Json::Array(all)])
+            }
             None => call("eth_estimateGas", vec![object(request)]),
         });
         calls.push(call("eth_maxPriorityFeePerGas", Vec::new()));
@@ -1966,6 +2250,27 @@ impl App {
         }
         if let Some(Act::Commit { id, .. } | Act::TakeBack { id, .. } | Act::SetImage { id, .. }) = d.act() {
             calls.push(call("yin_meme", vec![quantity(id), data(&me)]));
+        }
+        match d.good() {
+            Some(goods::Act::Accept { offer } | goods::Act::TakeBack { offer }) => calls.push(call("yin_offer", vec![quantity(offer)])),
+            Some(act) => {
+                let known = |at: &Address, id: u64| call("yin_nft", vec![data(at), quantity(id)]);
+                match act {
+                    goods::Act::Renew { id, .. } | goods::Act::SetTarget { id, .. } | goods::Act::Choose { id } => calls.push(known(&NAMES, id)),
+                    goods::Act::First { nft, id, .. }
+                    | goods::Act::Allow { nft, id }
+                    | goods::Act::List { nft, id, .. }
+                    | goods::Act::Unlist { nft, id }
+                    | goods::Act::Buy { nft, id, .. }
+                    | goods::Act::Offer { nft, id, .. }
+                    | goods::Act::Give { nft, id, .. }
+                    | goods::Act::Show { nft, id } => calls.push(known(&nft, id)),
+                    // The collection's first picture stands for all of it.
+                    goods::Act::GiveFirst { nft, .. } | goods::Act::SetSale { nft, .. } => calls.push(known(&nft, 1)),
+                    _ => {}
+                }
+            }
+            None => {}
         }
         self.waiting.retain(|w| !matches!(w.1, Purpose::Quote));
         self.ask_net(Purpose::Quote, calls);
@@ -2005,6 +2310,12 @@ impl App {
                 }
                 Err(why) => return self.fail_quote(why),
             }
+        } else if !d.before.is_empty() {
+            let told = answers.get(1).and_then(|a| a.as_ref().ok()).and_then(|v| v.array()).unwrap_or(&[]);
+            gas = told.iter().filter_map(|g| g.u64()).collect();
+            if gas.len() != d.before.len() + 1 {
+                return self.fail_quote(String::from("The node's answer is not complete."));
+            }
         } else if let Some(g) = number(1) {
             gas.push(g.sat_u64().saturating_add(wallet::EXTRA_GAS));
         }
@@ -2039,6 +2350,12 @@ impl App {
             _ => None,
         };
         let about = if d.act().is_some() { told.and_then(|v| Some((memes::read_meme(v)?, v.get("roundEnd")?.u64()?))) } else { None };
+        let good = d.good();
+        let thing = good.as_ref().and(told).and_then(nfts::read);
+        let offer = match good {
+            Some(goods::Act::Accept { .. } | goods::Act::TakeBack { .. }) => told.and_then(|v| Some((String::from(field(v, "title")), v.get("amount")?.u256()?))),
+            _ => None,
+        };
         let symbol = bytes(8).and_then(|b| abi_text(&b)).map(|s| trade::symbol(&d.to.unwrap_or(YIN), &s));
         let decimals = bytes(9).filter(|b| b.len() == 32).and_then(|b| U256::from_be(&b).to_u64()).filter(|d| *d <= 36);
         let code = bytes(7).is_some_and(|c| !c.is_empty());
@@ -2060,8 +2377,11 @@ impl App {
             token: symbol.zip(decimals.map(|d| d as u8)),
             time,
             meme: about,
+            thing,
+            offer,
         });
         self.ask_pictures();
+        self.ask_arts();
     }
 
     /// Signs the draft. The page calls this while no other page can, and gives

@@ -43,6 +43,8 @@ pub struct Fault {
     data: Option<Json>,
 }
 
+mod goods;
+
 type Answer = Result<Json, Fault>;
 
 fn fault(code: i64, message: &str) -> Fault {
@@ -144,8 +146,19 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_memes", &["list?", "address?"], "The battle of the memes: when the round ends, until when YIN can be taken back, and the memes. `list` is battle for those with the most YIN, launched, newest, or mine for those that the address has committed to. Names, texts and links come from strangers."),
     ("yin_meme", &["meme", "address?"], "One meme by its number: its YIN, its token, its picture, and what an address has committed."),
     ("yin_image", &["address"], "The picture of a token in the official registry: its path on IPFS, whether that is final, and whether this node has the file. It serves the file at /ipfs/ and its cid."),
-    ("yin_getImage", &["cid"], "The bytes of a picture that this node has. Their SHA-256 is in the cid."),
+    ("yin_getImage", &["cid", "token?"], "The bytes of a token's picture, whose SHA-256 is in the cid. With the token, the node gets the file from others if it isn't here: the answer is null until it has come."),
     ("yin_addImage", &["data"], "Keeps a picture for a day, or for good once the registry on the chain has it: PNG, JPEG, GIF or WebP with up to 256 KB. Returns its hash for the contracts and its path on IPFS."),
+    ("yin_resolveName", &["name"], "What a name such as alice.yin stands for: its address, its owner, until when it is paid, whether it is free, and what a year of it costs."),
+    ("yin_names", &["address"], "The names that an account owns, and the one that it goes by."),
+    ("yin_profile", &["address"], "How an account shows itself: its name, and the NFT that is its profile picture."),
+    ("yin_nfts", &["address"], "The NFTs of an account that the market takes: pictures, names and stakes. Their titles come from strangers."),
+    ("yin_nft", &["contract", "id"], "One NFT: who owns it, its price, the offers for it, and for a picture what it shows and how rare that is."),
+    ("yin_offer", &["offer"], "One offer for an NFT by its number."),
+    ("yin_estimateCalls", &["address", "calls"], "The gas for each of several calls of an account that are to be one transaction. Each has to, value and data."),
+    ("yin_market", &["contract?"], "The NFTs that are for sale, the latest first, or only those of one contract."),
+    ("yin_collections", &[], "The collections of pictures, the latest first, each with the next picture that nobody owns yet."),
+    ("yin_collection", &["address"], "One collection: its creator, its pictures, its price, and its folder on IPFS."),
+    ("yin_getPicture", &["contract", "id"], "The JPEG file of an NFT. It is null while the node is still getting it from others, so ask again."),
     ("yin_getTransactions", &["address", "fromBlock?"], "An account's transactions, latest first, from a block downwards. `next` is the block to go on from."),
 ];
 
@@ -1565,6 +1578,17 @@ fn image(node: &Node, params: &[Json]) -> Answer {
     Ok(object(out))
 }
 
+fn estimate_calls(node: &Node, params: &[Json]) -> Answer {
+    let from = arg_address(params, 0)?;
+    let read = |c: &Json| {
+        let to = c.get("to")?.str().and_then(hex::address)?;
+        Some(Call { to, value: c.get("value").map_or(Some(U256::ZERO), |v| v.u256())?, data: c.get("data").map_or(Some(Vec::new()), |d| d.bytes())? })
+    };
+    let calls: Option<Vec<Call>> = arg(params, 1).and_then(|l| l.array()).filter(|l| (1..=8).contains(&l.len())).and_then(|l| l.iter().map(read).collect());
+    let q = quote(node, &as_txs(&from, calls.ok_or_else(|| invalid("expected 1 to 8 calls"))?)).map_err(|e| server(&e))?;
+    Ok(Json::Array(q.call_gas.iter().map(|g| quantity(*g)).collect()))
+}
+
 fn add_image(node: &Node, params: &[Json]) -> Answer {
     let d = arg(params, 0).and_then(|v| v.bytes()).ok_or_else(|| invalid("expected the picture's bytes"))?;
     let file = node.images.lock().unwrap().offer(d, now()).map_err(server)?;
@@ -1599,6 +1623,11 @@ fn schema(name: &str) -> Json {
         ]),
         "amount" => string("An amount in wei, in decimal or in hexadecimal with 0x"),
         "give" | "get" => string("A token's address, or YIN"),
+        "name" => string("A name such as alice.yin"),
+        "contract" => string("The contract of an NFT: a collection, the names or the stakes"),
+        "id" => string("The number of an NFT, in hexadecimal"),
+        "offer" => string("The number of an offer, in hexadecimal"),
+        "calls" => object(vec![("type", text("array"))]),
         "cid" => string("A content ID of IPFS that begins with bafkrei"),
         "list" => string("battle, launched, newest or mine"),
         "exact" => string("in if the amount is what to give, or out if it is what to get"),
@@ -1841,11 +1870,23 @@ pub fn answer(node: &Node, method: &str, params: &[Json]) -> Answer {
         "yin_image" => image(node, params)?,
         "yin_getImage" => {
             let file = arg(params, 0).and_then(|v| v.str()).and_then(cid::read).ok_or_else(|| invalid("expected a cid such as bafkrei…"))?;
-            node.images.lock().unwrap().get(&file).map_or(Json::Null, |d| data(&d))
+            let token = if arg(params, 1).is_some() { Some(arg_address(params, 1)?) } else { None };
+            let world = node.chain.lock().unwrap().head_world().clone();
+            let mut images = node.images.lock().unwrap();
+            // Only what the chain names is worth asking others for.
+            let found = match token.filter(|t| images::is_named(&world, &file, t)) {
+                Some(_) => images.picture(&file, now()).here(),
+                None => images.get(&file),
+            };
+            found.map_or(Json::Null, |d| data(&d))
         }
         "yin_addImage" => add_image(node, params)?,
+        "yin_estimateCalls" => estimate_calls(node, params)?,
         "yin_getTransactions" => transactions_of(node, params)?,
-        _ => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
+        _ => match goods::answer(node, method, params) {
+            Some(answer) => answer?,
+            None => return Err(fault(-32601, &format!("the method {} does not exist/is not available", method))),
+        },
     })
 }
 

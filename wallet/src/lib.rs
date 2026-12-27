@@ -11,6 +11,8 @@ mod account;
 mod cid;
 #[path = "../../src/crypto/mod.rs"]
 mod crypto;
+#[path = "../../src/goods.rs"]
+mod goods;
 #[path = "../../src/hex.rs"]
 mod hex;
 #[path = "../../src/html.rs"]
@@ -38,6 +40,7 @@ mod wide;
 
 mod app;
 mod memes;
+mod nfts;
 mod provider;
 mod screens;
 mod store;

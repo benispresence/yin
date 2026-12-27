@@ -314,7 +314,7 @@ fn status_mark(ok: bool) -> &'static str {
 }
 
 /// What a transaction does, in a few words.
-fn action(tx: &Tx) -> &'static str {
+fn action(v: &View, tx: &Tx) -> &'static str {
     let (to, _, input) = tx.main_call();
     // Approvals before the call that matters don't count.
     let calls = if to.is_some() { 1 } else { tx.frames.iter().filter(|f| f.mode == MODE_SENDER).count() };
@@ -323,6 +323,7 @@ fn action(tx: &Tx) -> &'static str {
         (1, Some(POSITIONS)) if input.len() > 4 => "Liquidity",
         (1, Some(MEME | IMAGES)) if input.len() > 4 => did(&input[..4]),
         (1, Some(NAMES | COLLECTIONS | MARKET | PROFILES)) if input.len() >= 4 => goods::did(&input[..4]).unwrap_or("Contract call"),
+        (1, Some(a)) if input.len() >= 4 && crate::nft::is_collection(&v.world, &a) => goods::did(&input[..4]).unwrap_or("Contract call"),
         (0, _) => "No call",
         (1, None) => "Contract deployment",
         (1, Some(a)) if a == tx.sender && input.first() == Some(&1) => "New key",
@@ -341,7 +342,7 @@ fn tx_rows(v: &View, list: &[(Arc<Entry>, usize)], who: Option<&Address>) -> Htm
         let (tx, r) = (&e.block.txs[*i], &e.receipts[*i]);
         let (to, value, _) = tx.main_call();
         let hash = hex::encode0x(&tx.hash);
-        let what = if r.success { action(tx) } else { "Failed" };
+        let what = if r.success { action(v, tx) } else { "Failed" };
         out.fill("<tr><td><a class=\"mono\" href=\"{}/tx/{}\">{}</a>", &[&v.base, &hash, &short(&tx.hash)]);
         out.fill("<small class=\"{}\">{}</small></td><td>", &[if r.success { "" } else { "bad" }, what]);
         out.add(&v.account(&tx.sender)).raw("</td><td>");
@@ -513,7 +514,7 @@ fn transaction(v: &View, hash: &H256) -> Page {
         (None, None) => return None,
     };
     let mut out = Html::new();
-    out.fill("<section class=\"band\"><h1>{}</h1>", &[action(tx)]);
+    out.fill("<section class=\"band\"><h1>{}</h1>", &[action(v, tx)]);
     if let Some((e, i)) = &place {
         let ok = e.receipts[*i].success;
         out.fill("<p class=\"lead\"><b class=\"{}\">{}</b> ", &[if ok { "good" } else { "bad" }, status_mark(ok)]);
@@ -855,7 +856,7 @@ fn pending(v: &View) -> (String, Html) {
         for tx in list.iter().take(200) {
             let hash = hex::encode0x(&tx.hash);
             out.fill("<tr><td><a class=\"mono\" href=\"{}/tx/{}\">{}</a>", &[&v.base, &hash, &short(&tx.hash)]);
-            out.fill("<small>{}</small></td><td>", &[action(tx)]).add(&v.account(&tx.sender));
+            out.fill("<small>{}</small></td><td>", &[action(v, tx)]).add(&v.account(&tx.sender));
             out.fill("</td><td class=\"n\">{}</td>", &[&count(tx.nonce)]);
             out.fill("<td class=\"n\">{} YIN</td>", &[&about(tx.main_call().1, 18, 4)]);
             out.fill("<td class=\"n\">{}</td></tr>", &[&gwei(tx.tip)]);

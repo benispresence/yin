@@ -1,7 +1,7 @@
 //! What the wallet shows. Every button names what it does in `data-do`, and
 //! every form too; the page only passes that on.
 
-use crate::account::{Address, IMAGES, MEME, POSITIONS, ROUTER, STAKING, TIME};
+use crate::account::{Address, COLLECTIONS, IMAGES, MARKET, MEME, NAMES, POSITIONS, PROFILES, ROUTER, STAKING, TIME};
 use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote, Wish};
 use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
@@ -9,6 +9,7 @@ use crate::html::{about, ago, count, date, digits, position, short, units, Html}
 use crate::meme::Act;
 use crate::look::{icon, LOGO, MARK};
 use crate::memes::{self, picture};
+use crate::nfts;
 use crate::phrase;
 use crate::store::{Account, Token, LIMIT};
 use crate::trade::{Call, Swap, YIN};
@@ -41,6 +42,9 @@ pub fn draw(app: &App) -> Html {
         Screen::Give(id) => give(app, *id, &mut out),
         Screen::Memes => memes::list(app, &mut out),
         Screen::Meme(id) => memes::one(app, *id, &mut out),
+        Screen::Nfts => nfts::list(app, &mut out),
+        Screen::Nft(at, id) => nfts::one(app, at, *id, &mut out),
+        Screen::Name => nfts::name(app, &mut out),
         Screen::Send => send(app, &mut out),
         Screen::Swap => swap(app, &mut out),
         Screen::Review => review(app, &mut out),
@@ -189,13 +193,34 @@ fn who(out: &mut Html, app: &App, a: &Address) {
         None if *a == MEME => out.raw("<span>Meme</span></span>"),
         None if *a == IMAGES => out.raw("<span>Token images</span></span>"),
         None if *a == POSITIONS => out.raw("<span>Liquidity positions</span></span>"),
+        None if *a == NAMES => out.raw("<span>Names</span></span>"),
+        None if *a == COLLECTIONS => out.raw("<span>Collections</span></span>"),
+        None if *a == MARKET => out.raw("<span>NFT market</span></span>"),
+        None if *a == PROFILES => out.raw("<span>Profile pictures</span></span>"),
+        None if app.resolved.as_ref().is_some_and(|r| r.1 == *a) => {
+            out.fill("<span>{}</span></span>", &[&app.resolved.as_ref().map_or("", |r| r.0.as_str())])
+        }
         None => out.fill("<span class=\"mono\">{}</span></span>", &[&short(a)]),
     };
 }
 
+/// The profile picture of the owner's account, or the stones of its address.
+fn face(app: &App, a: &Account, class: &'static str) -> Html {
+    let mut out = Html::new();
+    match app.seen.profile.1.and_then(|(at, id)| app.art_of(&at, id)) {
+        Some(f) => out.fill("<img class=\"{} face\" data-cid=\"{}\" alt=\"\">", &[class, &crate::cid::show(&f)]),
+        None => out.add(&position(&a.address, class)),
+    };
+    out
+}
+
 pub fn top(app: &App, out: &mut Html, a: &Account) {
-    out.raw("<button class=\"me\" data-do=\"go\" data-value=\"accounts\" title=\"Accounts\">").add(&position(&a.address, "seat big"));
-    out.fill("<span><b>{}</b><span class=\"mono\">{}</span></span></button>", &[&a.name, &short(&a.address)]);
+    out.raw("<button class=\"me\" data-do=\"go\" data-value=\"accounts\" title=\"Accounts\">").add(&face(app, a, "seat big"));
+    out.fill("<span><b>{}</b>", &[&a.name]);
+    match &app.seen.profile.0 {
+        Some(n) => out.fill("<span>{}</span></span></button>", &[n]),
+        None => out.fill("<span class=\"mono\">{}</span></span></button>", &[&short(&a.address)]),
+    };
     match app.seen.balance {
         Some(b) => out.fill("<p class=\"balance\">{} <small>YIN</small></p>", &[&about(b, 18, 5)]),
         None => out.raw("<p class=\"balance\">– <small>YIN</small></p>"),
@@ -212,6 +237,7 @@ pub fn top(app: &App, out: &mut Html, a: &Account) {
         (Screen::Tokens, "tokens", "Tokens", "tokens"),
         (Screen::Stakes, "stakes", "Stakes", "stake"),
         (Screen::Memes, "memes", "Memes", "meme"),
+        (Screen::Nfts, "nfts", "NFTs", "nfts"),
     ] {
         let here = if app.screen == screen { "true" } else { "false" };
         out.fill("<button data-do=\"go\" data-value=\"{}\" aria-pressed=\"{}\">", &[value, here]).raw(icon(picture));
@@ -422,6 +448,8 @@ fn one(app: &App, id: u64, out: &mut Html) {
                 act(out, "lend", "Lend it to a validator");
             }
             act(out, "give", "Give it away");
+            let sell = format!("{}/{}", hex::encode0x(&TIME), id);
+            out.fill("<button class=\"plain\" data-do=\"thing\" data-value=\"{}\">Sell it</button>", &[&sell]);
         }
     }
     end_button(s, out);
@@ -467,7 +495,7 @@ fn give(app: &App, id: u64, out: &mut Html) {
         &about(s.amount, 18, 4),
         &length(s.days),
     ]);
-    out.raw("<form data-do=\"hand\"><label for=\"to\">To</label><textarea id=\"to\" name=\"to\" rows=\"2\" placeholder=\"0x…\" ");
+    out.raw("<form data-do=\"hand\"><label for=\"to\">To</label><textarea id=\"to\" name=\"to\" rows=\"2\" placeholder=\"0x… or alice.yin\" ");
     out.fill("autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>{}</textarea>", &[held]);
     out.raw("<button>Review</button></form>");
 }
@@ -490,7 +518,7 @@ fn stake(app: &App, out: &mut Html) {
 fn send(app: &App, out: &mut Html) {
     title(out, "home", "Send");
     let held = |n: &str| app.fields.iter().find(|f| f.0 == n).map_or("", |f| f.1.as_str());
-    out.raw("<form data-do=\"send\"><label for=\"to\">To</label><textarea id=\"to\" name=\"to\" rows=\"2\" placeholder=\"0x…\" ");
+    out.raw("<form data-do=\"send\"><label for=\"to\">To</label><textarea id=\"to\" name=\"to\" rows=\"2\" placeholder=\"0x… or alice.yin\" ");
     out.fill("autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>{}</textarea>", &[held("to")]);
     let tokens = app.store.tokens_here();
     if !tokens.is_empty() {
@@ -802,7 +830,8 @@ fn review(app: &App, out: &mut Html) {
         let time = app.draft.as_ref().is_some_and(|d| d.to == Some(TIME) || d.to == Some(STAKING));
         let swaps = app.draft.as_ref().is_some_and(|d| d.wish.is_some());
         let memes = app.draft.as_ref().is_some_and(|d| d.act().is_some());
-        title(out, if time { "stakes" } else if swaps { "swap" } else if memes { "memes" } else { "send" }, "Check and sign");
+        let goods = app.draft.as_ref().is_some_and(|d| d.good().is_some());
+        title(out, if goods { "nfts" } else if time { "stakes" } else if swaps { "swap" } else if memes { "memes" } else { "send" }, "Check and sign");
     }
     let d = match &app.draft {
         Some(d) => d,
@@ -811,6 +840,8 @@ fn review(app: &App, out: &mut Html) {
     let to = d.recipient();
     let time = d.quote.as_ref().and_then(|q| q.time.as_ref());
     let act = d.act();
+    // A call to a contract of somebody else counts only if the node knows it.
+    let good = d.good().filter(|a| a.nft().is_none() || d.quote.as_ref().is_none_or(|q| q.thing.is_some()));
     let sum = match (&d.token, &d.quote) {
         _ if d.value.is_zero() && time.is_some() => match time {
             Some(TimeNote::End(s)) => format!("{} YIN", plus(s.value)),
@@ -827,6 +858,7 @@ fn review(app: &App, out: &mut Html) {
             Some(Act::TakeBack { amount, .. }) => format!("+{} YIN", units(*amount, 18)),
             _ => String::from("A picture"),
         },
+        _ if d.value.is_zero() && good.is_some() => good.as_ref().map_or(String::new(), |g| nfts::sum(g, d.quote.as_ref())),
         (Some((t, v, _)), _) => format!("{} {}", units(*v, t.decimals as usize), t.symbol),
         (None, None) if d.all => String::from("Everything"),
         _ => format!("{} YIN", units(d.value, 18)),
@@ -870,9 +902,15 @@ fn review(app: &App, out: &mut Html) {
                 Some(w) => Some(explain_swap(w, out)),
                 None => match &act {
                     Some(act) => Some(memes::explain(app, d, act, q, out)),
-                    None => time.map(|t| explain_time(t, out)),
+                    None => match &good {
+                        Some(g) => Some(nfts::explain(d, g, q, out)),
+                        None => time.map(|t| explain_time(t, out)),
+                    },
                 },
             };
+            if let (Some(c), true, true) = (&d.to, warning.is_none(), d.to != to) {
+                out.fill("<div><dt>Contract</dt><dd><code>{}</code></dd></div>", &[&hex::encode0x(c)]);
+            }
             if asked && !d.data.is_empty() && d.to.is_some() && warning.is_none() {
                 explain(d, q, out, app);
             }

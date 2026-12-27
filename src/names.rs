@@ -12,6 +12,7 @@ use crate::u256::U256;
 
 // The slots of YinNames.sol
 const YEAR: u64 = 2;
+#[cfg(test)]
 const COUNT: u64 = 3;
 const ID_OF: u64 = 4;
 const ENTRIES: u64 = 5;
@@ -55,6 +56,7 @@ pub fn year(world: &World) -> u64 {
     world.get(&NAMES).map_or(0, |a| a.slot(&slot(YEAR)).sat_u64())
 }
 
+#[cfg(test)]
 pub fn count(world: &World) -> u64 {
     world.get(&NAMES).map_or(0, |a| a.slot(&slot(COUNT)).sat_u64())
 }
