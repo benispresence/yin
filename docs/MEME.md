@@ -59,16 +59,16 @@ Pictures are files on [IPFS](https://ipfs.tech). The official registry, a contra
 token's picture, such as `ipfs://bafkrei…`. The path is made from the file's own hash, so nobody can swap the picture
 for another. Any program can ask the registry with `imageOf(token)`, and the tokens of memes also answer `image()`.
 
-**Every node keeps the pictures** that are in the registry. It gets them from other nodes, checks them, and shows them
-on its pages and at `http://NODE/ipfs/PATH`. What no node of Yin has, it looks for on IPFS.
+**The node keeps the pictures that its owner uploaded,** and no others. It gets those when somebody looks at them, from
+other nodes of Yin or from IPFS, checks them, and shows them on its pages and at `http://NODE/ipfs/PATH?or=TOKEN`.
 
-**Nodes that can be reached from the internet are also nodes of IPFS:** they tell IPFS's directory which pictures they
-have, so every IPFS program and gateway can get them. A node at home [asks the router](NETWORK.md#be-reachable) to let
-others in, so with most routers that needs no work.
+**Nodes that can be reached from the internet are also nodes of IPFS:** they tell IPFS's directory which pictures their
+owner has uploaded, so every IPFS program and gateway can get them. A node at home [asks the
+router](NETWORK.md#be-reachable) to let others in, so with most routers that needs no work.
 
-**IPFS itself stores nothing.** It finds a file by its hash, as long as somebody's computer has it. For Yin's pictures,
-those are the computers of everybody who runs a node. The servers of Yin's owner have nothing to do with pictures. So after
-creating a meme, keep your node running until others have its picture.
+**IPFS itself stores nothing.** It finds a file by its hash, as long as somebody's computer has it. So **after creating
+a meme, keep your node running,** or let another IPFS program keep the file: `ipfs pin add PATH`. The servers of Yin's
+owner have nothing to do with pictures.
 
 **For memes,** the creator sets the picture, when creating it or once later.
 
@@ -82,20 +82,8 @@ a JPEG anew, because the file of a photo can say where it was taken.
 
 > **A picture can't be taken back.** Once it is on IPFS, others can keep it for ever. Nobody checks what the pictures show.
 
-A node keeps up to 512 MB of pictures. Beyond that, those of the memes with the least YIN go first. `--images` changes
-the limit. With `--images 0`, the node has nothing to do with pictures, and `--ipfs off` keeps it away from IPFS.
-
-### What the node does on IPFS
-
-It speaks IPFS's own protocols: libp2p over TCP, with Noise and Yamux, on Yin's port 30946; Bitswap for the files; and
-the directory, which it only asks and never serves. It gives out nothing but pictures from the registry, at most 1 GB in
-an hour. IPFS's encryption is not safe from quantum computers. Here it only carries public pictures, and no key of a Yin
-account has anything to do with it.
-
-The directory forgets an entry after 48 hours, so the node renews each after 22. It does one search in three minutes,
-which is enough for about 900 pictures. With more than that, some would be missing in the directory at times.
-
-A node that others can't reach only looks for pictures there. Its own ones get to IPFS through the nodes it is connected to.
+[NFT.md](NFT.md#where-the-pictures-are) says more about pictures, and [what the node does on
+IPFS](NFT.md#what-the-node-does-on-ipfs). It is the same for memes and for NFTs.
 
 ## For programs
 

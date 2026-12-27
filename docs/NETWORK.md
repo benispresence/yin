@@ -38,8 +38,8 @@ Some routers don't allow it, or only after you have changed a setting. Then forw
 computer's firewall. The node finds out by itself that it can be reached, because others try and then pass its address on.
 The page "Network" shows it.
 
-A node that others can reach also gives the [pictures of tokens](MEME.md#pictures) to IPFS, over the same port. `--ipfs off`
-turns that off.
+A node that others can reach also gives the [pictures](NFT.md#where-the-pictures-are) that its owner uploaded to IPFS,
+over the same port. `--ipfs off` turns that off.
 
 Never forward port 8545: that one is for your own programs and pages.
 
@@ -77,39 +77,55 @@ memory.
 | See its pages from your computer | `ssh -L 8546:127.0.0.1:8545 root@example.org`, then open `http://127.0.0.1:8546/` |
 | Remove it | `systemctl disable --now yin`, then delete `/etc/systemd/system/yin.service`, `/usr/local/bin/yin` and `/var/lib/private/yin` |
 
-It neither keeps nor passes on the [pictures of tokens](MEME.md#pictures), and tells IPFS nothing.
+It neither keeps nor passes on [pictures](NFT.md#where-the-pictures-are), and tells IPFS nothing.
 
 The limit keeps the rest of the server safe: a node that reaches it stops and stays off, until you run
-`scripts/server.sh` with a higher one. The file of blocks can have half of the limit. When it is full depends on how
-many validate:
+`scripts/server.sh` with a higher one. When that is depends on how many validate:
 
-| Limit | Nobody | 4 validators | 20 validators |
+| Limit | 4 validators | 20 validators | 100 validators |
 |---|---|---|---|
-| 3 GB | 5 months | 4 months | 6 weeks |
-| 8 GB | 10 months | 8 months | 4 months |
+| 3 GB | 15 months | 12 months | 1 month |
+| 8 GB | over 3 years | over 3 years | 22 months |
 
-These numbers are for a chain without transactions.
+These numbers are for a chain without transactions. After about a year the 700 MB of memory get tight, whatever the disk
+has. Then raise `MemoryMax` in the script.
 
 ## What a node stores
 
-Nearly all of it is the chain itself, and most of that is signatures: the ones that quantum computers can't forge are about
-100 times as long as Ethereum's.
+The signatures that quantum computers can't forge are about 100 times as long as Ethereum's, and nearly everything in a new
+block. Once a block is final and two weeks old, nobody needs them any more. So **a node drops them after two weeks,** and
+keeps 32 bytes in their place:
 
-| On disk | Size |
+| On disk | New | After two weeks |
+|---|---|---|
+| A mined block without transactions | 0.6 KB | 0.6 KB |
+| A staked one | 7.4 KB | 0.6 KB |
+| Each vote in it: every validator votes once in 32 blocks | 6.9 KB | 0.1 KB |
+| Each transfer | 7 KB | 0.24 KB |
+| What the node worked out about a block, such as receipts | from 0.1 KB on | the same |
+
+So without any transactions, the chain grows by about 2 GB a year, and by 9 MB more for each validator. The latest two
+weeks take 0.4 GB on top, and 23 MB for each validator. With 100 validators, that is about 5.5 GB after a year and 8.5 GB
+after two. Blocks full of transfers would add 0.15 GB a day, and some 60 GB for the latest two weeks.
+
+**Pictures of others are never on the disk,** neither those of tokens nor those of NFTs. The chain has their hashes, and the
+node gets a file when somebody looks at it. Only what its owner uploads stays, up to 2 GB or what `--images` says.
+
+**In memory** are the accounts and contracts of today, the latest 1,400 blocks, at most 64 MB of pictures, and for each
+older block and each transaction a line in an index: about 200 bytes, or 0.5 GB a year for the blocks. Mining with the
+full dataset takes over 1 GB more.
+
+| Option | |
 |---|---|
-| A mined block without transactions | 0.6 KB |
-| A staked one | 7.4 KB |
-| Each vote in it: every validator votes once in 32 blocks | 6.9 KB |
-| Each transfer | about 7 KB |
-| What the node worked out about a block, such as receipts | from 0.1 KB on |
-| Pictures of tokens, at most 256 KB each | up to 512 MB in all, or what `--images` says |
+| `--disk GB` | stops the node when the chain takes that much |
+| `--images MB` | how much of its owner's pictures it keeps. 0 is for nothing to do with pictures |
+| `--archive` | keeps all signatures, and the state of every block |
 
-So without any transactions, the chain grows by about 6 GB in the first year and 11 GB in each later one, and by another
-0.6 GB a year for each validator. With 100 validators that is about 67 GB a year. From about 1,000 on it stops rising,
-at some 600 GB a year, because checkpoints then move apart. Blocks full of transfers would add about 4 GB a day.
+**A new node gets the old blocks without signatures too.** It executes each of them, and checks everything but the
+signatures that are gone. A block that is younger than two weeks is refused without them.
 
-**In memory** are the accounts and contracts of today, the latest 1,400 blocks, and for each older block and each
-transaction a line in an index: about 200 bytes, or 0.5 GB a year for the blocks. Mining with the full dataset takes
-over 1 GB more.
-
-Nothing old is thrown away yet: a new node needs every block to check the chain.
+> **A new node believes the nodes that it meets first.** Somebody could make up a whole past of their own, with their
+> own validators, and show it to nodes that have never seen the real one. Every chain with staking has this problem, and
+> old blocks without signatures make it easier. So let a new node start from nodes that you trust, such as the built-in
+> ones, and compare the hash of a recent block with that of somebody you know. A node that is running can't be fooled
+> like that: it refuses any fork that begins more than about 1,000 blocks back, and never leaves a final block.

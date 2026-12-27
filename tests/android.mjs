@@ -265,6 +265,23 @@ try {
   await until(async () => BigInt((await rpc("yin_memes", "mine", me)).memes[0]?.committed ?? 0) === 15n * 10n ** 17n, "the commitment");
   check(true, "the phone shows a meme's picture, and commits YIN to it");
 
+  await press("go", "home");
+  await press("go", "nfts");
+  await press("go", "name");
+  await fill("look-up", { name: "Newt" });
+  await shows("25 YIN a year");
+  await fill("look-up", { name: "Salamander" });
+  await shows("Free, for 1 YIN a year");
+  await press("register", "1");
+  await shows("salamander.yin");
+  await until(() => run(() => Boolean(document.querySelector('button[data-do="sign"]'))), "the fee");
+  await keep("name");
+  await press("sign");
+  await until(async () => (await rpc("yin_resolveName", "salamander")).address === me, "the name");
+  await press("go", "home");
+  await shows("salamander.yin");
+  check(true, "the phone registers a name, and goes by it");
+
   // Android may stop an app at any time.
   shell("am", "force-stop", "yin.wallet");
   open();

@@ -173,18 +173,13 @@ fn listing_at(a: &Account, i: u64) -> Listing {
 
 /// Whether the market may still move what is listed.
 fn stands(world: &World, l: &Listing, now: u64) -> bool {
-    let approvals = |a: &Account| {
-        let (one, all) = approval_slots(&l.nft);
-        let given = a.slot(&entry(slot(one), slot(l.id)));
-        let any = entry(entry(slot(all), U256::from_address(&l.seller)), U256::from_address(&MARKET));
-        given.to_address() == MARKET || !a.slot(&any).is_zero()
-    };
-    owner_of(world, &l.nft, l.id, now) == Some(l.seller) && is_free(world, &l.nft, l.id) && world.get(&l.nft).is_some_and(approvals)
+    let allowed = |a: &Account| a.slot(&entry(slot(approval_slot(&l.nft)), slot(l.id))).to_address() == MARKET;
+    owner_of(world, &l.nft, l.id, now) == Some(l.seller) && is_free(world, &l.nft, l.id) && world.get(&l.nft).is_some_and(allowed)
 }
 
-/// Where a contract keeps who may move an NFT, and who may move all of an owner's.
-fn approval_slots(nft: &Address) -> (u64, u64) {
-    if *nft == TIME { timestake::APPROVALS } else { (0, 1) }
+/// Where a contract keeps who may move an NFT.
+fn approval_slot(nft: &Address) -> u64 {
+    if *nft == TIME { timestake::APPROVALS } else { 0 }
 }
 
 /// What is for sale, of one contract or of all, from the latest.

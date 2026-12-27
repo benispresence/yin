@@ -404,8 +404,21 @@ contract NftTest is Base {
         market.buy{value: 1 ether}(at, 7);
         vm.prank(BOB);
         YinCollection(at).transferFrom(BOB, CAT, 7);
-        // Its new owner lists it anew, or anybody takes the old one off.
+        // Nor with an approval for all, which doesn't end when an NFT moves.
         uint256 snapshot = vm.snapshotState();
+        vm.prank(BOB);
+        YinCollection(at).setApprovalForAll(MARKET, true);
+        vm.prank(CAT);
+        YinCollection(at).transferFrom(CAT, BOB, 7);
+        vm.prank(ANN);
+        vm.expectRevert(YinMarket.NotApproved.selector);
+        market.buy{value: 1 ether}(at, 7);
+        vm.prank(BOB);
+        vm.expectRevert(YinMarket.NotApproved.selector);
+        market.list(at, 7, 2 ether);
+        vm.revertToState(snapshot);
+        // Its new owner lists it anew, or anybody takes the old one off.
+        snapshot = vm.snapshotState();
         _list(CAT, at, 7, 3 ether);
         vm.prank(ANN);
         market.buy{value: 3 ether}(at, 7);

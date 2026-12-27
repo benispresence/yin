@@ -70,12 +70,14 @@ contract YinMarket {
     error Over();
 
     /// @notice Puts an NFT up for sale, or changes its price. This contract has to
-    /// be approved for it before.
+    /// be approved for just this NFT before. That ends each time the NFT moves, so
+    /// an old price can't come back with it. An approval for all of the owner's
+    /// NFTs would not end, so it doesn't count.
     function list(address nft, uint256 id, uint256 price) external {
         _known(nft);
         if (price == 0 || price >= 1 << 96) revert WrongPrice();
         if (IERC721(nft).ownerOf(id) != msg.sender) revert NotOwner();
-        if (!_mayMove(nft, id, msg.sender)) revert NotApproved();
+        if (!_isApproved(nft, id)) revert NotApproved();
         Listing memory l = Listing(nft, uint96(price), id, msg.sender, uint40(block.timestamp));
         uint256 place = placeOf[nft][id];
         if (place == 0) {
@@ -104,6 +106,7 @@ contract YinMarket {
         Listing memory l = listings[place - 1];
         if (msg.value != l.price) revert WrongPrice();
         if (msg.sender == l.seller) revert NotAllowed();
+        if (!_isApproved(nft, id)) revert NotApproved();
         _unlist(nft, id);
         _sell(nft, id, l.seller, msg.sender, msg.value);
     }
@@ -170,8 +173,8 @@ contract YinMarket {
         }
     }
 
-    function _mayMove(address nft, uint256 id, address owner) private view returns (bool) {
-        return IERC721(nft).getApproved(id) == address(this) || IERC721(nft).isApprovedForAll(owner, address(this));
+    function _isApproved(address nft, uint256 id) private view returns (bool) {
+        return IERC721(nft).getApproved(id) == address(this);
     }
 
     /// @dev Moves the NFT, and then the YIN, which is in this contract already.

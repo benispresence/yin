@@ -477,6 +477,34 @@ fn blocks_come_back_from_disk() {
 
 /// Old blocks lose their signatures, on disk and for others, and keep their
 /// hashes. Nothing else about them can change, and recent ones need theirs.
+/// Whoever made up a past of their own can't show it to a node that runs, also if
+/// that node is an archive, which has the state of every block.
+#[test]
+fn forks_from_far_back_are_refused() {
+    deep(|| {
+        for archive in [false, true] {
+            let new = || Chain::new(Config::dev(4, 12, 0), archive);
+            let (mut chain, mut other) = (new(), new());
+            let add = |chain: &mut Chain, who: u8| {
+                let time = chain.head().block.header.timestamp + 72;
+                let block = chain.build([who; 20], time, b"test", false).unwrap();
+                assert_eq!(chain.import(block.clone(), true), Ok(true));
+                block
+            };
+            let fork = add(&mut other, 2);
+            for _ in 0..1000 {
+                add(&mut chain, 1);
+            }
+            let refused = |chain: &mut Chain| chain.import(fork.clone(), false);
+            assert!(!matches!(refused(&mut chain), Ok(_) | Err(Refused::Invalid(crate::chain::TOO_OLD))));
+            for _ in 0..100 {
+                add(&mut chain, 1);
+            }
+            assert_eq!(refused(&mut chain), Err(Refused::Invalid(crate::chain::TOO_OLD)));
+        }
+    });
+}
+
 /// What docs/NETWORK.md says about disk space comes from here:
 /// cargo test --release sizes_on_disk -- --ignored --nocapture
 #[test]

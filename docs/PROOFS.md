@@ -69,19 +69,24 @@ On the main network, block 3,242 is the first proof-of-stake block, and the firs
 - **That the staking contract does what its theorems assume.** They are about a model with the contract's arithmetic.
   Tests compare the contract, the node and HEX's formulas. [STAKING.md](STAKING.md#why-one-long-stake-always-wins)
   says what the theorems leave open.
-- **That the exchange's contracts do what the theorem assumes,** and anything about asymmetrical liquidity, the ways that swaps
-  take, or the sales for burning. [EXCHANGE.md](EXCHANGE.md#what-is-checked) says what the tests cover.
-- **That the contract of the memes does what its theorems assume.** [MEME.md](MEME.md#what-is-checked) says what the tests cover.
-- **That the node's part on IPFS follows IPFS's protocols.** That it has no memory errors is proved, whatever strangers send. The
-  rest is tested, with IPFS's own program.
-- **That home routers understand the node.** That it has no memory errors is proved here too. That a router opens the port, and
-  that others then get through, is tested with miniupnpd.
+- **That the exchange's contracts do what the theorem assumes,** and anything about asymmetrical liquidity, the ways
+  that swaps take, or the sales for burning. [EXCHANGE.md](EXCHANGE.md#what-is-checked) says what the tests cover.
+- **That the contract of the memes does what its theorems assume.** [MEME.md](MEME.md#what-is-checked) says what the
+  tests cover.
+- **Anything about the contracts for [names and NFTs](NFT.md#what-is-checked).** Their rules are tested with random
+  orders of calls.
+- **That dropping old signatures leaves a block as it was.** A test compares 150 blocks before and after, and lets
+  another node build the same chain from the short ones.
+- **That the node's part on IPFS follows IPFS's protocols.** That it has no memory errors is proved, whatever strangers
+  send. The rest is tested, with IPFS's own program.
+- **That home routers understand the node.** That it has no memory errors is proved here too. That a router opens the
+  port, and that others then get through, is tested with miniupnpd.
 - **That the node keeps each day to its budget.** The theorem on the cap assumes it. `src/timestake.rs` was written that way,
   and the tests compare all balances with the cap after every block. The launch in the first year comes on top.
 - **That the network makes progress,** how fast, or what an attacker with much hash power can do before a block is final.
   That miners [take over from missing validators](CONSENSUS.md#when-validators-are-missing), and hand back, is tested.
-- **That old blocks come back from the disk as they were,** and that nodes find each other. Tests cover both, also a fork that
-  replaces blocks which are only on disk.
+- **That old blocks come back from the disk as they were,** and that nodes find each other. Tests cover both, also a
+  fork that replaces blocks which are only on disk.
 - **Economics,** and anything about time, memory or the size of the stack.
 - **The proof system itself.** This rests on Rattle's checker, which is not verified, and on the community build of it that
   [RATTLE.md](RATTLE.md) describes, which nobody has audited.

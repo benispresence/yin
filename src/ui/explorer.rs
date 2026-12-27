@@ -592,7 +592,14 @@ fn transaction(v: &View, hash: &H256) -> Page {
             0 => "Failed",
             _ => "Skipped",
         });
-        out.fill("</td><td class=\"n\">{}</td><td>{}</td><td>", &[&gas, result]).add(&bytes_view(&f.data)).raw("</td></tr>");
+        let data = if f.mode == MODE_PROOF && !tx.is_whole() {
+            let mut gone = plain("Dropped");
+            gone.info("Two weeks after a block, nodes drop its signatures to save space. Only their hash stays.");
+            gone
+        } else {
+            bytes_view(&f.data)
+        };
+        out.fill("</td><td class=\"n\">{}</td><td>{}</td><td>", &[&gas, result]).add(&data).raw("</td></tr>");
     }
     out.raw("</tbody></table></div>");
     if let Some((e, i)) = &place {

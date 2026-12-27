@@ -80,6 +80,11 @@ page "$own/send" >/dev/null
 ask send -d "from=$b" -d to=alice -d amount=1; grep -qi "$c" "$dir/r" || fail "a name with another address"
 does "nfts/$names/1" -d "from=$a" -d act=target -d "to=$a"
 does "nfts/$names/1" -d "from=$a" -d act=renew -d years=5
+answers() { rpc "$1" "$2" >"$dir/r"; grep -qE "$3" "$dir/r" || { cat "$dir/r"; fail "$1 $2"; }; }
+answers yin_resolveName '["Alice.yin"]' "\"isFree\":false.*\"address\":\"$a\""
+answers yin_resolveName '["abcd"]' '"isFree":true.*"pricePerYear":"0x15af1d78b58c40000"'
+answers yin_resolveName '["no_name"]' '"error"'
+answers yin_names "[\"$a\"]" '"goesBy":"alice.yin"'
 echo "ok: names"
 
 # Three pictures with elements, as the script on the page sends them
@@ -102,6 +107,10 @@ see "$url/nfts/$at?e1=1&sort=rare"; [ "$(grep -o 'class="tile"' "$dir/r" | wc -l
 see "$url/nfts/$at/2"; has "Rarity 1 of 3" && has "Crown" || fail "the rarest picture"
 curl -s "$url/picture/$at/2" | cmp -s - "$dir/2.jpg" || fail "the picture of an NFT"
 curl -s "$url/ipfs/$folder/3.jpg" | cmp -s - "$dir/3.jpg" || fail "a picture in its folder"
+answers yin_collections '[]' "\"address\":\"$at\""
+answers yin_collection "[\"$at\"]" '"supply":"0x3"'
+answers yin_nft "[\"$at\",\"0x2\"]" '"Crown"'
+[ "$(rpc yin_getPicture "[\"$at\",\"0x2\"]" | grep -oE '0x[0-9a-f]{100,}' | cut -c3- | xxd -r -p | shasum)" = "$(shasum <"$dir/2.jpg")" ] || fail "a picture over RPC"
 echo "ok: a collection"
 
 # Its sale, and the market
@@ -118,6 +127,7 @@ burns 1000 "a sale"
 see "$url/nfts/$at"; has "1 times, for 100 YIN" || fail "the sales of a collection"
 does "nfts/$at/1" -d "from=$b" -d act=offer -d pay=50 -d days=3
 number=$(grep -oE 'offer=[0-9]+' "$dir/r" | head -n 1 | cut -d= -f2)
+answers yin_offer "[\"$(printf '0x%x' "$number")\"]" '"royaltyBps":"0x1f4"'
 page "$own/nfts/$at/1?from=$c" >"$dir/r"; has "50 YIN" && has "Accept" || fail "an offer"
 does "nfts/$at/1" -d "from=$c" -d act=accept -d "offer=$number"
 does "nfts/$at/1" -d "from=$c" -d act=offer -d pay=7 -d days=1
@@ -132,6 +142,7 @@ echo "ok: the market"
 # A name and a stake for sale
 does "nfts/$names/1" -d "from=$a" -d act=sell -d pay=40
 see "$url/nfts/names"; has "40 YIN" || fail "names for sale"
+answers yin_market '[]' "\"contract\":\"$names\""
 does "nfts/$names/1" -d "from=$c" -d act=buy
 see "$url/address/$a"; has "alice.yin" && fail "a sold name still stands for the seller"
 see "$url/address/$c"; has "alice.yin" || fail "a sold name stands for the buyer"
@@ -150,6 +161,8 @@ echo "ok: names and stakes are sold"
 # Profile pictures, also on the other node, which gets the files on demand
 does "nfts/$at/2" -d "from=$b" -d act=show
 see "$url/address/$b"; grep -q "face\" data-art src=\"/picture/$at/2\"" "$dir/r" || fail "a profile picture"
+answers yin_profile "[\"$b\"]" "\"contract\":\"$at\".*\"id\":\"0x2\""
+answers yin_nfts "[\"$b\"]" "\"contract\":\"$at\""
 does "nfts/$at/3" -d "from=$b" -d act=show
 see "$url/address/$b"; grep -q "face\" data-art src=\"/picture/$at/3\"" "$dir/r" || fail "another profile picture"
 does "nfts/$at/3" -d "from=$b" -d act=give -d "to=$c"

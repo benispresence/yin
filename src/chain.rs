@@ -641,6 +641,10 @@ impl Chain {
             None if self.knows(&block.header.parent) => return Err(Refused::Invalid(TOO_OLD)),
             None => return Err(Refused::UnknownParent),
         };
+        // An archive would have the state for it, but has to agree with the others.
+        if !trusted && parent.block.header.number + KEPT_STATES + 64 < self.head().block.header.number {
+            return Err(Refused::Invalid(TOO_OLD));
+        }
         let encoded = block.encode();
         if encoded.len() > MAX_BLOCK_BYTES {
             return Err(Refused::Invalid("block too large"));
