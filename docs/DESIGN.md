@@ -18,6 +18,11 @@ The logo is a pinwheel of three black blades on neon pink, which gets deeper fro
 `#a01a7e`. Images made with FLUX by Black Forest Labs were the model for the icons. All of them are drawn as shapes that
 stay sharp at every size, and are in `src/look.rs`.
 
+**The logo is alive.** It turns once when somebody presses it, and keeps turning while something loads: slow, fast, and
+slow again, in 2.6 seconds. Meanwhile its blades get thin, then thick, and then what they were. It only shows for what
+takes longer than a quarter of a second, ends with a whole turn, and goes on over a change of the page. For those who have
+asked their computer for less motion, only the blades move. `src/ui/alive.js` says when, and `src/ui/base.css` how.
+
 ## The fonts
 
 They stand in for the ones of the game [Marathon](https://www.gamefontlibrary.com/games/marathon). Those are commercial,
@@ -42,6 +47,12 @@ tap or the keyboard, and in most browsers when the mouse is over it. It works wi
 
 Before something that can't be undone or can cost coins, one short sentence stays in sight, such as "Whoever has them has
 your coins." The details are behind the **i** there too.
+
+**Longer texts are in the wiki,** in the folder `wiki/`, one file for each topic. The node's pages and the wallet show the
+same files, and "Wiki" at the top opens the topic that belongs to the page. `src/wiki.rs` reads them: the first line is the
+title, the first paragraph says what the topic is about, and the rest is a small part of Markdown. A new topic needs its
+file and two lines there. Tests check that every link leads somewhere, and that the most important numbers are those of the
+code.
 
 ## The terminal
 

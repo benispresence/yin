@@ -67,6 +67,9 @@ mod u256;
 mod ui;
 mod wallet;
 mod wide;
+mod wiki;
+#[cfg(test)]
+mod wiki_tests;
 
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;

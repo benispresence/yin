@@ -13,6 +13,8 @@ document.documentElement.dataset.role = role;
 const hex = (bytes) => "0x" + [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const unhex = (text) => Uint8Array.from(text.slice(2).match(/../g) ?? [], (b) => parseInt(b, 16));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+// Yin's logo turns while there is work: see alive.js.
+const work = (more) => document.dispatchEvent(new CustomEvent("work", { detail: more }));
 
 // Where things are kept, and how to reach a node
 
@@ -135,7 +137,11 @@ const acts = {
   save: device.save,
   session: device.saveSession,
   rpc: ({ id, url, body }) => {
-    device.ask(url, body).then((text) => tell({ type: "http", id, body: text }));
+    work(1);
+    device.ask(url, body).then((text) => {
+      work(-1);
+      return tell({ type: "http", id, body: text });
+    });
   },
   seal: ({ password, text }) => {
     seal(password, text).then((blob) => tell({ type: "sealed", blob }));

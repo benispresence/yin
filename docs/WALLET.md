@@ -5,6 +5,8 @@ break, and it signs on your device. It comes as a browser extension and as an An
 
 It is a prototype like the rest of Yin: not audited, and not for real value yet.
 
+The wallet has the whole [wiki](../wiki/wallet.md) in it, behind the open book at the top. It needs no node for that.
+
 ## Install it
 
 **In Chrome, Brave, Edge or another browser made from Chromium (version 123 or newer):**

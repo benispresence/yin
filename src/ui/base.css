@@ -121,6 +121,12 @@ details code { display: block; max-height: 260px; overflow: auto; padding: 10px;
 .warn.bad { border-color: var(--red); color: var(--ink); }
 .warn .info { margin-left: 6px; }
 
+/* The text of a topic of the wiki */
+.how { counter-reset: how; margin: 0 0 16px; padding: 0; list-style: none; max-width: 64ch; }
+.how > li { counter-increment: how; position: relative; min-height: 30px; margin-bottom: 10px; padding: 2px 0 0 44px; }
+.how > li::before { content: counter(how); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--pink); color: var(--on-pink); font: 700 14px/1 var(--tech); }
+pre { margin: 0 0 16px; padding: 14px 16px; border-left: 4px solid var(--rule); border-radius: 2px; background: var(--panel); font-size: 14px; line-height: 1.6; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+
 .facts { margin: 18px 0; border-top: 1px solid var(--rule); }
 .facts > div { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 20px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .facts dt { color: var(--dim); padding-top: 3px; }
@@ -135,6 +141,20 @@ circle.white { fill: var(--white); }
 .seat { width: 22px; height: 22px; flex: none; vertical-align: -5px; }
 .seat.big { width: 60px; height: 60px; }
 .mark { width: 34px; height: 34px; flex: none; }
+
+/* The logo turns while something loads, and once when it is pressed: alive.js
+   says when. A turn is slow, then fast, then slow again, and never stands still.
+   Its arms get slim, then thick, and then what they were. */
+:root[data-turning] .mark, .wait .mark { animation: turn 2.6s linear var(--turned, 0ms) infinite; animation-timing-function: linear(0, 0.016, 0.034, 0.055, 0.081, 0.113, 0.151, 0.196, 0.248, 0.305, 0.367, 0.433, 0.5, 0.567, 0.633, 0.695, 0.752, 0.804, 0.849, 0.887, 0.919, 0.945, 0.966, 0.984, 1); }
+:is(:root[data-turning] .mark, .wait .mark) .thick { animation: swell 2.6s var(--turned, 0ms) infinite; }
+:is(:root[data-turning] .mark, .wait .mark) .thin { animation: slim 2.6s var(--turned, 0ms) infinite; }
+@keyframes turn { to { rotate: 360deg; } }
+@keyframes swell { 0%, 28% { stroke-width: 0; animation-timing-function: ease-out; } 58% { stroke-width: 20px; animation-timing-function: ease-in-out; } 100% { stroke-width: 0; } }
+@keyframes slim { 0% { stroke-width: 0; animation-timing-function: ease-in-out; } 14% { stroke-width: 7px; animation-timing-function: ease-in; } 28%, 100% { stroke-width: 0; } }
+@media (prefers-reduced-motion: reduce) { :root[data-turning] .mark, .wait .mark { animation: none; } }
+.wait { display: grid; justify-items: center; gap: 16px; padding: 90px 0; }
+.wait .mark { order: -1; width: 72px; height: 72px; }
+.brand, .mark { -webkit-tap-highlight-color: transparent; }
 .who { display: inline-flex; gap: 7px; align-items: center; }
 .coin { width: 30px; height: 30px; flex: none; }
 

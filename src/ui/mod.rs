@@ -16,6 +16,7 @@ mod pools;
 mod stakes;
 mod swap;
 mod validating;
+mod wiki;
 
 use crate::account::Address;
 use crate::html::{self, Html};
@@ -33,6 +34,7 @@ const WALLET_SCRIPT: &str = include_str!("wallet.js");
 const UPLOAD: &str = include_str!("upload.js");
 const CREATE: &str = include_str!("create.js");
 const TIPS: &str = include_str!("tips.js");
+const ALIVE: &str = include_str!("alive.js");
 
 pub struct Reply {
     pub status: &'static str,
@@ -242,6 +244,7 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     p.fill("<title>{} – Yin</title>", &[title]);
     p.raw("<link rel=\"icon\" href=\"/ui/mark.svg\"><link rel=\"stylesheet\" href=\"/ui/style.css\">");
     p.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"/ui/fonts/wide.woff2\">");
+    p.raw("<script src=\"/ui/alive.js\"></script>");
     p.raw("<script type=\"module\" src=\"/ui/live.js\"></script><script type=\"module\" src=\"/ui/tips.js\"></script>");
     p.fill("</head><body><header class=\"top\"><a class=\"brand\" href=\"{}/\">", &[&v.base]).raw(MARK);
     p.raw("Yin</a>");
@@ -250,8 +253,14 @@ fn layout(v: &View, title: &str, path: &str, main: &Html, said: &Fields) -> Stri
     }
     p.fill("<form class=\"find\" action=\"{}/search\" role=\"search\">", &[&v.base]).raw(icon("search"));
     p.raw("<input name=\"q\" aria-label=\"Search\" placeholder=\"Block, transaction, address or name\" autocomplete=\"off\" ");
-    p.raw("spellcheck=\"false\"></form></header><nav class=\"rail\">");
+    p.raw("spellcheck=\"false\"></form>");
     let first = path.split('/').nth(1).unwrap_or("");
+    // From a page, the wiki opens where it explains that page.
+    let about = crate::wiki::about(first);
+    let to = if about.is_empty() { String::from("wiki") } else { format!("wiki/{}", about) };
+    let current = if first == "wiki" { "page" } else { "false" };
+    p.fill("<a class=\"help\" href=\"{}/{}\" aria-current=\"{}\">", &[&v.base, &to, current]).raw(icon("wiki"));
+    p.raw("Wiki</a></header><nav class=\"rail\">");
     let here = match first {
         "block" => "blocks",
         "stake" => "stakes",
@@ -356,6 +365,7 @@ pub fn get(node: &Arc<Node>, target: &str) -> Reply {
         "/ui/upload.js" => return found("text/javascript; charset=utf-8", String::from(UPLOAD)),
         "/ui/create.js" => return found("text/javascript; charset=utf-8", String::from(CREATE)),
         "/ui/tips.js" => return found("text/javascript; charset=utf-8", String::from(TIPS)),
+        "/ui/alive.js" => return found("text/javascript; charset=utf-8", String::from(ALIVE)),
         "/ui/mark.svg" => {
             return found("image/svg+xml", MARK.replacen("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ", 1));
         }

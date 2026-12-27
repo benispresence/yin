@@ -22,6 +22,9 @@ header {
   color: #eaf7fc;
 }
 header b { font-size: 18px; font-stretch: 125%; }
+header .mark { cursor: pointer; }
+button.home { min-height: 40px; margin: 0; padding: 3px; border: 0; border-radius: 50%; background: transparent; }
+button.home:hover { background: transparent; }
 .grow { flex: 1 1 0; }
 button.quiet {
   margin: 0;
@@ -75,11 +78,6 @@ html[data-role="tab"] .cover { margin-top: -32px; }
 .words li::marker { color: var(--dim); font-weight: 400; font-size: 14px; }
 .secret { padding: 14px; border-radius: 4px; background: var(--panel); font-size: 15px; line-height: 1.7; }
 
-.wait { display: grid; justify-items: center; gap: 16px; padding: 90px 0; }
-.wait .mark { order: -1; width: 64px; height: 64px; animation: turn 1.4s linear infinite; }
-@keyframes turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .wait .mark { animation: none; } }
-
 button.me {
   display: flex;
   width: 100%;
@@ -120,6 +118,7 @@ button.me[aria-pressed="true"] { background: var(--panel); box-shadow: inset 4px
 .items .stone.set { display: block; padding: 0; background: var(--live); }
 .items .stone.failed { background: var(--red); }
 .links button { display: block; width: 100%; margin: 0; padding: 4px 0; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; }
+.links small { font-weight: 400; font-stretch: 100%; }
 .links button:hover { background: var(--panel); color: inherit; }
 
 .facts { margin: 16px 0; }
@@ -142,6 +141,19 @@ main .desk { padding: 6px; margin-inline: -6px; width: auto; }
 .rate b { font-weight: 600; }
 .desk .said-so:last-child { margin: 0; }
 .sheet .plain { width: 100%; margin-top: 10px; }
+
+/* The wiki */
+article .lead { font-size: 17px; }
+article h2 { margin: 28px 0 8px; font-size: 18px; }
+article ul { margin: 0 0 14px; padding-left: 20px; }
+article li { margin-bottom: 8px; }
+article li::marker { color: var(--pink); }
+article button.quiet { display: inline; width: auto; min-height: 0; padding: 0; font: inherit; text-align: left; }
+article .scroll { margin: 0 0 16px; overflow-x: auto; }
+article table { width: 100%; border-collapse: collapse; font-size: 14px; }
+article th { padding: 6px 12px 6px 0; border-bottom: 1.5px solid var(--ink); color: var(--dim); text-align: left; }
+article td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+article td:first-child { font-weight: 600; }
 
 /* Memes */
 img.coin { object-fit: cover; border-radius: 50%; }

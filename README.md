@@ -22,6 +22,9 @@ the first year is over.
 One program, `yin`, is the whole node: execution, consensus, miner, validator, JSON-RPC, a block explorer, and pages to
 control it all in a browser. A [wallet](docs/WALLET.md) comes with it, as a browser extension and as an Android app.
 
+**New here?** The [wiki](wiki/yin.md) explains everything in plain words, with steps for each task. It is also on the
+node's pages and in the wallet, behind the open book at the top.
+
 > **Status: a working prototype.** It has not been audited, and nobody should put real value on it yet. The
 > [known limits](#known-limits) are below.
 
@@ -267,7 +270,7 @@ scripts/prove.sh                # the proofs of the node, with a Rattle toolchai
 scripts/prove.sh wallet         # the proof of the wallet
 tests/network.sh                # three nodes that have to agree, in about a minute
 tests/tools.sh                  # Foundry, stakes, key files, and what must be refused
-tests/pages.sh                  # the explorer, and controls that only the owner can use
+tests/pages.sh                  # the explorer, every link of the wiki, and controls that only the owner can use
 tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
 tests/exchange.sh               # pools of both kinds, swaps, what they burn, and liquidity that comes back
 tests/meme.sh                   # memes, a launch, YIN that comes back, and pictures on two nodes

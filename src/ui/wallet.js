@@ -1,6 +1,6 @@
 // Lets a visitor swap, commit and trade with the Yin wallet in their browser. The node has already
 // made the calls, and the wallet shows what each of them does before it signs.
-import { change } from "./live.js";
+import { change, work } from "./live.js";
 
 let wallet = null;
 let chain = "";
@@ -71,12 +71,13 @@ async function press() {
 document.addEventListener("submit", (event) => {
   if (!event.submitter?.matches("[data-wallet]")) return;
   event.preventDefault();
+  work(1);
   press().catch((error) => {
     // The owner said no, or the wallet did and has told them why.
     console.log(error.message);
     doing = "";
     label();
-  });
+  }).finally(() => work(-1));
 });
 document.addEventListener("settled", label);
 

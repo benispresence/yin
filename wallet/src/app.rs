@@ -16,7 +16,7 @@ use crate::screens;
 use crate::store::{Account, Network, Secret, Sent, Site, Store, Token, LIMIT};
 use crate::trade::{self, Call, Part, Swap, YIN};
 use crate::u256::U256;
-use crate::{cid, goods, hex, phrase, wallet};
+use crate::{cid, goods, hex, phrase, wallet, wiki};
 
 /// Where the wallet is.
 #[derive(Clone, PartialEq)]
@@ -59,6 +59,8 @@ pub enum Screen {
     Secret(String),
     Connect,
     Watch,
+    /// A topic of the wiki, or all of them if it is empty.
+    Wiki(&'static str),
 }
 
 /// A transaction that the owner may sign.
@@ -438,6 +440,8 @@ pub struct App {
     waiting: Vec<(u64, Purpose)>,
     next_id: u64,
     last_refresh: u64,
+    /// The screens to go back to from the wiki.
+    trail: Vec<Screen>,
     out: Vec<Json>,
 }
 
@@ -607,6 +611,7 @@ impl App {
             waiting: Vec::new(),
             next_id: 1,
             last_refresh: 0,
+            trail: Vec::new(),
             out: Vec::new(),
         };
         let now = event.get("now").and_then(|n| n.u64()).unwrap_or(0);
@@ -658,6 +663,7 @@ impl App {
         self.fields = Vec::new();
         self.password = String::new();
         self.fresh = None;
+        self.trail = Vec::new();
         self.effect("session", Json::Null);
         self.screen = Screen::Unlock;
     }
@@ -844,6 +850,39 @@ impl App {
         self.enter();
     }
 
+    /// Whether the wiki can open over this screen, to come back to it later. Not
+    /// from one that shows a secret or waits for an answer.
+    pub fn can_read(&self) -> bool {
+        self.ask.is_none()
+            && !matches!(
+                self.screen,
+                Screen::Create
+                    | Screen::Words
+                    | Screen::Check
+                    | Screen::Restore
+                    | Screen::Import
+                    | Screen::Unlock
+                    | Screen::Wait(_)
+                    | Screen::Review
+                    | Screen::ShowSecret
+                    | Screen::Secret(_)
+                    | Screen::Connect
+                    | Screen::Watch
+            )
+    }
+
+    /// Opens a topic of the wiki, or the list of all.
+    fn read_wiki(&mut self, topic: &str) {
+        let to = match wiki::named(topic) {
+            Some(name) => Screen::Wiki(name),
+            None if topic.is_empty() => Screen::Wiki(""),
+            None => return,
+        };
+        if self.can_read() && self.screen != to && self.trail.len() < 100 {
+            self.trail.push(std::mem::replace(&mut self.screen, to));
+        }
+    }
+
     fn me(&self) -> Option<Address> {
         match (&self.ask, &self.draft) {
             // A website's transaction comes from the account that it knows.
@@ -874,7 +913,17 @@ impl App {
             return;
         }
         match name {
+            "go" if value == "wiki" => self.read_wiki(""),
+            "go" if value.starts_with("wiki:") => self.read_wiki(value.trim_start_matches("wiki:")),
+            // Back from the wiki, to where it was opened.
+            "go" if value == "back" => {
+                if matches!(self.screen, Screen::Wiki(_)) {
+                    let to = self.trail.pop().unwrap_or_else(|| self.first_screen());
+                    self.go(to);
+                }
+            }
             "go" => {
+                self.trail = Vec::new();
                 let to = match value {
                     "welcome" => Screen::Welcome,
                     "create" => Screen::Create,

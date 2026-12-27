@@ -10,6 +10,7 @@ use super::{Fields, Page, View};
 use crate::account::{Address, H256, BURN, POSITIONS, ROUTER, WYIN};
 use crate::exchange::{power, Asker, Token};
 use crate::html::{coin, digits, parse_units, short, units, Html};
+use crate::look::MARK;
 use crate::market::{Market, Pool, Route, SYMMETRICAL_FEE};
 use crate::meme::Act;
 use crate::ticks::mul_div;
@@ -422,7 +423,12 @@ pub fn news(out: &mut Html, v: &View, a: &Asker, q: &Fields) {
             (None, Some(_)) => ("", String::from("Sent. It waits for the next block.")),
             (None, None) => ("late", String::from("The node doesn't know this transaction any more.")),
         };
-        out.fill("<p class=\"news\" role=\"status\"><span class=\"state {}\">{}</span>", &[state, &words]);
+        out.raw("<p class=\"news\" role=\"status\">");
+        if place.is_none() && waiting.is_some() {
+            out.raw("<span class=\"wait near\">").raw(MARK).text(&words).raw("</span>");
+        } else {
+            out.fill("<span class=\"state {}\">{}</span>", &[state, &words]);
+        }
         if let Some(to) = next {
             out.fill(" <a href=\"{}{}\">See it</a>", &[&v.base, &to]);
         } else if place.is_some() || waiting.is_some() {

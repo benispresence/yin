@@ -14,6 +14,7 @@ use crate::phrase;
 use crate::store::{Account, Token, LIMIT};
 use crate::trade::{Call, Swap, YIN};
 use crate::u256::U256;
+use crate::wiki::{self, Links};
 
 pub fn draw(app: &App) -> Html {
     let mut out = Html::new();
@@ -58,37 +59,87 @@ pub fn draw(app: &App) -> Html {
         Screen::Secret(s) => secret(s, &mut out),
         Screen::Connect => connect(app, &mut out),
         Screen::Watch => watch(app, &mut out),
+        Screen::Wiki(topic) => read(topic, &mut out),
     }
     out.raw("</main>");
     out
 }
 
 fn header(app: &App, out: &mut Html) {
-    out.raw("<header>").raw(MARK);
+    out.raw("<header>");
     let open = !matches!(
         app.screen,
         Screen::Welcome | Screen::Create | Screen::Words | Screen::Check | Screen::Restore | Screen::Unlock | Screen::Wait(_)
     ) && !app.store.vault.is_null();
     if !open {
-        out.raw("<b>Yin</b></header>");
+        out.raw(MARK).raw("<b>Yin</b></header>");
         return;
     }
     let net = app.store.net();
     if app.ask.is_some() {
-        out.fill("<span class=\"net\">{}</span></header>", &[&net.name]);
+        out.raw(MARK).fill("<span class=\"net\">{}</span></header>", &[&net.name]);
         return;
     }
+    out.raw("<button class=\"home\" data-do=\"go\" data-value=\"home\" aria-label=\"Home\" title=\"Home\">").raw(MARK).raw("</button>");
     out.raw("<button class=\"net\" data-do=\"go\" data-value=\"networks\" title=\"Network\">");
     out.fill("<i class=\"{}\"></i>{}</button><span class=\"grow\"></span>", &[
         if app.seen.problem.is_some() { "off" } else { "on" },
         &net.name,
     ]);
+    if app.can_read() {
+        let topic = about_screen(&app.screen);
+        let to = if topic.is_empty() { String::from("wiki") } else { format!("wiki:{}", topic) };
+        out.fill("<button class=\"quiet\" data-do=\"go\" data-value=\"{}\" aria-label=\"Wiki\" title=\"Wiki\">", &[&to]);
+        out.raw(icon("wiki")).raw("</button>");
+    }
     out.raw("<button class=\"quiet\" data-do=\"go\" data-value=\"settings\" aria-label=\"Settings\" title=\"Settings\">");
     out.raw(icon("settings")).raw("</button>");
     out.raw("<button class=\"quiet\" data-do=\"lock\">Lock</button></header>");
 }
 
-pub fn title(out: &mut Html, back: &'static str, name: &'static str) {
+/// The topic of the wiki that explains a screen, or none for the list of all.
+fn about_screen(s: &Screen) -> &'static str {
+    match s {
+        Screen::Stakes | Screen::Stake | Screen::One(_) | Screen::Give(_) => "stake",
+        Screen::Lend(_) => "lend",
+        Screen::Memes | Screen::Meme(_) => "meme",
+        Screen::Nfts | Screen::Nft(..) => "nfts",
+        Screen::Name => "names",
+        Screen::Send | Screen::Receive | Screen::AddToken => "send",
+        Screen::Swap => "swap",
+        Screen::Accounts | Screen::Networks | Screen::Sites | Screen::Settings => "wallet",
+        _ => "",
+    }
+}
+
+/// A topic of the wiki, or all of them.
+fn read(topic: &'static str, out: &mut Html) {
+    let t = match wiki::topic(topic) {
+        Some(t) => t,
+        None => {
+            title(out, "back", "Wiki");
+            for (group, topics) in wiki::groups() {
+                out.fill("<h2>{}</h2><ul class=\"items links\">", &[group]);
+                for name in topics {
+                    if let Some(t) = wiki::topic(name) {
+                        out.fill("<li><button data-do=\"go\" data-value=\"wiki:{}\"><b>{}</b><small>{}</small></button></li>", &[
+                            name,
+                            &t.title,
+                            &wiki::first(t.about),
+                        ]);
+                    }
+                }
+                out.raw("</ul>");
+            }
+            return;
+        }
+    };
+    title(out, "back", &t.title);
+    out.raw("<article>").add(&wiki::body(&t, &Links::Wallet)).raw("</article>");
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"wiki\">All topics</button>");
+}
+
+pub fn title(out: &mut Html, back: &'static str, name: &str) {
     out.fill("<div class=\"head\"><button class=\"quiet back\" data-do=\"go\" data-value=\"{}\">Back</button>", &[back]);
     out.fill("<h1>{}</h1></div>", &[name]);
 }
@@ -108,12 +159,14 @@ fn welcome(app: &App, out: &mut Html) {
     out.raw("</g></svg></div>").titled("h1", "A wallet that quantum computers can't open", "It keeps your YIN and signs with leanSPHINCS, \
         on this device.");
     if app.role == "popup" {
-        out.raw("<button data-do=\"tab\">Get started</button>");
+        out.raw("<div class=\"stack\"><button data-do=\"tab\">Get started</button>");
+        out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"wiki:yin\">What is Yin?</button></div>");
         return;
     }
     out.raw("<div class=\"stack\"><button data-do=\"go\" data-value=\"create\">Make a new wallet</button>");
     out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"restore\">I have a recovery phrase</button>");
-    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"import\">I have a key file</button></div>");
+    out.raw("<button class=\"plain\" data-do=\"go\" data-value=\"import\">I have a key file</button>");
+    out.raw("<button class=\"quiet\" data-do=\"go\" data-value=\"wiki:yin\">What is Yin?</button></div>");
 }
 
 fn create(out: &mut Html) {

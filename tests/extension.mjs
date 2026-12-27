@@ -17,6 +17,16 @@ await play(async () => {
   await p.setViewport({ width: 460, height: 760 });
   await shows(p, "Make a new wallet");
   await keep(p, "welcome");
+  // The wiki is there before there is a wallet, and each Back goes one step back.
+  await press(p, "go", "wiki:yin");
+  await shows(p, "What Yin is");
+  await press(p, "go", "wiki:stake");
+  await shows(p, "Why longer always wins");
+  await press(p, "go", "back");
+  await shows(p, "Where to begin");
+  await press(p, "go", "back");
+  await shows(p, "Make a new wallet");
+  check(true, "the wiki opens before there is a wallet");
   await press(p, "go", "create");
   await fill(p, "create", { password, again: "something else" });
   await shows(p, "not the same");
@@ -92,6 +102,12 @@ await play(async () => {
   await until(async () => /2 YIN for 3.641 days/.test(await text(p)), "the stake in the list");
   await keep(p, "stakes");
   check(true, "the wallet starts a stake");
+  await press(p, "go", "wiki:stake");
+  await shows(p, "Why longer always wins");
+  await keep(p, "wiki-stake");
+  await press(p, "go", "back");
+  await until(async () => /2 YIN for 3.641 days/.test(await text(p)), "the stakes again");
+  check(true, "from the stakes, the wiki explains stakes, and leads back");
   await press(p, "unstake");
   await shows(p, "Penalty");
   await p.waitForSelector('button[data-do="sign"]', { timeout: 10000 });
@@ -466,6 +482,20 @@ await play(async () => {
   await until(() => small.$eval(".desk .main", (e) => e.textContent === "Not enough YIN"), "the state of the swap");
   check(await small.evaluate(() => document.documentElement.scrollWidth <= 372), "a swap fits into the small window too");
   await keep(small, "popup-swap");
+  await press(small, "go", "wiki:swap");
+  await press(small, "go", "wiki");
+  await until(() => small.$('button[data-value="wiki:words"]'), "all topics");
+  await keep(small, "popup-wiki");
+  const topics = await small.$$eval(".links button", (l) => l.map((e) => e.dataset.value));
+  for (const topic of topics) {
+    await press(small, "go", topic);
+    await until(() => small.$("article h2, article table"), topic);
+    const { wide, links } = await small.evaluate(() => ({ wide: document.documentElement.scrollWidth, links: document.querySelectorAll("article a").length }));
+    if (wide > 372 || links) check(false, `${topic} fits into the small window, without links to elsewhere`);
+    await press(small, "go", "back");
+    await until(() => small.$('button[data-value="wiki:words"]'), "all topics");
+  }
+  check(topics.length === fs.readdirSync(new URL("../wiki", import.meta.url)).length, `all ${topics.length} topics of the wiki fit into the small window`);
 
   // Another computer: the phrase brings back the first account, and a key file
   // adds one more.

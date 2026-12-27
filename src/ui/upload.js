@@ -1,6 +1,6 @@
 // Makes a chosen picture small enough, hands it to the node, and puts its path
 // into the form. Without this script, the form brings the file along.
-import { change } from "./live.js";
+import { change, work } from "./live.js";
 
 const LARGEST = 256 * 1024;
 let latest = 0;
@@ -32,6 +32,7 @@ async function upload(field, file) {
   const { form } = field;
   const says = (text) => (form.querySelector("[data-upload-says]").textContent = text);
   says("Loading the picture");
+  work(1);
   try {
     const small = await fit(file);
     const data = hex(new Uint8Array(await small.arrayBuffer()));
@@ -44,6 +45,8 @@ async function upload(field, file) {
     change(form);
   } catch (error) {
     if (turn === latest) says(`This file doesn't work: ${error.message}`);
+  } finally {
+    work(-1);
   }
 }
 

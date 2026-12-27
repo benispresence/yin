@@ -1,11 +1,12 @@
 //! The block explorer.
 
-use super::{meme, names, nfts, stakes, swap, Fields, Page, View};
+use super::{meme, names, nfts, stakes, swap, wiki, Fields, Page, View};
 use crate::account::{Address, COLLECTIONS, EXPIRY_VERIFIER, IMAGES, MARKET, MEME, NAMES, POSITIONS, PROFILES, ROUTER};
 use crate::battle;
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
 use crate::html::{about, ago, count, date, short, units, Html};
+use crate::look::MARK;
 use crate::meme::{did, Act};
 use crate::state::Account;
 use crate::trade::{Call, Swap};
@@ -32,6 +33,9 @@ pub fn page(v: &View, path: &str, q: &Fields) -> Page {
     }
     if let Some(rest) = path.strip_prefix("/nfts").filter(|r| r.is_empty() || r.starts_with('/')) {
         return nfts::page(v, rest.trim_matches('/'), q);
+    }
+    if let Some(rest) = path.strip_prefix("/wiki").filter(|r| r.is_empty() || r.starts_with('/')) {
+        return wiki::page(v, rest.trim_matches('/'), q);
     }
     let mut parts = path.trim_matches('/').split('/');
     let (kind, what) = (parts.next().unwrap_or(""), parts.next());
@@ -522,7 +526,7 @@ fn transaction(v: &View, hash: &H256) -> Page {
         out.fill("in <a href=\"{}/block/{}\">block {}</a>, ", &[&v.base, &format!("{}", n), &count(n)]);
         out.fill("{}.</p>", &[&ago(e.block.header.timestamp, v.now)]);
     } else {
-        out.raw("<p class=\"lead\" data-live=\"wait\">Waiting for a block</p>");
+        out.raw("<div class=\"wait near\" data-live=\"wait\">").raw(MARK).raw("<p class=\"lead\">Waiting for a block</p></div>");
     }
     let (to, value, input) = tx.main_call();
     out.raw("<dl class=\"facts\">");

@@ -151,6 +151,16 @@ try {
   await shows("Activity");
   check(true, "the back button goes back in the wallet");
   await shows("+25 YIN");
+  await press("go", "wiki");
+  await press("go", "wiki:pictures");
+  await shows("The registries");
+  check(await run(() => document.documentElement.scrollWidth <= innerWidth), "a topic of the wiki fits onto the phone");
+  await keep("wiki");
+  for (const there of ["Look up", "Activity"]) {
+    shell("input", "keyevent", "BACK");
+    await shows(there);
+  }
+  check(true, "from the wiki, the back button goes back one step at a time");
 
   const other = "0x1acd9961bdcdea00e59a81eb7116a11403b32d4a";
   const had = BigInt(await rpc("eth_getBalance", other, "latest"));

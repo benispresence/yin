@@ -1,7 +1,7 @@
 // Makes the pictures of a new collection ready: as JPEG files that are small
 // enough, and with what each of them shows. The node keeps them and makes their
 // folder, and the form then has its path.
-import { change } from "./live.js";
+import { change, work } from "./live.js";
 
 const LARGEST = 256 * 1024;
 const MOST = 10000;
@@ -222,7 +222,7 @@ async function pack() {
   const files = new Array(all.length);
   let [next, done] = [0, 0];
   bar.hidden = false;
-  const work = async () => {
+  const some = async () => {
     while (next < all.length) {
       const i = next++;
       files[i] = await send("upload", await all[i].draw());
@@ -230,7 +230,7 @@ async function pack() {
       says(`${done} of ${all.length} are on your node`);
     }
   };
-  await Promise.all([work(), work(), work(), work()]);
+  await Promise.all([some(), some(), some(), some()]);
   const folder = await send("pack", JSON.stringify({ pictures: files, about: all.map((d) => d.about) }));
   const field = form().elements.folder;
   field.value = folder;
@@ -239,16 +239,18 @@ async function pack() {
 }
 
 // Does one thing at a time, and says what went wrong.
-async function doing(work) {
+async function doing(what) {
   if (busy) return;
   busy = true;
+  work(1);
   part("pack").disabled = true;
   try {
-    await work();
+    await what();
   } catch (error) {
     says(`That doesn't work: ${error.message}`);
   } finally {
     busy = false;
+    work(-1);
     const [button, bar] = [part("pack"), part("progress")];
     if (button) button.disabled = false;
     if (bar) bar.hidden = true;

@@ -1,11 +1,16 @@
 // Keeps the numbers of the node's pages fresh. The pages work without it.
 import { morph } from "./morph.js";
 
+// Yin's logo turns while there is work: see alive.js.
+export const work = (more) => document.dispatchEvent(new CustomEvent("work", { detail: more }));
+
 let typing = 0;
 let entered = false;
 const parts = () => [...document.querySelectorAll("[data-live]")];
 let busy = false;
 let again = false;
+// Whether somebody waits for the answer, and not only the clock.
+let wanted = false;
 // A button of the form waits for its answer. What is typed until then comes after it.
 let pressing = false;
 let waiting = null;
@@ -20,6 +25,9 @@ async function refresh() {
   if (document.hidden || parts().every((p) => p.dataset.live === "none")) return;
   if (busy) return;
   busy = true;
+  const loud = wanted;
+  wanted = false;
+  if (loud) work(1);
   try {
     const here = location.href.replace(/([?&])(done|problem)=[^&#]*/g, "$1");
     // Programs that don't ask for a page get something else at "/".
@@ -42,6 +50,7 @@ async function refresh() {
     // The node is away. The next try may find it.
   } finally {
     busy = false;
+    if (loud) work(-1);
     if (again) {
       again = false;
       refresh();
@@ -66,6 +75,7 @@ export function change(form, by) {
   history.replaceState(null, "", `${location.pathname}?${new URLSearchParams(fields)}`);
   clearTimeout(typing);
   typing = 0;
+  wanted = true;
   if (busy) again = true;
   else refresh();
 }
@@ -208,12 +218,24 @@ function renew(part, next) {
 const tries = new WeakMap();
 function later(picture) {
   const n = (tries.get(picture) ?? 0) + 1;
-  if (n > 9) return;
+  // Nobody has it.
+  if (n > 9) return picture.closest(".art")?.querySelector(".wait")?.remove();
   tries.set(picture, n);
+  sign(picture);
   setTimeout(() => {
     if (picture.isConnected) picture.src = `${picture.getAttribute("src").split("?")[0]}?try=${n}`;
   }, Math.min(500 * 2 ** n, 20000));
 }
+
+// Until then the logo turns in its place, once in a frame that has room for it.
+function sign(picture) {
+  const frame = picture.closest(".art:not(.small)");
+  if (!frame || frame.querySelector(".wait")) return;
+  const wait = Object.assign(document.createElement("span"), { className: "wait" });
+  wait.append(document.querySelector(".brand .mark").cloneNode(true));
+  frame.append(wait);
+}
+document.addEventListener("load", ({ target }) => target.matches?.("img[data-art]") && target.closest(".art")?.querySelector(".wait")?.remove(), true);
 document.addEventListener("error", ({ target }) => target.matches?.("img[data-art]") && later(target), true);
 for (const picture of document.querySelectorAll("img[data-art]")) if (picture.complete && !picture.naturalWidth) later(picture);
 

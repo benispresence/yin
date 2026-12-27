@@ -49,6 +49,7 @@ tell({ type: "start", role: "tab", store: null });
 press("go", "create");
 const words = [...press("create", "", { password, again: password }).view.html.matchAll(/<li>(\w+)<\/li>/g)].map((m) => m[1]);
 check(words.length === 24, "24 words");
+check(press("go", "wiki").view.html.includes(words[23]), "the wiki doesn't open over a phrase, which would stay in memory");
 const asked = [...press("wrote").view.html.matchAll(/name="word(\d+)"/g)].map((m) => m[1]);
 check(press("check", "", Object.fromEntries(asked.map((n) => [`word${n}`, words[n]]))).later === "first", "the words are right");
 const secret = tell({ type: "later", name: "first" }).seal.text;
@@ -73,6 +74,13 @@ check(reply(out.rpc, store.sent[0].hash).view.html.includes("Waiting"), "it is o
 const stake = { id: "0x7", owner: me, amount: hex(5e18), days: "0x16c", shares: hex(6e18), firstDay: "0x1", endDay: "0x16d", endTime: hex(1831507200), state: "active", payout: hex(1e16), penalty: hex(6e18), value: "0x0" };
 out = press("go", "stakes");
 check(reply(out.rpc, "0x3b2", "0x8", hex(2e18), history, [stake]).view.html.includes("Until 2028-01-15"), "the stake is in the list");
+// The wiki opens over the stakes, and goes back to them in as many steps
+check(press("go", "wiki:stake").view.html.includes("Why longer always wins"), "the wiki explains stakes");
+check(press("go", "wiki:lend").view.html.includes('data-value="wiki:stake"'), "a topic leads to others");
+check(press("go", "wiki:<b>").view.html.includes("Lend your stake"), "a topic that isn't there changes nothing");
+check(press("go", "back").view.html.includes("Why longer always wins"), "one step back");
+check(press("go", "back").view.html.includes("Until 2028-01-15"), "back at the stakes");
+press("go", "back");
 press("go", "stake");
 check(press("stake", "", { amount: "1", days: "5556" }).view.html.includes("1 to 5555"), "no stake is longer than 5555 days");
 out = press("stake", "", { amount: "1", days: "5555" });

@@ -30,6 +30,23 @@ grep -q "<script>alert" "$dir/r" && fail "a search can put a script into the pag
 [ "$(page -o /dev/null -w '%{redirect_url}' "$url/search?q=1")" = $url/block/1 ] || fail "search for a block"
 echo "explorer: every page is there, and none runs what others wrote"
 
+# The wiki: every topic, and every link in it, for visitors and for the owner
+for who in "$url" "$own"; do
+    base=${who#"$url"}
+    page "$who/wiki" >"$dir/wiki"
+    topics=$(grep -oE "href=\"$base/wiki/[a-z]+\"" "$dir/wiki" | cut -d'"' -f2 | sort -u)
+    [ "$(echo "$topics" | wc -l)" -eq "$(ls "$(dirname "$0")"/../wiki/*.md | wc -l)" ] || fail "the wiki lacks a topic"
+    for t in $topics; do page "$url$t"; done >"$dir/wiki"
+    for to in $(grep -oE 'href="/[^"#]*' "$dir/wiki" | cut -d'"' -f2 | sort -u); do
+        [ "$(code "$url$to")" = 200 ] || fail "the wiki leads to $to, which isn't there"
+    done
+done
+[ "$(code $url/wiki/nothing)" = 404 ] || fail "a topic that isn't there"
+page $url/stakes | grep -q 'class="help" href="/wiki/stake"' || fail "the page for stakes doesn't lead to its topic"
+page "$url/wiki?q=slippage" | grep -q 'href="/wiki/swap' || fail "the wiki's search"
+page "$url/wiki?q=%22%3E%3Cscript%3Ealert(1)" | grep -q "<script>alert" && fail "the wiki's search can put a script into the page"
+echo "wiki: every topic and every link is there"
+
 # What only the owner may do
 [ "$(code "$own/accounts")" = 200 ] || fail "the owner's pages"
 [ "$(code $url/ui/00000000000000000000000000000000/accounts)" = 404 ] || fail "a wrong secret opens the controls"

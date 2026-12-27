@@ -36,6 +36,8 @@ mod u256;
 mod wallet;
 #[path = "../../src/wide.rs"]
 mod wide;
+#[path = "../../src/wiki.rs"]
+mod wiki;
 
 mod app;
 mod memes;
