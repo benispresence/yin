@@ -475,6 +475,137 @@ fn blocks_come_back_from_disk() {
     });
 }
 
+/// Old blocks lose their signatures, on disk and for others, and keep their
+/// hashes. Nothing else about them can change, and recent ones need theirs.
+#[test]
+fn old_blocks_lose_their_signatures() {
+    deep(|| {
+        let path = format!("{}/yin-short-{}.rlp", std::env::temp_dir().display(), std::process::id());
+        let new = || Chain::new(Config::dev(4, 12, 4), false);
+        let mut net = Net::new(4);
+        net.chain = new();
+        net.chain.open(&path).unwrap();
+        net.chain.set_part(16);
+        let mut me = key(4);
+        net.chain.submit(call(&mut me, net.chain.config.chain_id, 0, [7; 20], big(5), Vec::new())).unwrap();
+        // With them, for now. What follows is as cheap as it can be.
+        net.run(150);
+        let whole: Vec<Block> = (0..=150).map(|n| net.chain.at(n).unwrap().block.clone()).collect();
+        assert!(whole.iter().all(|b| b.is_whole()));
+        assert!(whole.iter().filter(|b| b.header.is_stake()).count() > 70);
+        assert!(whole.iter().map(|b| b.payload.votes.len()).sum::<usize>() >= 12);
+        assert!(whole.iter().any(|b| !b.txs.is_empty()));
+        let size = |n: u64| std::fs::metadata(format!("{}{}", path, if n == 0 { String::new() } else { format!(".{}", n) })).map_or(0, |m| m.len());
+        assert!(size(0) == 0 && size(1) > 0 && size(10) > 0);
+        for _ in 0..1650 {
+            let time = net.chain.head().block.header.timestamp + 72;
+            let block = net.chain.build([1; 20], time, b"test", false).unwrap();
+            assert_eq!(net.chain.import(block, true), Ok(true));
+        }
+        assert!(size(0) > 0 && size(1) == 0 && size(10) == 0 && size(112) > 0);
+        let short: Vec<Block> = (0..=150).map(|n| net.chain.at(n).unwrap().block.clone()).collect();
+        for (n, (a, b)) in whole.iter().zip(&short).enumerate() {
+            let hash = net.chain.at(n as u64).unwrap().hash;
+            assert_eq!((a.header.hash(), b.header.hash()), (hash, hash));
+            assert!(b.encode() == a.encode_stripped() && b.encode() == b.encode_stripped());
+            assert!(b.encode().len() < 1500, "block {} has {} bytes", n, b.encode().len());
+            for (x, y) in a.txs.iter().zip(&b.txs) {
+                assert_eq!((x.hash, x.gas, x.frame_gas()), (y.hash, y.gas, y.frame_gas()));
+                assert!(Tx::decode(&y.raw).is_err() && y.main_call() == x.main_call());
+            }
+        }
+
+        // Another node takes them like that, and ends up with the same state.
+        let mut other = new();
+        for b in &short[1..] {
+            assert_eq!(other.import(b.clone(), !b.header.is_stake()), Ok(true));
+        }
+        assert_eq!(other.head().hash, whole[150].header.hash());
+        assert!(other.finalized.number > 60);
+        // But with nothing else changed, and no signature that is wrong.
+        let at = |other: &mut Chain, b: &Block, i: usize| {
+            *other = new();
+            for b in &short[1..i] {
+                assert_eq!(other.import(b.clone(), true), Ok(true));
+            }
+            other.import(b.clone(), false)
+        };
+        let i = short.iter().position(|b| !b.payload.votes.is_empty()).unwrap();
+        let mut b = short[i].clone();
+        b.payload.votes[0].signature[5] ^= 1;
+        assert_eq!(at(&mut other, &b, i), Err(Refused::Invalid("invalid consensus payload hash")));
+        let mut b = whole[i].clone();
+        b.payload.votes[0].signature[500] ^= 1;
+        assert_eq!(at(&mut other, &b, i), Err(Refused::Invalid("invalid consensus payload hash")));
+        let i = short.iter().position(|b| b.header.is_stake()).unwrap();
+        let mut b = whole[i].clone();
+        b.seal[500] ^= 1;
+        assert_eq!(at(&mut other, &b, i), Err(Refused::Invalid("invalid proposer signature")));
+        assert_eq!(at(&mut other, &short[i], i), Ok(true));
+
+        // After a restart it is the same chain, also if the last move to the long
+        // file was not finished.
+        let head = net.chain.head().hash;
+        drop(net);
+        let mut again = new();
+        assert_eq!(again.open(&path).unwrap(), 1800);
+        assert_eq!(again.head().hash, head);
+        assert!(again.at(100).unwrap().block.encode() == short[100].encode());
+        drop(again);
+        let long = std::fs::read(&path).unwrap();
+        let after = |b: &Block| [&(b.encode().len() as u32).to_be_bytes()[..], &b.encode()].concat();
+        std::fs::write(format!("{}.1", path), short[1..].iter().flat_map(after).collect::<Vec<u8>>()).unwrap();
+        std::fs::write(&path, &long[..5000]).unwrap();
+        let mut again = new();
+        let reached = again.open(&path).unwrap();
+        assert!(reached == 150 || reached == 1800, "{}", reached);
+        for f in std::fs::read_dir(std::env::temp_dir()).unwrap() {
+            let f = f.unwrap();
+            if f.file_name().to_str().is_some_and(|n| n.starts_with(&format!("yin-short-{}", std::process::id()))) {
+                std::fs::remove_file(f.path()).unwrap();
+            }
+        }
+
+        // A recent block needs its signatures.
+        let mut config = Config::dev(4, 12, 4);
+        config.genesis_time = crate::chain::now() - 3600;
+        let mut net = Net::new(4);
+        net.chain = Chain::new(config, false);
+        while !net.staked_next() {
+            net.run(1);
+        }
+        let mut b = net.make(1, 12);
+        let seal = std::mem::take(&mut b.seal);
+        assert_eq!(net.chain.import(b.clone(), false), Err(Refused::Invalid("signatures are missing")));
+        b.seal = seal;
+        assert_eq!(net.chain.import(b, false), Ok(true));
+    });
+}
+
+/// The files together stop at their limit, and what they have stays good.
+#[test]
+fn blocks_stop_at_the_limit_for_the_disk() {
+    let path = format!("{}/yin-limit-{}.rlp", std::env::temp_dir().display(), std::process::id());
+    let config = || Config::dev(1 << 40, 12, 0);
+    let mut chain = Chain::new(config(), false);
+    chain.open_with(&path, 20_000).unwrap();
+    chain.set_part(8);
+    for _ in 0..100 {
+        let time = chain.head().block.header.timestamp + 12;
+        let block = chain.build([1; 20], time, b"test", false).unwrap();
+        assert_eq!(chain.import(block, true), Ok(true));
+    }
+    assert!(chain.is_disk_full() && chain.head().block.header.number == 100);
+    drop(chain);
+    let mut again = Chain::new(config(), false);
+    let height = again.open(&path).unwrap();
+    assert!((25..35).contains(&height), "{}", height);
+    assert!(!again.is_disk_full());
+    for n in std::iter::once(String::new()).chain((1..=5).map(|n| format!(".{}", n))).chain([String::from(".receipts")]) {
+        let _ = std::fs::remove_file(format!("{}{}", path, n));
+    }
+}
+
 /// Two chains have the same blocks, and know the same about them.
 pub fn same(a: &Chain, b: &Chain) {
     assert_eq!(a.head().hash, b.head().hash);
@@ -632,7 +763,7 @@ fn env() -> Env {
 }
 
 fn frame(mode: u8, flags: u8, target: Option<Address>, gas: u64, value: u64, data: Vec<u8>) -> Frame {
-    Frame { mode, flags, target, gas, state_gas: 0, value: big(value), data }
+    Frame { mode, flags, target, gas, state_gas: 0, value: big(value), data, dropped: None }
 }
 
 fn proof(key: &Signer) -> Frame {

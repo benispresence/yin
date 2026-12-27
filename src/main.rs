@@ -92,7 +92,8 @@ yin - the client of the Yin blockchain
     --peer HOST:PORT                connect to this node (can be repeated)
     --no-seeds                      don't look for others at the addresses that are built in
     --max-peers N                   how many connections to have (default 32)
-    --archive                       keep the state of every block
+    --archive                       keep the state of every block, and the signatures of old ones
+    --disk GB                       stop when the files of blocks take that much (default: no limit)
     --images MB                     how much room the images of tokens can take (default 512). With 0, the
                                     node neither keeps them nor passes them on
     --ipfs on|off|HOST:PORT         get missing images from IPFS, and give IPFS all of them if others can
@@ -215,6 +216,7 @@ fn run(mut o: Options) -> Result<(), String> {
     let files = o.values("--validator")?;
     let accounts = o.values("--account")?;
     let archive = o.flag("--archive") || dev;
+    let disk = o.number("--disk", 0)?;
     let room = o.number("--images", images::ROOM)?.min(1 << 20);
     let ipfs_how = o.value("--ipfs")?.unwrap_or(String::from(if dev { "off" } else { "on" }));
     let ask_router = match o.value("--router")?.as_deref() {
@@ -279,7 +281,8 @@ fn run(mut o: Options) -> Result<(), String> {
     term::banner(rpc::VERSION, &config.name, config.chain_id, &chain.genesis_hash());
     if let Some(d) = &dir {
         let path = format!("{}/blocks.rlp", d);
-        let height = chain.open(&path).map_err(|e| format!("can't open {}: {}", path, e))?;
+        let most = if disk == 0 { u64::MAX } else { disk.saturating_mul(1 << 30) };
+        let height = chain.open_with(&path, most).map_err(|e| format!("can't open {}: {}", path, e))?;
         term::fact(&format!("loaded blocks up to {}", height), "Blocks", &format!("{}, in {}", height, d));
     }
     let mut id = [0u8; 8];
@@ -300,6 +303,7 @@ fn run(mut o: Options) -> Result<(), String> {
     let control = if here { Some(settings::secret(saved.as_ref())?) } else { None };
     let setup = node::Setup { dir, rpc: rpc_at.clone(), p2p: p2p_at.clone(), control };
     let node = Arc::new(node::Node::new(chain, u64::from_be_bytes(id), port, quiet, setup));
+    node.stop_when_full.store(disk > 0, Ordering::SeqCst);
     node.images.lock().unwrap().set_room(room);
     node.ipfs.lock().unwrap().set(&ipfs_how);
     *node.accounts.lock().unwrap() = unlocked;

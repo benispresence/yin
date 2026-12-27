@@ -713,7 +713,7 @@ impl<'a> Evm<'a> {
                     1 => small(x.gas),
                     2 => small(x.mode as u64),
                     3 => small(x.flags as u64),
-                    4 => small(x.data.len() as u64),
+                    4 => small(x.size() as u64),
                     5 => small(f.receipts[i].status as u64),
                     6 => small((x.flags & crate::tx::APPROVE_MASK) as u64),
                     7 => small(((x.flags >> 2) & 1) as u64),

@@ -52,6 +52,11 @@ const DIFFICULTY_QUOTIENT: u64 = 512;
 /// Why a block is refused whose fork began before the oldest state.
 pub const TOO_OLD: &str = "it leaves the chain too far back";
 const VOTE_DEPTH: u64 = 4;
+/// For how long a block needs its signatures, in seconds: two weeks. A node that
+/// is new, or was away for longer, takes older blocks without them.
+pub const SIGNATURES_KEPT: u64 = 14 * 86_400;
+/// Nodes drop them a day later, as clocks differ.
+const SPARE_DAY: u64 = 86_400;
 /// How many slots miners leave a staked height to the validators. Each staked
 /// height that nobody staked takes one off, and each that somebody did puts one
 /// back. At zero, miners make every block without a wait.
@@ -243,10 +248,31 @@ impl Chain {
     /// Reads the blocks of a file and appends new ones to it. Each block is
     /// executed again. A block that was only half written is cut off.
     pub fn open(&mut self, path: &str) -> std::io::Result<u64> {
-        let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-        let rest = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(format!("{}.receipts", path))?;
-        self.store = Some(Store::new(file.try_clone()?, rest));
-        let mut good = 0u64;
+        self.open_with(path, u64::MAX)
+    }
+
+    /// As `open`, with a limit for all files together, in bytes.
+    pub fn open_with(&mut self, path: &str, most: u64) -> std::io::Result<u64> {
+        let store = Store::new(path, most)?;
+        let files = store.files()?;
+        self.store = Some(store);
+        for number in files {
+            self.load(number)?;
+        }
+        Ok(self.head().block.header.number)
+    }
+
+    /// Reads one of the files. What it moved to the long file just before it
+    /// stopped can be there twice.
+    fn load(&mut self, number: u64) -> std::io::Result<()> {
+        let name = match &mut self.store {
+            Some(s) => {
+                s.begin(number);
+                s.name(number)
+            }
+            None => return Ok(()),
+        };
+        let mut file = std::io::BufReader::new(std::fs::File::open(name)?);
         // The blocks of another network stay as they are.
         let foreign = "it has the blocks of another network, or of an older Yin: move it away, or name another folder with --data";
         loop {
@@ -266,27 +292,25 @@ impl Chain {
                 Some(b) => b,
                 None => break,
             };
-            if good == 0 && block.header.parent != self.genesis_hash() {
+            if self.canonical.len() == 1 && block.header.parent != self.genesis_hash() {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, foreign));
             }
+            let time = block.header.timestamp;
             self.loading = true;
             let done = self.import(block, true);
             self.loading = false;
             match (&done, &mut self.store) {
                 (Err(Refused::Known), Some(s)) => {
-                    s.found(len);
+                    s.found(len, time);
                 }
                 (Err(_), _) => break,
                 _ => {}
             }
-            good += 4 + len as u64;
-            // The store reads old blocks through the same handle.
-            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(good))?;
         }
-        if let Some(s) = &mut self.store {
-            s.trim()?;
+        match &mut self.store {
+            Some(s) => s.trim(),
+            None => Ok(()),
         }
-        Ok(self.head().block.header.number)
     }
 
     pub fn head(&self) -> Arc<Entry> {
@@ -313,6 +337,19 @@ impl Chain {
     #[cfg(test)]
     pub fn kept(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Whether new blocks no longer fit on the disk, or under its limit.
+    pub fn is_disk_full(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.is_full())
+    }
+
+    /// Makes the files of blocks shorter.
+    #[cfg(test)]
+    pub fn set_part(&mut self, blocks: u64) {
+        if let Some(s) = &mut self.store {
+            s.part = blocks;
+        }
     }
 
     /// Whether a search for transactions can skip this height. It may say no for
@@ -462,9 +499,12 @@ impl Chain {
         if h.requests != b.payload.hash() {
             return Err("invalid consensus payload hash");
         }
-        let raw: Vec<Vec<u8>> = b.txs.iter().map(|t| t.raw.clone()).collect();
-        if h.tx_root != list_root(&raw) {
+        if h.tx_root != Block::tx_root(&b.txs) {
             return Err("invalid transaction root");
+        }
+        // With so much work on top, a block that is old needs no signatures.
+        if !trusted && !b.is_whole() && h.timestamp + SIGNATURES_KEPT > now() {
+            return Err("signatures are missing");
         }
         if h.is_stake() && !self.is_stake_height(parent) {
             return Err("this height needs proof of work");
@@ -494,7 +534,8 @@ impl Chain {
                 if h.proposer() != Some(proposer.index) {
                     return Err("wrong proposer");
                 }
-                if !trusted && !stake::verify_seal(b, &proposer, self.config.chain_id) {
+                let checked = trusted || b.seal.is_empty();
+                if !checked && !stake::verify_seal(b, &proposer, self.config.chain_id) {
                     return Err("invalid proposer signature");
                 }
             }
@@ -517,7 +558,7 @@ impl Chain {
         let free = || self.staking(parent).and_then(|s| stake::validator(s, v.validator)).is_some_and(|x| x.slashed == 0);
         finality.accepts(v)
             && free()
-            && (trusted || stake::verify_signature(voter, &v.message(self.config.chain_id), &v.signature))
+            && (trusted || !v.is_whole() || stake::verify_signature(voter, &v.message(self.config.chain_id), &v.signature))
     }
 
     /// The validator that a block after `parent` can slash for some evidence.
@@ -644,8 +685,8 @@ impl Chain {
         let filled = !h.is_stake() && self.is_stake_height(&parent);
         let total_difficulty = parent.total_difficulty.wadd(if filled { U256::ONE } else { h.difficulty });
         let place = match &mut self.store {
-            Some(s) if self.loading => Some(s.found(encoded.len())),
-            Some(s) => s.append(&encoded),
+            Some(s) if self.loading => Some(s.found(encoded.len(), h.timestamp)),
+            Some(s) => s.append(&encoded, h.timestamp),
             None => None,
         };
         let entry = Arc::new(Entry {
@@ -773,6 +814,16 @@ impl Chain {
                 }
                 self.entries.remove(&hash);
             }
+            if !self.archive && height % 64 == 0 {
+                let next = self.canonical.get(store.next() as usize).and_then(|h| self.entries.get(h));
+                let (before, next) = (now().saturating_sub(SIGNATURES_KEPT + SPARE_DAY), next.and_then(|e| e.place));
+                // A few at a time, as nothing else happens meanwhile.
+                for _ in 0..4 {
+                    if !store.settle(before, next) {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -798,7 +849,7 @@ impl Chain {
     /// signed another one for the same turn.
     fn watch_header(&mut self, block: &Block) {
         let h = &block.header;
-        if !h.is_stake() {
+        if !h.is_stake() || block.seal.is_empty() {
             return;
         }
         let key = (h.mix, h.number, h.nonce);
@@ -919,12 +970,11 @@ impl Chain {
         }
         let mut full_extra = vec![kind];
         full_extra.extend_from_slice(&extra[..extra.len().min(31)]);
-        let raw: Vec<Vec<u8>> = txs.iter().map(|t| t.raw.clone()).collect();
         let header = Header {
             parent: parent.hash,
             coinbase,
             state_root: [0; 32],
-            tx_root: list_root(&raw),
+            tx_root: Block::tx_root(&txs),
             receipt_root: [0; 32],
             bloom: [0; 256],
             difficulty,

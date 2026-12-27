@@ -2,9 +2,13 @@
 //! with leanSPHINCS. Ethereum's older types carry an ECDSA signature, so no
 //! block can hold them. Their fields are here for eth_call, which runs calls
 //! without a signature, and for Ethereum's state tests.
+//!
+//! A block commits to a transaction with only the hash of each proof. So once a
+//! block is old, nodes can drop the proofs, which are most of its bytes, and
+//! everybody can still check that nothing else has changed.
 
 use crate::account::{Address, DEPLOY, EXPIRY_VERIFIER, H256, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
-use crate::crypto::keccak::shake256;
+use crate::crypto::keccak::{keccak256, shake256};
 use crate::rlp::{self, Item};
 use crate::u256::U256;
 
@@ -37,6 +41,7 @@ pub const APPROVE_MASK: u8 = 3;
 pub const ATOMIC_BATCH: u8 = 4;
 /// approve(address,uint256)
 const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+/// Marks a frame whose proof is left out.
 const ELIDED: u8 = 0x40;
 pub const MAX_FRAMES: usize = 64;
 
@@ -50,9 +55,26 @@ pub struct Frame {
     pub state_gas: u64,
     pub value: U256,
     pub data: Vec<u8>,
+    /// The length and the hash of a proof that `data` no longer has.
+    pub dropped: Option<(u32, H256)>,
+}
+
+/// How to write a proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    Whole,
+    /// Only its length, for the hash that it signs.
+    Length,
+    /// Its length and its hash.
+    Hash,
 }
 
 impl Frame {
+    /// The length of its data, also of what was dropped.
+    pub fn size(&self) -> usize {
+        self.data.len() + self.dropped.map_or(0, |(n, _)| n as usize)
+    }
+
     /// Whether this frame only checks a deadline.
     pub fn is_expiry(&self) -> bool {
         self.mode == MODE_VERIFY && self.target == Some(EXPIRY_VERIFIER)
@@ -137,6 +159,12 @@ impl Tx {
     /// Decodes a transaction and checks its form. Its signature is checked when
     /// its frames run.
     pub fn decode(raw: &[u8]) -> Result<Tx, &'static str> {
+        let tx = Tx::decode_old(raw)?;
+        if tx.is_whole() { Ok(tx) } else { Err("the transaction has no signature") }
+    }
+
+    /// Also decodes one of an old block, which may have lost its proofs.
+    pub fn decode_old(raw: &[u8]) -> Result<Tx, &'static str> {
         let bad = "rlp: malformed transaction";
         let kind = *raw.first().ok_or("empty transaction")?;
         if kind != FRAME_TYPE {
@@ -180,6 +208,21 @@ impl Tx {
         self.sig_hash = hash.to_vec();
         self.gas = self.frame_gas().2;
         Ok(())
+    }
+
+    /// Whether it has all of its proofs.
+    pub fn is_whole(&self) -> bool {
+        self.frames.iter().all(|f| f.dropped.is_none())
+    }
+
+    /// The transaction with only the hash of each proof. That is what a block
+    /// commits to, and what stays of it when it is old.
+    pub fn stripped(&self) -> Vec<u8> {
+        if self.kind == FRAME_TYPE && self.frames.iter().any(|f| f.mode == MODE_PROOF && f.dropped.is_none()) {
+            self.encode_frames(Proof::Hash)
+        } else {
+            self.raw.clone()
+        }
     }
 
     /// EIP-8141's static constraints.
@@ -251,7 +294,7 @@ impl Tx {
         let mut limits = 0u64;
         for f in &self.frames {
             let claim = if f.mode == MODE_PROOF { claim_length(&f.data).unwrap_or(0) } else { f.data.len() };
-            let proof = (f.data.len() - claim) as u64;
+            let proof = (f.size() - claim) as u64;
             let zeros = f.data[..claim].iter().filter(|b| **b == 0).count() as u64;
             intrinsic += 4 * (zeros + 4 * (claim as u64 - zeros) + 4 * proof);
             if !f.value.is_zero() && f.target.is_some_and(|t| t != self.sender) {
@@ -259,13 +302,13 @@ impl Tx {
             }
             let native = f.target == Some(LEANSPHINCS_VERIFIER);
             let cheap = if f.mode == MODE_PROOF && native { proof } else { 0 };
-            floor += 64 * (encode_frame(f, false).len() as u64 - cheap) + 48 * cheap;
+            floor += 64 * (frame_length(f) - cheap) + 48 * cheap;
             limits = limits.saturating_add(f.gas);
         }
         (intrinsic, floor, intrinsic.saturating_add(limits).max(floor))
     }
 
-    fn encode_frames(&self, elide: bool) -> Vec<u8> {
+    fn encode_frames(&self, proof: Proof) -> Vec<u8> {
         let mut p = Vec::new();
         rlp::put_u64(&mut p, self.chain_id.unwrap_or(0));
         p.push(0xc0);
@@ -273,7 +316,7 @@ impl Tx {
         rlp::put_bytes(&mut p, &self.sender);
         let mut frames = Vec::new();
         for f in &self.frames {
-            frames.extend_from_slice(&encode_frame(f, elide));
+            frames.extend_from_slice(&encode_frame(f, proof));
         }
         p.extend_from_slice(&rlp::list(&frames));
         let mut fees = Vec::new();
@@ -290,13 +333,13 @@ impl Tx {
     /// replaces each proof by its length.
     pub fn frame_sig_hash(&self) -> [u8; 40] {
         let mut out = [0u8; 40];
-        shake256(&self.encode_frames(true), &mut out);
+        shake256(&self.encode_frames(Proof::Length), &mut out);
         out
     }
 
     /// Encodes a frame transaction in full.
     pub fn encode_frame_tx(&self) -> Vec<u8> {
-        self.encode_frames(false)
+        self.encode_frames(Proof::Whole)
     }
 
     /// The recipient, the value and the input, for tools that know only
@@ -340,27 +383,62 @@ fn read_frame(item: &Item) -> Option<Frame> {
     if limits.len() != 2 {
         return None;
     }
+    let mode = u8::try_from(f[0].u64()?).ok()?;
+    let mut flags = u8::try_from(f[1].u64()?).ok()?;
+    let mut data = f[5].bytes()?.to_vec();
+    let mut dropped = None;
+    if mode == MODE_PROOF && flags == ELIDED {
+        let end = claim_length(&data)?;
+        let rest = data.split_off(end);
+        if rest.len() != 36 {
+            return None;
+        }
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&rest[4..]);
+        dropped = Some((u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]), hash));
+        flags = 0;
+    }
     Some(Frame {
-        mode: u8::try_from(f[0].u64()?).ok()?,
-        flags: u8::try_from(f[1].u64()?).ok()?,
+        mode,
+        flags,
         target: to_address(&f[2])?,
         gas: limits[0].u64()?,
         state_gas: limits[1].u64()?,
         value: f[4].u256()?,
-        data: f[5].bytes()?.to_vec(),
+        data,
+        dropped,
     })
 }
 
-fn encode_frame(f: &Frame, elide: bool) -> Vec<u8> {
+/// How long the whole frame is, also if its proof was dropped.
+fn frame_length(f: &Frame) -> u64 {
+    let (n, _) = match f.dropped {
+        None => return encode_frame(f, Proof::Whole).len() as u64,
+        Some(d) => d,
+    };
+    // The start of a string or a list, which holds its length.
+    let start = |n: u64| if n < 56 { 1 } else { 1 + (64 - n.leading_zeros() as u64).div_ceil(8) };
+    let bare = Frame { data: Vec::new(), dropped: None, ..f.clone() };
+    // One byte for the list and one for the empty data go.
+    let others = encode_frame(&bare, Proof::Whole).len() as u64 - 2;
+    let data = f.data.len() as u64 + n as u64;
+    let inside = others + start(data) + data;
+    start(inside) + inside
+}
+
+fn encode_frame(f: &Frame, proof: Proof) -> Vec<u8> {
     let mut p = Vec::new();
     let mut flags = f.flags;
     let mut short = Vec::new();
     let mut data = &f.data;
-    if elide && f.mode == MODE_PROOF {
+    if proof != Proof::Whole && f.mode == MODE_PROOF {
         let end = claim_length(&f.data).unwrap_or(0);
         flags |= ELIDED;
         short.extend_from_slice(&f.data[..end]);
-        short.extend_from_slice(&((f.data.len() - end) as u32).to_be_bytes());
+        short.extend_from_slice(&((f.size() - end) as u32).to_be_bytes());
+        if proof == Proof::Hash {
+            short.extend_from_slice(&f.dropped.map_or_else(|| keccak256(&f.data[end..]), |(_, hash)| hash));
+        }
         data = &short;
     }
     rlp::put_u64(&mut p, f.mode as u64);

@@ -14,7 +14,7 @@ pub type Public = [u8; PUBLIC_KEY_SIZE];
 pub const EXTRA_GAS: u64 = 30000;
 
 fn frame(mode: u8, flags: u8, target: Option<Address>, gas: u64, value: U256, data: Vec<u8>) -> Frame {
-    Frame { mode, flags, target, gas, state_gas: 0, value, data }
+    Frame { mode, flags, target, gas, state_gas: 0, value, data, dropped: None }
 }
 
 /// A proof frame for a signature of this transaction: the zero message stands

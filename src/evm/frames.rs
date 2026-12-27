@@ -372,7 +372,10 @@ impl<'a> Evm<'a> {
         let mut input = claim.clone();
         input.extend_from_slice(&f.data[claim.len()..]);
         // A verifier is always cold, except for the protocol's own.
-        let ok = if is_protocol_verifier(&target) {
+        let ok = if f.dropped.is_some() {
+            // The transaction is in an old block, which had the proof.
+            true
+        } else if is_protocol_verifier(&target) {
             f.gas >= 100 + LEANSPHINCS_GAS && verify_claim(&input)
         } else {
             let code = self.state.code(&target);

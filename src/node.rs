@@ -20,6 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// How the program ends when its files have reached the limit of `--disk`. A
+/// service that starts it again would only reach it again.
+const DISK_FULL: i32 = 3;
+
 pub struct Job {
     pub block: Block,
     pub work_hash: H256,
@@ -84,6 +88,8 @@ pub struct Node {
     job_id: AtomicU64,
     pub hashes: AtomicU64,
     pub hash_rate: AtomicU64,
+    /// Its files have a limit. If they reach it, the node stops.
+    pub stop_when_full: AtomicBool,
     /// How many threads should mine, and how many there are.
     pub threads: AtomicU64,
     miners: Mutex<u64>,
@@ -132,6 +138,7 @@ impl Node {
             job_id: AtomicU64::new(0),
             hashes: AtomicU64::new(0),
             hash_rate: AtomicU64::new(0),
+            stop_when_full: AtomicBool::new(false),
             threads: AtomicU64::new(0),
             miners: Mutex::new(0),
             dag: AtomicBool::new(false),
@@ -407,12 +414,17 @@ fn mine(node: Arc<Node>, thread: u64) {
     }
 }
 
+/// Measures how fast it mines, and stops the node if its files reach their limit.
 pub fn measure(node: Arc<Node>) {
     loop {
         let before = node.hashes.load(Ordering::Relaxed);
         pause(10_000);
         let after = node.hashes.load(Ordering::Relaxed);
         node.hash_rate.store(after.saturating_sub(before) / 10, Ordering::Relaxed);
+        if node.stop_when_full.load(Ordering::Relaxed) && node.chain.lock().unwrap().is_disk_full() {
+            crate::term::note("the blocks have reached the limit of --disk, so this node stops");
+            std::process::exit(DISK_FULL);
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use crate::crypto::keccak::{keccak256, shake256};
 use crate::evm::FrameReceipt;
 use crate::rlp::{self, Item};
 use crate::state::{Address, Log};
-use crate::trie::{EMPTY_ROOT, H256};
+use crate::trie::{list_root, EMPTY_ROOT, H256};
 use crate::tx::{Tx, FRAME_TYPE};
 use crate::u256::U256;
 use std::sync::Arc;
@@ -143,7 +143,8 @@ pub struct Vote {
     pub validator: u32,
     pub source: Checkpoint,
     pub target: Checkpoint,
-    /// The 40-byte public key and the signature.
+    /// The 40-byte public key and the signature. In an old block, it can be only
+    /// the hash of the two.
     pub signature: Vec<u8>,
 }
 
@@ -163,7 +164,19 @@ impl Vote {
         out
     }
 
+    pub fn is_whole(&self) -> bool {
+        self.signature.len() != 32
+    }
+
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(&self.signature)
+    }
+
+    fn encode_stripped(&self) -> Vec<u8> {
+        if self.is_whole() { self.encode_with(&keccak256(&self.signature)) } else { self.encode() }
+    }
+
+    fn encode_with(&self, signature: &[u8]) -> Vec<u8> {
         let mut p = Vec::new();
         rlp::put_u64(&mut p, self.validator as u64);
         for c in [&self.source, &self.target] {
@@ -171,7 +184,7 @@ impl Vote {
             rlp::put_u64(&mut p, c.number);
             rlp::put_bytes(&mut p, &c.hash);
         }
-        rlp::put_bytes(&mut p, &self.signature);
+        rlp::put_bytes(&mut p, signature);
         rlp::list(&p)
     }
 
@@ -243,8 +256,9 @@ impl Evidence {
     }
 }
 
-/// What the consensus adds to a block. The header commits to all but the seal,
-/// which signs the header.
+/// What the consensus adds to a block. The header commits to all of it, but only
+/// to the hash of each vote's signature, so that nodes can drop old signatures.
+/// It can't commit to the seal, which signs the header.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Payload {
     pub votes: Vec<Vote>,
@@ -253,9 +267,13 @@ pub struct Payload {
 
 impl Payload {
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(Vote::encode)
+    }
+
+    fn encode_with(&self, vote: fn(&Vote) -> Vec<u8>) -> Vec<u8> {
         let (mut votes, mut evidence) = (Vec::new(), Vec::new());
         for v in &self.votes {
-            votes.extend_from_slice(&v.encode());
+            votes.extend_from_slice(&vote(v));
         }
         for e in &self.evidence {
             evidence.extend_from_slice(&e.encode());
@@ -266,7 +284,7 @@ impl Payload {
     }
 
     pub fn hash(&self) -> H256 {
-        keccak256(&self.encode())
+        keccak256(&self.encode_with(Vote::encode_stripped))
     }
 
     fn decode(item: &Item) -> Option<Payload> {
@@ -290,21 +308,49 @@ pub struct Block {
     pub header: Header,
     pub txs: Vec<Arc<Tx>>,
     pub payload: Payload,
-    /// A proof-of-stake proposer's public key and signature.
+    /// A proof-of-stake proposer's public key and signature. An old block can do
+    /// without it.
     pub seal: Vec<u8>,
 }
 
 impl Block {
     pub fn encode(&self) -> Vec<u8> {
-        let mut p = self.header.encode();
         let mut txs = Vec::new();
         for t in &self.txs {
             rlp::put_bytes(&mut txs, &t.raw);
         }
-        p.extend_from_slice(&rlp::list(&txs));
-        p.extend_from_slice(&self.payload.encode());
-        rlp::put_bytes(&mut p, &self.seal);
+        self.encode_with(&txs, &self.payload.encode(), &self.seal)
+    }
+
+    /// The block without its signatures. They are most of its bytes, and once it
+    /// is old, nobody needs them. Its hash stays the same.
+    pub fn encode_stripped(&self) -> Vec<u8> {
+        let mut txs = Vec::new();
+        for t in &self.txs {
+            rlp::put_bytes(&mut txs, &t.stripped());
+        }
+        self.encode_with(&txs, &self.payload.encode_with(Vote::encode_stripped), &[])
+    }
+
+    fn encode_with(&self, txs: &[u8], payload: &[u8], seal: &[u8]) -> Vec<u8> {
+        let mut p = self.header.encode();
+        p.extend_from_slice(&rlp::list(txs));
+        p.extend_from_slice(payload);
+        rlp::put_bytes(&mut p, seal);
         rlp::list(&p)
+    }
+
+    /// Whether it has all of its signatures.
+    pub fn is_whole(&self) -> bool {
+        !(self.header.is_stake() && self.seal.is_empty())
+            && self.payload.votes.iter().all(|v| v.is_whole())
+            && self.txs.iter().all(|t| t.is_whole())
+    }
+
+    /// The root of its transactions, without their proofs.
+    pub fn tx_root(txs: &[Arc<Tx>]) -> H256 {
+        let list: Vec<Vec<u8>> = txs.iter().map(|t| t.stripped()).collect();
+        list_root(&list)
     }
 
     pub fn decode(data: &[u8]) -> Option<Block> {
@@ -318,7 +364,7 @@ impl Block {
         }
         let mut txs = Vec::new();
         for t in i[1].list()? {
-            txs.push(Arc::new(Tx::decode(t.bytes()?).ok()?));
+            txs.push(Arc::new(Tx::decode_old(t.bytes()?).ok()?));
         }
         Some(Block {
             header: Header::decode(&i[0])?,
