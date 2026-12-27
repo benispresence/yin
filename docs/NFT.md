@@ -26,8 +26,9 @@ the pages and the wallet ask for an address, a name does it too, and the wallet 
   no two names look the same because of a foreign alphabet. `l` and `1` still look alike.
 - **It works both ways.** A name stands for one address, which its owner can change. An address goes by one of the names that
   stand for it, and the explorer shows that one.
-- **It ends.** After the last paid year it stands for nothing. For a month, only its owner can renew it. Then anybody can
-  have it, at the usual price. Anybody can pay for more years of any name, up to 100 years ahead.
+- **It ends.** After the last paid year it stands for nothing. For a month it can still be renewed, and nobody else can
+  register it. Then anybody can have it, at the usual price. Anybody can pay for more years of any name, up to 100 years
+  ahead.
 - **It is an NFT.** Who buys it or gets it as a gift is also what it stands for from then on.
 
 > **Somebody who watches the network can be faster.** A transaction that registers a name shows it before it is in a
@@ -62,8 +63,8 @@ stake is an NFT, and its coins and yield go with it. It trades nothing else, so 
 of others can be used with other markets.
 
 - **Selling:** the NFT stays with you until it is sold. If you give it away or move it, the offer to sell ends for good.
-- **Offers:** the YIN of an offer waits in the contract until the day that you choose, and you can take it back at any
-  time. The owner can accept it until then.
+- **Offers:** the owner can accept an offer until the day that you choose. Its YIN waits in the contract. You can take
+  it back at any time, and after that day you have to: it doesn't come back by itself.
 - **The creator's part** is what the collection says. It isn't due when creators sell what they own themselves.
 - **A stake that validates can't be sold,** and its page says until when its coins are locked.
 
