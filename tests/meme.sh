@@ -136,10 +136,12 @@ grep -q "ipfs://$two" "$dir/r" && grep -q '"isFinal":true' "$dir/r" || fail "the
 problem picture -d "from=$a" -d "token=$made" -d "image=$cid" | grep -q "that%20is%20final" || fail "a creator changes it twice"
 echo "pictures: anybody can be the first for 1 YIN, and the creator has the last word"
 
-# The other node has the same, and gives the files out as IPFS gateways do
-for _ in $(seq 60); do curl -s -m 5 -o "$dir/got" -w '%{http_code}' "$other/ipfs/$two" | grep -q 200 && break; sleep 0.5; done
+# The other node gets a picture once somebody looks at it and the chain names it
+# for that token, and gives the files out as IPFS gateways do
+[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$other/ipfs/$two")" = 404 ] || fail "the other node has a picture that nobody looked at"
+for _ in $(seq 60); do curl -s -m 5 -o "$dir/got" "$other/ipfs/$two?or=$made"; cmp -s "$dir/got" "$dir/two.gif" && break; sleep 0.5; done
 cmp "$dir/got" "$dir/two.gif" || fail "the other node lacks a picture"
-curl -s -m 5 -D "$dir/r" -o "$dir/got" "$other/ipfs/$cid"
+curl -s -m 5 -D "$dir/r" -o "$dir/got" "$url/ipfs/$cid"
 cmp "$dir/got" "$dir/one.png" && grep -qi "content-type: image/png" "$dir/r" && grep -qi "sandbox" "$dir/r" || fail "a picture at /ipfs/"
 [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$other/ipfs/bafkreifzjut3te2nhyekklss27nh3k72ysco7y32koao5eei66wof36n5e")" = 404 ] || fail "a file that nobody has"
 curl -s -m 5 "$other/ipfs/bafkreifzjut3te2nhyekklss27nh3k72ysco7y32koao5eei66wof36n5e?or=$made" | grep -q "<svg xmlns" || fail "no drawing in place of a missing picture"

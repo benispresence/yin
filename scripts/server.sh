@@ -3,7 +3,8 @@
 #   scripts/server.sh root@HOST [DISK]
 # DISK is what its files may take, such as 4G, which is the default. The node
 # introduces other nodes to each other and gives them the blocks. It doesn't mine
-# or validate, has no key, and has nothing to do with the pictures of tokens.
+# or validate, has no key, and has nothing to do with the pictures of tokens and
+# NFTs.
 # docs/NETWORK.md says more, also how to remove it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,8 +15,7 @@ arch=$(ssh "$host" uname -m)
 program=build/server/yin-$arch
 [ -f "$program" ] || { echo "$program is missing: run scripts/build-server.sh $arch"; exit 1; }
 scp -q "$program" "$host:/usr/local/bin/yin.new"
-# That is for two files, for blocks and for receipts, and each can have half.
-ssh "$host" bash -s -- "$((${disk%G} * 512))M" <<'R'
+ssh "$host" bash -s -- "${disk%G}" <<'R'
 set -euo pipefail
 chmod 755 /usr/local/bin/yin.new
 /usr/local/bin/yin.new version
@@ -27,7 +27,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64 --images 0 --ipfs off --router off
+ExecStart=/usr/local/bin/yin run --quiet --data /var/lib/yin --rpc 127.0.0.1:8545 --p2p 0.0.0.0:30946 --max-peers 64 --images 0 --ipfs off --router off --disk $1
 Restart=on-failure
 RestartSec=30
 # What the rest of the server is safe from
@@ -37,9 +37,9 @@ CPUQuota=50%
 Nice=10
 IOWeight=20
 TasksMax=400
-LimitFSIZE=$1
+LimitFSIZE=$1G
 # At its limit for files it stops, and stays so
-RestartPreventExitStatus=SIGXFSZ
+RestartPreventExitStatus=3 SIGXFSZ
 LimitCORE=0
 DynamicUser=yes
 StateDirectory=yin

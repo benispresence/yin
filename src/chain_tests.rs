@@ -477,6 +477,50 @@ fn blocks_come_back_from_disk() {
 
 /// Old blocks lose their signatures, on disk and for others, and keep their
 /// hashes. Nothing else about them can change, and recent ones need theirs.
+/// What docs/NETWORK.md says about disk space comes from here:
+/// cargo test --release sizes_on_disk -- --ignored --nocapture
+#[test]
+#[ignore]
+fn sizes_on_disk() {
+    deep(|| {
+        let mut net = Net::new(4);
+        net.chain = Chain::new(Config::dev(4, 12, 4), false);
+        let mut me = key(4);
+        for i in 0..20 {
+            net.chain.submit(call(&mut me, net.chain.config.chain_id, i, [7; 20], big(5), Vec::new())).unwrap();
+        }
+        net.run(150);
+        let blocks: Vec<Block> = (1..=150).map(|n| net.chain.at(n).unwrap().block.clone()).collect();
+        let mean = |what: &str, stake: bool, f: &dyn Fn(&Block) -> usize| {
+            let list: Vec<usize> = blocks.iter().filter(|b| b.header.is_stake() == stake && b.txs.is_empty()).map(f).collect();
+            println!("{} {}: {} bytes", if stake { "staked" } else { "mined" }, what, list.iter().sum::<usize>() / list.len());
+        };
+        for stake in [false, true] {
+            mean("block without votes and transactions, short", stake, &|b| b.encode_stripped().len() - b.payload.votes.iter().map(|_| 0).sum::<usize>());
+            mean("block, whole", stake, &|b| b.encode().len());
+        }
+        let votes: usize = blocks.iter().map(|b| b.payload.votes.len()).sum();
+        let without = |b: &Block| {
+            let mut c = b.clone();
+            c.payload.votes.clear();
+            (c.encode().len(), c.encode_stripped().len())
+        };
+        let (mut whole, mut short) = (0, 0);
+        for b in &blocks {
+            let (w, s) = without(b);
+            whole += b.encode().len() - w;
+            short += b.encode_stripped().len() - s;
+        }
+        println!("{} votes: {} bytes each, short {}", votes, whole / votes, short / votes);
+        for b in blocks.iter().filter(|b| !b.txs.is_empty()).take(1) {
+            let mut c = b.clone();
+            c.txs.clear();
+            let n = b.txs.len();
+            println!("{} transfers: {} bytes each, short {}", n, (b.encode().len() - c.encode().len()) / n, (b.encode_stripped().len() - c.encode_stripped().len()) / n);
+        }
+    });
+}
+
 #[test]
 fn old_blocks_lose_their_signatures() {
     deep(|| {
