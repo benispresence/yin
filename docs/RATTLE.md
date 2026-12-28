@@ -3,12 +3,13 @@
 [Rattle](https://github.com/anthropics/rattle) is Anthropic's language for programs whose correctness can be proved. It
 accepts two kinds of source: its own `.rt` files, which can carry contracts, and `.rs` files in its Rust dialect.
 
-Yin is written in that dialect, with the standard library and nothing else: no external crates, no `unsafe` code, no
-build scripts.
+Yin is written in that dialect, with the standard library and nothing else: no external crates, no build scripts, and no
+`unsafe` code but one line that asks Windows for randomness, in `src/os.rs`.
 
 ## Building with Rattle
 
-Rattle runs on x86-64 Linux only. On a Mac, use a container.
+Rattle runs on x86-64 Linux only. On a Mac or on Windows, use a container. The [downloads](../README.md#get-it) for all
+systems are made with `rustc`.
 
 ```sh
 RATTLE=/path/to/rattle-x86_64-linux scripts/build-rattle.sh

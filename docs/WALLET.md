@@ -11,24 +11,27 @@ The wallet has the whole [wiki](../wiki/wallet.md) in it, behind the open book a
 
 **In Chrome, Brave, Edge or another browser made from Chromium (version 123 or newer):**
 
-1. `rustup target add wasm32-unknown-unknown`, then `wallet/build.sh`.
+1. Get `yin-wallet-extension.zip` from the [downloads](https://github.com/benispresence/yin/releases/latest) and unpack it. Or make it:
+   `rustup target add wasm32-unknown-unknown`, then `wallet/build.sh`.
 2. Open `chrome://extensions` and switch on developer mode.
-3. Choose "Load unpacked" and take the folder `build/extension`. The wallet opens by itself.
+3. Choose "Load unpacked" and take the unpacked folder, or `build/extension`. The wallet opens by itself.
 
 It isn't in the Chrome Web Store. Firefox and Safari are not supported.
 
 **On Android 11 or newer:**
 
-1. `ANDROID_HOME=/path/to/sdk android/build.sh` makes `build/yin-wallet.apk`.
+1. Get `yin-wallet.apk` from the [downloads](https://github.com/benispresence/yin/releases/latest). Or make it: `ANDROID_HOME=/path/to/sdk android/build.sh`
+   makes `build/yin-wallet.apk`.
 2. Bring the file to the phone and open it, or use `adb install build/yin-wallet.apk`.
 
 It isn't in Google Play. The script makes a key in `build/own.keystore` and signs the app with it. Keep that file:
-Android only takes an update that is signed with the same key.
+Android only takes an update that is signed with the same key, so an app that you made yourself can't be updated with the
+download, nor the other way round.
 
 ## Connect it to a node
 
-There are no public nodes, so the wallet needs yours. On the same computer, start `Yin.command` and there is nothing to
-set. For a practice network, start it with `--dev` and choose "Yin dev" in the wallet.
+There are no public nodes, so the wallet needs yours. On the same computer, start Yin and there is nothing to
+set. For a practice network, start `Practice` instead and choose "Yin dev" in the wallet.
 
 A phone has to reach the computer:
 

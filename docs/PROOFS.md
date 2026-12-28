@@ -13,6 +13,9 @@ The same is proved for the wallet as a program: keys, signing, transactions, scr
 WebAssembly in the browser and on the phone comes from the same files, but `rustc` makes it, and nothing proves `rustc`.
 The JavaScript and Java around it are tested, not proved.
 
+The proof is about the program for Linux. The one for a Mac comes from the same files. The one for Windows has two
+functions of its own, in `src/os.rs`, which are tested and not proved.
+
 ## 2. The rules compute what they should
 
 The functions in [`verified/`](../verified) carry contracts, and the definitions that these name are in

@@ -32,16 +32,33 @@ Yin is written in [Rattle](https://github.com/anthropics/rattle)'s Rust dialect.
 x86-64 Linux, and with `rustc`, on any system. The rules that its safety rests on are proved, not only tested:
 [docs/PROOFS.md](docs/PROOFS.md) says what that covers and what it doesn't.
 
-## Try it
+## Get it
 
-Double-click `Yin.command` on a Mac, or run it in a terminal on a Mac or on Linux. It builds Yin the first time, starts
-the node, and opens its pages in your browser. For a practice network with coins to play with:
+The [downloads](https://github.com/benispresence/yin/releases/latest) need nothing else on your computer:
+
+| | |
+|---|---|
+| Windows | `yin-windows.zip` |
+| Mac | `yin-mac.zip`, for Intel and Apple chips |
+| Linux | `yin-linux-x86_64.tar.gz` or `yin-linux-aarch64.tar.gz` |
+| Wallet for Chrome, Brave and Edge | `yin-wallet-extension.zip` |
+| Wallet for Android | `yin-wallet.apk` |
+
+Unpack it, then double-click `Yin` for the main network, or `Practice` for one with coins to play with. Your browser opens
+the node's pages. Windows and Mac warn you the first time, because Yin isn't registered with Microsoft or Apple: the
+[wiki](wiki/run.md) says what to do. [GitHub](.github/workflows/build.yml) builds and tests the programs from this source,
+and anybody can read how that went. The Android app alone is built elsewhere, because of the key that signs it.
+
+## Build it
+
+With Rust from [rustup.rs](https://rustup.rs), `./Yin.command` on a Mac or on Linux builds Yin the first time, starts the
+node, and opens its pages in your browser. For a practice network with coins to play with:
 
 ```sh
 ./Yin.command --dev
 ```
 
-Or without a browser:
+Or without a browser, also on Windows:
 
 ```sh
 cargo build --release
@@ -265,6 +282,9 @@ another network.
 
 ```sh
 scripts/build-rattle.sh         # the Rattle build
+scripts/package.sh              # the download for this system
+tests/download.sh               # starts that download as a user does
+tests/join.sh                   # the latest release starts, and joins the main network
 cargo test --release            # primitives, consensus, slashing, accounts, stakes, validating, pages
 scripts/prove.sh                # the proofs of the node, with a Rattle toolchain
 scripts/prove.sh wallet         # the proof of the wallet

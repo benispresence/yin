@@ -6,16 +6,16 @@ It works like MetaMask, but MetaMask itself can't sign for Yin, and neither can 
 
 ## Install it in your browser
 
-1. Run `wallet/build.sh` in Yin's folder, or take the folder `build/extension` from somebody who did.
+1. Get `yin-wallet-extension.zip` from the [downloads](https://github.com/benispresence/yin/releases/latest), and unpack it into a folder that stays.
 2. Open `chrome://extensions` and switch on developer mode.
-3. Choose "Load unpacked" and take the folder `build/extension`.
+3. Choose "Load unpacked" and take that folder.
 
-It needs Chrome, Brave or Edge from version 123 on. It is in no store yet.
+It needs Chrome, Brave or Edge from version 123 on. It is in no store yet, so it doesn't update itself: put a new version into the same folder and press the round arrow at `chrome://extensions`.
 
 ## Install it on Android
 
-1. Run `android/build.sh` in Yin's folder. It makes the file `build/yin-wallet.apk`.
-2. Bring the file to your phone and open it.
+1. On the phone, get `yin-wallet.apk` from the [downloads](https://github.com/benispresence/yin/releases/latest).
+2. Open it. Android asks whether your browser may install apps: allow it for this once.
 
 It needs Android 11 or newer.
 
