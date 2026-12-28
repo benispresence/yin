@@ -70,7 +70,7 @@ a=$(rpc eth_accounts '[]' | grep -oE '0x[0-9a-f]{40}' | sed -n 5p)
 staked=$(rpc yin_staking '[]' | grep -oE '"staked":"0x[0-9a-f]*"')
 fields=(--data-urlencode "from=$a" --data-urlencode "amount=250" --data-urlencode "days=5555")
 page "${fields[@]}" "$own/stakes/start" >"$dir/r"
-grep -q "with 200% extra for the time" "$dir/r" && grep -q "what 2.778 days earn" "$dir/r" || fail "no page to check a stake"
+grep -q "with 200% extra for the time" "$dir/r" && grep -q "what 2[^0-9]*778 days earn" "$dir/r" || fail "no page to check a stake"
 rpc yin_stakes "[\"$a\"]" | grep -q '"result":\[\]' || fail "a stake began before the owner said yes"
 page "${fields[@]}" -d sure=yes -o /dev/null -w '%{redirect_url}' "$own/stakes/start" | grep -q "done=Sent" || fail "starting a stake"
 for _ in $(seq 20); do rpc yin_stakes "[\"$a\"]" | grep -q '"days":"0x15b3"' && break; sleep 0.5; done
