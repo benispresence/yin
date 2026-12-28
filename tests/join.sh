@@ -19,7 +19,7 @@ case $file in
 *.tar.gz) tar -xzf "$file" ;;
 *) if [ "$(uname)" = Darwin ]; then unzip -q "$file"; else /c/Windows/System32/tar.exe -x -f "$file"; fi ;;
 esac
-yin=$(ls "$dir"/yin-*/yin "$dir"/yin-*/yin.exe 2>/dev/null | head -n 1)
+for yin in "$dir"/yin-*/yin "$dir"/yin-*/yin.exe; do [ -f "$yin" ] && break; done
 "$yin" run --data "$dir/data" --rpc 127.0.0.1:18651 --p2p 127.0.0.1:31651 --router off --ipfs off >log 2>&1 &
 pid=$!
 for _ in $(seq 60); do
