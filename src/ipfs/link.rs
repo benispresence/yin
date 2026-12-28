@@ -10,7 +10,7 @@ use crate::account::H256;
 use crate::crypto::chacha;
 use crate::crypto::curve25519::{ed25519_check, ed25519_public, ed25519_sign, x25519, x25519_public};
 use crate::crypto::sha2::{hmac_sha256, sha256};
-use crate::keys;
+use crate::os;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -234,7 +234,7 @@ impl Link {
                 }
             }
         }
-        let secret = keys::random().ok()?;
+        let secret = os::random().ok()?;
         let public = x25519_public(&secret);
         let mut g = Greeting::new();
         let (id, theirs) = if calls {

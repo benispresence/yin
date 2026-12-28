@@ -39,6 +39,7 @@ mod nft;
 #[cfg(test)]
 mod nft_tests;
 mod node;
+mod os;
 mod p2p;
 mod phrase;
 mod pool;
@@ -242,7 +243,7 @@ fn run(mut o: Options) -> Result<(), String> {
     if !accounts.is_empty() && !here {
         return Err(String::from("--account would let others on the network spend: keep --rpc on 127.0.0.1"));
     }
-    let name = |path: &str| String::from(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".key"));
+    let name = |path: &str| String::from(path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".key"));
     let mut unlocked = Vec::new();
     for f in &accounts {
         unlocked.push(Owned { signer: Signer::open(f)?, name: name(f), open: true });
@@ -283,8 +284,13 @@ fn run(mut o: Options) -> Result<(), String> {
         None => return Err(String::from("a validator needs --fees ADDRESS")),
     };
 
-    let rpc_listener = TcpListener::bind(rpc_at.as_str()).map_err(|e| format!("can't listen on {}: {}", rpc_at, e))?;
-    let p2p_listener = TcpListener::bind(p2p_at.as_str()).map_err(|e| format!("can't listen on {}: {}", p2p_at, e))?;
+    let listen = |at: &str| {
+        TcpListener::bind(at).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => format!("can't listen on {}: the port is in use. Maybe Yin already runs in another window", at),
+            _ => format!("can't listen on {}: {}", at, e),
+        })
+    };
+    let (rpc_listener, p2p_listener) = (listen(&rpc_at)?, listen(&p2p_at)?);
     let port = p2p_listener.local_addr().map_or(0, |a| a.port());
     let ask_router = ask_router && p2p_listener.local_addr().is_ok_and(|a| !a.ip().is_loopback());
     let mut chain = chain::Chain::new(config.clone(), archive);
@@ -296,7 +302,7 @@ fn run(mut o: Options) -> Result<(), String> {
         term::fact(&format!("loaded blocks up to {}", height), "Blocks", &format!("{}, in {}", height, d));
     }
     let mut id = [0u8; 8];
-    id.copy_from_slice(&keys::random().map_err(|e| format!("no randomness: {}", e))?[..8]);
+    id.copy_from_slice(&os::random().map_err(|e| format!("no randomness: {}", e))?[..8]);
     if dev {
         for i in 0..config.alloc.len() {
             let signer = Signer::from_seed(config::dev_account_seed(i), Profile::Standard);
@@ -415,7 +421,7 @@ fn key(mut o: Options) -> Result<(), String> {
     let command: Vec<&str> = o.args.iter().map(|a| a.as_str()).collect();
     match command[..] {
         ["new", path] => {
-            let seed = keys::random().map_err(|e| format!("no randomness: {}", e))?;
+            let seed = os::random().map_err(|e| format!("no randomness: {}", e))?;
             let profile = if validator { Profile::Automated } else { Profile::Standard };
             show(&Signer::create(path, seed, profile)?);
             term::note("Keep one copy in use only: the file counts signatures, and two copies would lose count.");

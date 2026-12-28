@@ -17,7 +17,7 @@ use crate::account::H256;
 use crate::chain::now;
 use crate::cid::{self, Codec};
 use crate::crypto::sha2::sha256;
-use crate::keys;
+use crate::os;
 use crate::node::Node;
 use crate::p2p::is_public;
 use link::{Link, Me};
@@ -468,7 +468,7 @@ pub fn seed(dir: &Option<String>) -> [u8; 32] {
     if let Some(s) = old.and_then(|b| b.try_into().ok()) {
         return s;
     }
-    let new = keys::random().unwrap_or([0; 32]);
+    let new = os::random().unwrap_or([0; 32]);
     if let Some(p) = place {
         let _ = std::fs::write(p, crate::hex::encode0x(&new));
     }

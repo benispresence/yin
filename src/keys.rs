@@ -11,9 +11,8 @@ use crate::json;
 use crate::trie::H256;
 use crate::account::{address_of, Address};
 use crate::tx::Tx;
-use crate::{hex, rules, stake, wallet};
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use crate::{hex, os, rules, stake, wallet};
+use std::io::Write;
 
 pub struct Signer {
     path: Option<String>,
@@ -38,12 +37,6 @@ pub fn sign_tx(tx: &mut Tx, keys: &mut [&mut Signer]) -> Result<Tx, String> {
         signatures.push(key.sign(&hash)?);
     }
     wallet::attach(tx, &signatures)
-}
-
-pub fn random() -> std::io::Result<[u8; 32]> {
-    let mut out = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut out)?;
-    Ok(out)
 }
 
 fn threads() -> usize {
@@ -151,7 +144,7 @@ impl Signer {
         ]);
         let fresh = format!("{}.new", path);
         let write = || -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&fresh)?;
+            let mut f = os::private(&fresh)?;
             f.write_all(file.show().as_bytes())?;
             f.sync_all()?;
             std::fs::rename(&fresh, path)

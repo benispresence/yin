@@ -5,7 +5,20 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 yin=${YIN:-target/release/yin}
-if [ ! -x "$yin" ]; then
+script=scripts/terminal-font.js
+font=src/ui/fonts/DepartureMono-Regular.otf
+if [ -x ./yin ]; then
+    # This is a download, not the source. The next one has another folder, so what
+    # is yours goes to one that stays.
+    yin=./yin script=look/terminal-font.js font=look/DepartureMono-Regular.otf
+    case " $* " in
+    *" --data "* | *" --dev "*) ;;
+    *)
+        set -- --data "$HOME/Yin" "$@"
+        echo "Your keys and the chain are in $HOME/Yin. Keep a copy of the keys."
+        ;;
+    esac
+elif [ ! -x "$yin" ]; then
     echo "Building Yin. This takes a minute, and only the first time."
     command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
     if ! command -v cargo >/dev/null; then
@@ -20,8 +33,8 @@ if [ "$(uname)" = Darwin ]; then show=open; else show=xdg-open; fi
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     export CLICOLOR_FORCE=1
     if [ "${TERM_PROGRAM:-}" = Apple_Terminal ] && [ "${YIN_LOOK:-}" != plain ]; then
-        font() { osascript -l JavaScript scripts/terminal-font.js "$(tty)" "$@" 2>/dev/null || true; }
-        before=$(font "$PWD/src/ui/fonts/DepartureMono-Regular.otf")
+        font() { osascript -l JavaScript "$script" "$(tty)" "$@" 2>/dev/null || true; }
+        before=$(font "$PWD/$font")
         # shellcheck disable=SC2064,SC2086
         trap "printf '\\033]110\\a\\033]111\\a\\033]112\\a'; ${before:+font $before}" EXIT
         printf '\033]10;#f3f9fc\a\033]11;#050b14\a\033]12;#fa298f\a\033[2J\033[H'
@@ -36,7 +49,4 @@ control='(http://[^[:space:]]+/ui/[0-9a-f]+)'
         opened=yes
         "${BROWSER:-$show}" "${BASH_REMATCH[1]}" >/dev/null 2>&1 || echo "Open that address in your browser."
     fi
-    case $line in
-    *"in use"*) echo "Yin seems to run already, maybe in another window." ;;
-    esac
 done

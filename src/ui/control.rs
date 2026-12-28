@@ -4,12 +4,12 @@ use super::{explorer, meme, names, nfts, pools, stakes, swap, validating, Fields
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
 use crate::html::{about, ago, count, parse_units, units, Html};
-use crate::keys::{self, Signer};
+use crate::keys::Signer;
 use crate::look::icon;
 use crate::node::{self, spawn, Node, Owned, Running};
 use crate::router::Door;
 use crate::u256::U256;
-use crate::{hex, json, rpc, settings, term};
+use crate::{hex, json, os, rpc, settings, term};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -258,7 +258,7 @@ fn key_path(node: &Node, name: &str) -> Result<Option<String>, String> {
 }
 
 fn make_key(node: &Node, name: &str, profile: Profile) -> Result<Signer, String> {
-    let seed = keys::random().map_err(|e| format!("No randomness: {}", e))?;
+    let seed = os::random().map_err(|e| format!("No randomness: {}", e))?;
     match key_path(node, name)? {
         Some(path) => Signer::create(&path, seed, profile),
         None => Ok(Signer::from_seed(seed, profile)),
@@ -282,7 +282,7 @@ fn new_account(v: &View, q: &Fields) -> Result<String, String> {
 
 /// The name that a key file gets when it is opened.
 fn file_name(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     String::from(name.strip_suffix(".key").unwrap_or(name))
 }
 

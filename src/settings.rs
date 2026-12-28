@@ -5,9 +5,8 @@
 use crate::json::{self, object, quantity, text, Json};
 use crate::keys::Signer;
 use crate::node::{self, Node, Owned, Running};
-use crate::{hex, keys};
+use crate::{hex, os};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -22,7 +21,7 @@ pub fn secret(saved: Option<&Json>) -> Result<String, String> {
             return Ok(String::from(s));
         }
     }
-    Ok(hex::encode(&keys::random().map_err(|e| format!("no randomness: {}", e))?[..16]))
+    Ok(hex::encode(&os::random().map_err(|e| format!("no randomness: {}", e))?[..16]))
 }
 
 /// Saves how the node runs now. A node that keeps nothing has nowhere to.
@@ -54,7 +53,7 @@ pub fn save(node: &Node) -> Result<(), String> {
     ]);
     let (path, fresh) = (format!("{}/node.json", dir), format!("{}/node.json.new", dir));
     let write = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&fresh)?;
+        let mut f = os::private(&fresh)?;
         f.write_all(file.show().as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&fresh, &path)
