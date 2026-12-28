@@ -247,7 +247,7 @@ another network.
 
 | | Default |
 |---|---|
-| Chain ID | 946, which was free on chainid.network in December 2026 |
+| Chain ID | 496, a perfect number. It was free on chainid.network in December 2026 |
 | Genesis | 2027-01-01 00:00 UTC. No block can be mined before it |
 | Block time | 12 seconds |
 | New coins | At most 3.69% a year: a third each for miners, validators and stakes, once half of the blocks are staked. Base fees are burned |

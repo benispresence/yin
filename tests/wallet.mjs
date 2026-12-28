@@ -58,10 +58,10 @@ let store = out.save;
 const me = store.accounts[0].address;
 const session = out.session;
 const history = { transactions: [{ hash: "0x" + "11".repeat(32), blockNumber: "0x5", timestamp: hex(now - 50), from: other, to: me, value: hex(3e18), nonce: "0x0", status: "0x1", hasData: false, transfers: [] }], next: null };
-check(reply(out.rpc, "0x3b2", "0x7", hex(3e18), history).view.html.includes("+3 YIN"), "the balance and the history");
+check(reply(out.rpc, "0x1f0", "0x7", hex(3e18), history).view.html.includes("+3 YIN"), "the balance and the history");
 press("go", "send");
 out = press("send", "", { to: other, amount: "1.25" });
-out = reply(out.rpc, "0x3b2", "0x5208", "0x1", "0x3b9aca00", "0x0", hex(3e18), "0x0", "0x");
+out = reply(out.rpc, "0x1f0", "0x5208", "0x1", "0x3b9aca00", "0x0", hex(3e18), "0x0", "0x");
 check(out.view.html.includes('data-do="sign"'), "the review");
 check(press("sign").locked === "sign", "signing waits for its turn");
 out = tell({ type: "locked", store });
@@ -73,7 +73,7 @@ check(reply(out.rpc, store.sent[0].hash).view.html.includes("Waiting"), "it is o
 // Stakes: the list, starting one and ending one
 const stake = { id: "0x7", owner: me, amount: hex(5e18), days: "0x16c", shares: hex(6e18), firstDay: "0x1", endDay: "0x16d", endTime: hex(1831507200), state: "active", payout: hex(1e16), penalty: hex(6e18), value: "0x0" };
 out = press("go", "stakes");
-check(reply(out.rpc, "0x3b2", "0x8", hex(2e18), history, [stake]).view.html.includes("Until 2028-01-15"), "the stake is in the list");
+check(reply(out.rpc, "0x1f0", "0x8", hex(2e18), history, [stake]).view.html.includes("Until 2028-01-15"), "the stake is in the list");
 // The wiki opens over the stakes, and goes back to them in as many steps
 check(press("go", "wiki:stake").view.html.includes("Why longer always wins"), "the wiki explains stakes");
 check(press("go", "wiki:lend").view.html.includes('data-value="wiki:stake"'), "a topic leads to others");
@@ -86,18 +86,18 @@ check(press("stake", "", { amount: "1", days: "5556" }).view.html.includes("1 to
 out = press("stake", "", { amount: "1", days: "5555" });
 check(JSON.parse(out.rpc.body).at(-1).method === "yin_quoteStake", "the node says what a stake gets");
 const terms = { shares: hex(3e18), bonusBps: "0x4e20", firstDay: "0x1", endDay: "0x15b4", endTime: hex(2278713600), dayPayout: hex(1e15), penaltyDays: "0xada" };
-out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", terms);
+out = reply(out.rpc, "0x1f0", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", terms);
 check(["200% extra", "2042-03-18", "0.001 YIN a day", 'data-do="sign"'].every((t) => out.view.html.includes(t)), "what a new stake means");
 press("go", "stakes");
 out = press("unstake", "7");
-out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", [stake]);
+out = reply(out.rpc, "0x1f0", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(2e18), "0x1", "0x6001", [stake]);
 check(out.view.html.includes("5 YIN less than you staked") && out.view.html.includes('data-do="sign"'), "ending early warns");
 // Validating with a stake: lending it, what it earns, leaving, and the bond
-const quote = (rpc, ...more) => reply(rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x1", "0x6001", ...more);
+const quote = (rpc, ...more) => reply(rpc, "0x1f0", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x1", "0x6001", ...more);
 const staking = "0x" + "946".padStart(40, "0");
 const own = (bonds, more = {}) => {
   out = press("go", "stakes");
-  return reply(out.rpc, "0x3b2", "0x8", hex(9e18), history, [{ ...stake, ...more }], bonds).view.html;
+  return reply(out.rpc, "0x1f0", "0x8", hex(9e18), history, [{ ...stake, ...more }], bonds).view.html;
 };
 const called = () => JSON.parse(out.rpc.body)[1].params[0];
 own([]);
@@ -132,11 +132,11 @@ press("give", "7");
 check(press("hand", "", { to: me }).view.html.includes("your own address"), "nobody gives a stake to themselves");
 out = press("hand", "", { to: other });
 check(called().data === "0x23b872dd" + [me, other, "7"].map((x) => x.replace("0x", "").padStart(64, "0")).join(""), "the call that gives it away");
-out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x0", "0x", [stake]);
+out = reply(out.rpc, "0x1f0", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(9e18), "0x0", "0x", [stake]);
 check(["owns the coins", other, "never sent anything"].every((t) => out.view.html.includes(t)), "giving it away warns, and names who gets it");
 out = press("go", "home");
 const did = (to, name) => ({ hash: "0x" + "44".repeat(32), blockNumber: "0x6", timestamp: hex(now - 9), from: me, to, value: "0x0", nonce: "0x3", status: "0x1", hasData: true, function: name, transfers: [] });
-html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(staking, "0x379607f5"), did(staking.replace("946", "947"), "0x23b872dd")], next: null }).view.html;
+html = reply(out.rpc, "0x1f0", "0x9", hex(3e18), { transactions: [did(staking, "0x379607f5"), did(staking.replace("946", "947"), "0x23b872dd")], next: null }).view.html;
 check(html.includes("Collected from blocks") && html.includes("Gave a stake away"), "the history names them");
 // Swaps: the wallet makes the calls itself, and checks what the node says
 const w32 = (x) => x.replace("0x", "").padStart(64, "0");
@@ -146,11 +146,11 @@ check(press("go", "swap").view.html.includes("First add the token"), "there is n
 press("go", "token");
 const symbol = (s) => "0x" + w32("20") + w32(hex(s.length)) + Buffer.from(s).toString("hex").padEnd(64, "0");
 out = press("token", "", { address: gold });
-check(reply(out.rpc, "0x3b2", symbol("W-YIN"), "0x" + w32("12")).view.html.includes("Added not-YIN"), "a token can't pass for YIN");
+check(reply(out.rpc, "0x1f0", symbol("W-YIN"), "0x" + w32("12")).view.html.includes("Added not-YIN"), "a token can't pass for YIN");
 press("hide", gold);
 press("go", "token");
 out = press("token", "", { address: gold });
-store = reply(out.rpc, "0x3b2", symbol("GOLD"), "0x" + w32("6")).save;
+store = reply(out.rpc, "0x1f0", symbol("GOLD"), "0x" + w32("6")).save;
 const zero = "0x" + "0".repeat(40);
 // The price shows while the owner types
 html = press("go", "swap").view.html;
@@ -159,12 +159,12 @@ check(html.includes('data-value="get:' + gold), "tokens to choose from");
 out = press("swapping", "", { give: zero, get: gold, amount: "1.5" });
 let asks = JSON.parse(out.rpc.body);
 check(asks[1].method === "yin_quoteSwap" && asks[1].params[2] === hex(15e17) && asks[1].params.length === 3, "asking for a price tells the node nothing about the account");
-html = reply(out.rpc, "0x3b2", { got: hex(3e6), impactBps: "0x190", burned: [{ token: "0x" + "949".padStart(40, "0"), amount: hex(1e15) }] }).view.html;
+html = reply(out.rpc, "0x1f0", { got: hex(3e6), impactBps: "0x190", burned: [{ token: "0x" + "949".padStart(40, "0"), amount: hex(1e15) }] }).view.html;
 check([">3</output>", "1 GOLD = 0.5 YIN", "Burns 0.001 YIN", "4% worse", ">Review swap<"].every((t) => html.includes(t)), "the price of a swap");
 out = press("flip");
 asks = JSON.parse(out.rpc.body)[1].params;
 check(asks[0] === gold && asks[1] === "YIN" && asks[2] === hex(15e5), "the other way round, the amount stays");
-check(reply(out.rpc, "0x3b2", null).view.html.includes("not complete"), "an answer without a price");
+check(reply(out.rpc, "0x1f0", null).view.html.includes("not complete"), "an answer without a price");
 check(press("swapping", "", { give: gold, get: zero, amount: "x" }).view.html.includes(">Enter an amount<"), "no price for what isn't a number");
 check(press("pick", "give:" + zero).view.html.includes(`name="get" value="${gold}"`), "choosing the other side's token turns them around");
 out = press("part", "50");
@@ -181,7 +181,7 @@ const swapped = (give, get, amount, answer) => {
   out = press("swap", "", { give, get, amount });
   const asked = JSON.parse(out.rpc.body)[1];
   check(asked.method === "yin_quoteSwap" && asked.params[4] === me, "the node finds the way");
-  out = reply(out.rpc, "0x3b2", answer, "0x1", "0x3b9aca00", "0x4", hex(9e18), "0x1", "0x6001");
+  out = reply(out.rpc, "0x1f0", answer, "0x1", "0x3b9aca00", "0x4", hex(9e18), "0x1", "0x6001");
   return out.view.html;
 };
 const route = { got: hex(2e6), impactBps: "0x15e", parts: [{ amount: hex(1e18), path: way(wrapped, gold, 0) }, { amount: hex(5e17), path: way(wrapped, gold, 3000) }], allowance: null, gas: ["0x60000"], problem: null };
@@ -218,7 +218,7 @@ for (const [lie, why] of [
 ]) check(((h) => h.includes(why) && !h.includes('data-do="sign"'))(swapped(gold, zero, "1.5", lie)), `no signature: ${why}`);
 out = press("go", "home");
 const trade = { ...did(exchange, "0x1928da04"), value: hex(1e18), transfers: [{ token: gold, from: exchange, to: me, amount: hex(3e6), unique: false }] };
-html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [trade], next: null }, "0x" + w32("0")).view.html;
+html = reply(out.rpc, "0x1f0", "0x9", hex(3e18), { transactions: [trade], next: null }, "0x" + w32("0")).view.html;
 check(html.includes("Swapped") && html.includes("+3 GOLD"), "the history names a swap");
 // Memes: the battle, their pictures, committing YIN and taking it back
 const memes = "0x" + "94f".padStart(40, "0");
@@ -236,23 +236,23 @@ const battle = (list, open = 0) => ({ round: "0x4", roundEnd: hex(now + 90000), 
 out = press("go", "memes");
 const asked2 = asks4(out.rpcs, "yin_memes");
 check(JSON.parse(asked2.body).filter((q) => q.method === "yin_memes").map((q) => q.params[0]).join() === "battle,mine", "the wallet asks for the battle and for the owner's memes");
-out = reply(asked2, "0x3b2", battle([honk, { ...honk, id: "0x4", image: null, total: "junk" }]), battle([honk]));
+out = reply(asked2, "0x1f0", battle([honk, { ...honk, id: "0x4", image: null, total: "junk" }]), battle([honk]));
 html = out.view.html;
 check(["Round 4", "Launches in 1 d", "Harbour &lt;b&gt;Goose", ">3 YIN<", ">1 YIN<", "Yours"].every((t) => html.includes(t)), "the battle, with every name escaped");
 check(!html.includes("<img"), "no picture before it came");
 const wants = asks4(out.rpcs, "yin_getImage");
 check(JSON.parse(wants.body)[1].params[0] === cid, "the picture is asked for by its hash");
-check(!reply(wants, "0x3b2", "0x" + Buffer.concat([png, Buffer.from("x")]).toString("hex")).picture, "a file with another hash is not shown");
+check(!reply(wants, "0x1f0", "0x" + Buffer.concat([png, Buffer.from("x")]).toString("hex")).picture, "a file with another hash is not shown");
 now += 61;
 out = press("go", "memes");
 const second = asks4(out.rpcs, "yin_getImage");
-reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([honk]), battle([honk], now + 100));
-out = reply(second, "0x3b2", "0x" + png.toString("hex"));
+reply(asks4(out.rpcs, "yin_memes"), "0x1f0", battle([honk]), battle([honk], now + 100));
+out = reply(second, "0x1f0", "0x" + png.toString("hex"));
 check(out.picture.cid === cid && out.picture.kind === "image/png", "the right file is shown, with its own kind");
 check(press("go", "memes").view.html.includes(`data-cid="${cid}"`), "the picture is in the list");
 const open = (until) => {
   out = press("meme", "3");
-  return reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([honk], until), battle([honk], until), { ...honk, roundEnd: "0x1", openUntil: "0x0" }).view.html;
+  return reply(asks4(out.rpcs, "yin_memes"), "0x1f0", battle([honk], until), battle([honk], until), { ...honk, roundEnd: "0x1", openUntil: "0x0" }).view.html;
 };
 html = open(0);
 check(/166.?666.?666/.test(html), "what the owner would get");
@@ -277,7 +277,7 @@ check(out.view.html.includes("+1 YIN") && out.view.html.includes("number 3"), "w
 html = (() => {
   out = press("meme", "3");
   const done = { ...honk, launched: "0x5", round: "0x3" };
-  return reply(asks4(out.rpcs, "yin_memes"), "0x3b2", battle([]), battle([done]), done).view.html;
+  return reply(asks4(out.rpcs, "yin_memes"), "0x1f0", battle([]), battle([done]), done).view.html;
 })();
 check(html.includes('data-do="keep"') && !html.includes('data-do="commit"'), "a launched meme takes no YIN");
 out = press("keep");
@@ -285,7 +285,7 @@ check(out.save.tokens.some((t) => t.symbol === "HONK" && t.address === honk.toke
 store = out.save;
 for (const junk of ["", "-1", "99999999999999999999999"]) press("meme", junk);
 out = press("go", "home");
-html = reply(out.rpc, "0x3b2", "0x9", hex(3e18), { transactions: [did(memes, backCall), did(registry, "0xaa054240")], next: null }).view.html;
+html = reply(out.rpc, "0x1f0", "0x9", hex(3e18), { transactions: [did(memes, backCall), did(registry, "0xaa054240")], next: null }).view.html;
 check(html.includes("Took YIN back from a meme") && html.includes("picture"), "the history names both");
 press("hide", honk.token);
 press("account");
@@ -311,7 +311,7 @@ check(ask("eth_accounts").answer.result[0] === me, "the account after permission
 check(ask("eth_sendTransaction", [{ from: other, to: me }]).answer.error.code === 4100, "no other account");
 const wish = ask("eth_sendTransaction", [{ from: me, to: other, value: "0x5", data: "0xa9059cbb" + "00".repeat(64) }]).ask;
 out = tell({ type: "start", role: "ask", store, session, ask: wish });
-out = reply(out.rpc, "0x3b2", "0x5208", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", "0x" + "20".padStart(64, "0") + "4".padStart(64, "0") + "4a414445".padEnd(64, "0"), hex(6).slice(2).padStart(66, "0x" + "0".repeat(64)));
+out = reply(out.rpc, "0x1f0", "0x5208", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", "0x" + "20".padStart(64, "0") + "4".padStart(64, "0") + "4a414445".padEnd(64, "0"), hex(6).slice(2).padStart(66, "0x" + "0".repeat(64)));
 check(out.view.html.includes(origin), "the window names the website");
 press("sign");
 out = tell({ type: "locked", store });
@@ -319,7 +319,7 @@ check(Number(out.save.accounts[0].used) === Number(store.accounts[0].used) + 1, 
 check(reply(out.rpc, "0x" + "22".repeat(32)).answer.result.startsWith("0x"), "the website gets the hash");
 // A website that wants a stake: the owner sees what it means.
 out = tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to: "0x" + "947".padStart(40, "0"), value: hex(1e18), data: "0x675592ba" + "15b3".padStart(64, "0") }] } });
-out = reply(out.rpc, "0x3b2", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", null, null, terms);
+out = reply(out.rpc, "0x1f0", "0x30000", "0x1", "0x3b9aca00", "0x1", hex(3e18), "0x1", "0x6001", null, null, terms);
 check(out.view.html.includes("Locked for") && out.view.html.includes("take part of your coins"), "a website's stake is explained");
 // Websites can also want to lend it, take it, or begin a validator with it.
 const want2 = (to, data, value = "0x0") => tell({ type: "start", role: "ask", store, session, ask: { ...wish, params: [{ from: me, to, value, data }] } });
@@ -350,6 +350,14 @@ check(out.view.html.includes(cid) && out.view.html.includes("1 YIN burns"), "a w
 // Numbers that don't fit must not stop it either.
 for (const [to, data] of [[time, "0x23b872dd" + "ff".repeat(96)], [staking, "0x79e66b46" + "ff".repeat(64)], [time, "0x675592ba" + "ff".repeat(32)], [time, "0x23b872dd" + "00".repeat(33)]]) quote(want2(to, data).rpc, null, null);
 // What nobody should send must not stop the wallet.
+// A wallet from before the main network got its ID, which was 946 until then
+const former = { ...store, networks: [{ name: "Yin", chain: "0x3b2", url: "http://127.0.0.1:8545" }], network: "0x0" };
+tell({ type: "start", role: "tab", store: former });
+press("unlock", "", { password });
+tell({ type: "opened", for: "unlock", text: secret });
+html = press("go", "networks").view.html;
+check(html.includes("Chain ID 496,") && !html.includes("946"), "an older wallet finds the main network");
+
 for (const junk of [{}, { type: "http", id: 99, body: "[" }, { type: "do", name: "sign" }, { type: "provider" }, { type: "later", name: "first" }]) tell(junk);
 
 const [input, want] = [events, answers].map((l) => l.join("\n") + "\n");

@@ -48,7 +48,7 @@ It signs transactions, but no free texts: `personal_sign` and `eth_signTypedData
 
 | | Chain ID | RPC |
 |---|---|---|
-| Main | 946 | `http://127.0.0.1:8545` |
+| Main | 496 | `http://127.0.0.1:8545` |
 | Practice | 94646 | `http://127.0.0.1:8545` |
 
 ## Burn YIN in your contract

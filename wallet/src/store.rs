@@ -93,7 +93,7 @@ impl Store {
             has_phrase: false,
             accounts: Vec::new(),
             selected: 0,
-            networks: vec![network("Yin", 946), network("Yin dev", 94646)],
+            networks: vec![network("Yin", 496), network("Yin dev", 94646)],
             network: 0,
             tokens: Vec::new(),
             sites: Vec::new(),
@@ -123,7 +123,9 @@ impl Store {
             })
         });
         let networks = list(v, "networks", |n| {
-            Some(Network { name: string(n, "name")?, chain: n.get("chain")?.u64()?, url: string(n, "url")? })
+            // Before its launch, the main network had another ID, which older wallets saved.
+            let chain = n.get("chain")?.u64().map(|c| if c == 946 { 496 } else { c })?;
+            Some(Network { name: string(n, "name")?, chain, url: string(n, "url")? })
         });
         if !networks.is_empty() {
             out.networks = networks;

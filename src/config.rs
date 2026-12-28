@@ -62,7 +62,8 @@ impl Config {
     pub fn mainnet() -> Config {
         Config {
             name: String::from("mainnet"),
-            chain_id: 946,
+            // A perfect number: 1 + 2 + 4 + 8 + 16 + 31 + 62 + 124 + 248
+            chain_id: 496,
             genesis_time: 1_798_761_600, // 2027-01-01T00:00:00Z
             slot: 12,
             day: 86_400,
