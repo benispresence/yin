@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const RELEASE: &str = "0.1.0";
-pub const VERSION: &str = "Yin/v0.1.0";
+const RELEASE: &str = "0.1.1";
+pub const VERSION: &str = "Yin/v0.1.1";
 const MAX_BODY: usize = 5 << 20;
 const MAX_HEAD: usize = 16 << 10;
 const MAX_CONNECTIONS: usize = 256;

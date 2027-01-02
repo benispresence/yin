@@ -3,7 +3,7 @@
 # makes programs for x86-64 Linux, so rustc makes the WebAssembly.
 [package]
 name = "yin-wallet"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "LGPL-3.0-or-later"
 description = "The wallet of the Yin blockchain"

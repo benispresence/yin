@@ -2,7 +2,7 @@
 # builds the same sources with rustc, as a second, independent compiler.
 [package]
 name = "yin"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "LGPL-3.0-or-later"
 description = "Yin: an Ethereum-compatible chain with hybrid proof of work / proof of stake and post-quantum signatures"

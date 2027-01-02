@@ -1,7 +1,7 @@
 // Creates a meme with a picture on the node's page, signs it in the browser
-// extension, commits more YIN in the wallet, and takes it back once another meme
-// has launched. It runs like tests/extension.mjs, on a node of its own that has
-// short rounds:
+// extension, replaces the picture, commits more YIN in the wallet, and takes it
+// back once another meme has launched. It runs like tests/extension.mjs, on a node
+// of its own that has short rounds:
 //   yin run --dev --slot 1 --day 4
 import path from "node:path";
 import { check, browser, fill, keep, mined, node, play, popup, press, ready, rpc, shows, text, until, watch } from "./browser.mjs";
@@ -46,9 +46,27 @@ await play(async () => {
   await m.bringToFront();
   await until(() => m.evaluate(() => /Tortoise Bank is in the battle/.test(document.querySelector(".news")?.innerText ?? "")), "the meme in the battle", 40);
   await keep(m, "page-meme-made");
-  await m.close();
   const mine = async () => (await rpc("yin_memes", "mine", me)).memes;
-  check((await mine())[0].image === `ipfs://${kept.replace("ipfs://", "")}`, "its picture is in the registry");
+  const first = (await mine())[0];
+  check(first.image === `ipfs://${kept.replace("ipfs://", "")}`, "its picture is in the registry");
+  // Another picture, until the launch. Nobody has done that here yet, so the contract for it comes first.
+  await m.goto(new URL(`/meme/picture?token=${first.token}`, node).href);
+  await until(() => m.$eval("button.main", (e) => e.textContent === "Choose a picture"), "the page for another picture");
+  await (await m.$("input[type=file]")).uploadFile(path.join(import.meta.dirname, "../wallet/extension/icons/128.png"));
+  await says("Set the picture");
+  await keep(m, "page-picture");
+  [w] = await popup(() => m.click("button.main"));
+  await shows(w, "the contract for new pictures of memes");
+  await keep(w, "picture-contract");
+  const contract = w;
+  [w] = await popup(() => press(contract, "sign").catch(() => {}));
+  await shows(w, "Tortoise Bank");
+  await shows(w, "You can change the picture until the meme launches");
+  await keep(w, "picture-ask");
+  await press(w, "sign").catch(() => {});
+  await until(async () => (await mine())[0].image !== first.image, "the other picture", 40);
+  check((await rpc("yin_image", first.token)).isFinal === false, "its creator replaces the picture with the wallet, before the launch");
+  await m.close();
   // Seen and backed in the wallet itself
   await p.bringToFront();
   await press(p, "go", "memes");
