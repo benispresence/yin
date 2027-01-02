@@ -23,7 +23,7 @@ use crate::html::{self, Html};
 use crate::node::Node;
 use crate::look::{icon, MARK};
 use crate::state::World;
-use crate::{chain, goods, hex, nft};
+use crate::{chain, goods, hex, images, nft};
 use std::sync::Arc;
 
 const CSS: &str = include_str!("base.css");
@@ -107,7 +107,7 @@ fn in_parts(node: &Node, body: &[u8]) -> Fields {
         if !about.contains("; filename=\"") {
             out.0.push((String::from(name), String::from_utf8_lossy(what).into_owned()));
         } else if !what.is_empty() {
-            let kept = node.images.lock().unwrap().offer(what.to_vec(), chain::now());
+            let kept = images::offer(node, what.to_vec());
             match kept {
                 Ok(file) => out.set("image", &crate::cid::show(&file)),
                 Err(why) => out.set("wrong-picture", why),
@@ -201,6 +201,7 @@ impl<'a> View<'a> {
             "ca11bde05977b3631167028862be2a173976ca11" => "Multicall3",
             "4e59b44847b379578588920ca78fbf26c0b4956c" => "CREATE2 factory",
             "81413f0cf12e9b6a49b1d0439e081c577d57ffff" => "Deadline check",
+            "fed470e68fb8ee9deb95ae7fb395417536707e87" => "New meme pictures",
             _ => return crate::names::of(&self.world, a, self.now).map(|l| format!("{}.yin", l)),
         };
         Some(String::from(known))

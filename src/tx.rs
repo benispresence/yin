@@ -10,6 +10,7 @@
 use crate::account::{Address, DEPLOY, EXPIRY_VERIFIER, H256, LEANSPHINCS_VERIFIER, MAX_TX_GAS};
 use crate::crypto::keccak::{keccak256, shake256};
 use crate::rlp::{self, Item};
+use crate::meme;
 use crate::u256::U256;
 
 pub const FRAME_TYPE: u8 = 6;
@@ -343,13 +344,15 @@ impl Tx {
     }
 
     /// The recipient, the value and the input, for tools that know only
-    /// transactions with one call. Approvals before it belong to it. No
-    /// recipient means a deployment, or that there is more than that.
+    /// transactions with one call. Approvals before it belong to it, and so does
+    /// putting the contract for new pictures of memes there. No recipient means a
+    /// deployment, or that there is more than that.
     pub fn main_call(&self) -> (Option<Address>, U256, &[u8]) {
         let calls: Vec<&Frame> = self.frames.iter().filter(|f| f.mode == MODE_SENDER).collect();
         let approves = |f: &Frame| f.data.starts_with(&APPROVE) && f.data.len() == 68 && f.value.is_zero();
+        let prepares = |f: &Frame| f.target.is_some_and(|to| meme::is_preparation(&to, &f.value, &f.data));
         match calls.split_last() {
-            Some((f, before)) if before.iter().all(|b| approves(b)) => match (f.target, f.data.first()) {
+            Some((f, before)) if before.iter().all(|b| approves(b) || prepares(b)) => match (f.target, f.data.first()) {
                 (None, Some(&DEPLOY)) => (None, f.value, &f.data[1..]),
                 (target, _) => (Some(target.unwrap_or(self.sender)), f.value, &f.data),
             },

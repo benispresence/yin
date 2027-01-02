@@ -2,7 +2,7 @@
 //! contracts/exchange do all of the trading. The node only burns what they
 //! send to the burn contract, with every block and without a transaction.
 
-use crate::account::{H256, BURN, IMAGES, POSITIONS, QUOTER, ROUTER, WYIN};
+use crate::account::{H256, BURN, POSITIONS, QUOTER, ROUTER, WYIN};
 use crate::battle;
 use crate::crypto::keccak::keccak256;
 use crate::evm::transaction::{execute, Checks};
@@ -123,7 +123,7 @@ impl Asker {
         let ask = |function: &str| self.ask(&[0; 20], at, trade::input(function, &[]), 200_000);
         let decimals = words(&ask("decimals()")?).first()?.to_u64().filter(|d| *d <= 36)? as u8;
         let symbol = crate::json::abi_text(&ask("symbol()")?)?;
-        let image = battle::image_of(self.world.get(&IMAGES), at);
+        let image = battle::picture(&self.world, at);
         Some(Token { at: *at, symbol: trade::symbol(at, &symbol), decimals, image })
     }
 

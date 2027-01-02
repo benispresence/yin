@@ -145,9 +145,9 @@ const METHODS: &[(&str, &[&str], &str)] = &[
     ("yin_liquidity", &["address"], "An account's liquidity in the exchange, and the fees that it has earned."),
     ("yin_memes", &["list?", "address?"], "The battle of the memes: when the round ends, until when YIN can be taken back, and the memes. `list` is battle for those with the most YIN, launched, newest, or mine for those that the address has committed to. Names, texts and links come from strangers."),
     ("yin_meme", &["meme", "address?"], "One meme by its number: its YIN, its token, its picture, and what an address has committed."),
-    ("yin_image", &["address"], "The picture of a token in the official registry: its path on IPFS, whether that is final, and whether this node has the file. It serves the file at /ipfs/ and its cid."),
+    ("yin_image", &["address"], "The picture of a token in the official registry: its path on IPFS, whether that is final, whether this node has the file now, and whether it keeps the file for everybody. It serves the file at /ipfs/ and its cid."),
     ("yin_getImage", &["cid", "token?"], "The bytes of a token's picture, whose SHA-256 is in the cid. With the token, the node gets the file from others if it isn't here: the answer is null until it has come."),
-    ("yin_addImage", &["data"], "Keeps a picture for a day, or for good once the registry on the chain has it: PNG, JPEG, GIF or WebP with up to 256 KB. Returns its hash for the contracts and its path on IPFS."),
+    ("yin_addImage", &["data"], "Keeps a picture for a day, or for good once the chain names it: PNG, JPEG, GIF or WebP with up to 256 KB. Needs the node's picture storage. Returns its hash for the contracts and its path on IPFS."),
     ("yin_resolveName", &["name"], "What a name such as alice.yin stands for: its address, its owner, until when it is paid, whether it is free, and what a year of it costs."),
     ("yin_names", &["address"], "The names that an account owns, and the one that it goes by."),
     ("yin_profile", &["address"], "How an account shows itself: its name, and the NFT that is its profile picture."),
@@ -1495,7 +1495,7 @@ fn liquidity(node: &Node, params: &[Json]) -> Answer {
 }
 
 fn show_meme(world: &World, c: &Contender, who: Option<&Address>) -> Vec<(&'static str, Json)> {
-    let image = battle::image_of(world.get(&IMAGES), &c.token);
+    let image = battle::picture(world, &c.token);
     let mut out = vec![
         ("id", quantity(c.id)),
         ("name", text(&c.name)),
@@ -1567,14 +1567,19 @@ fn show_file(file: &H256) -> Vec<(&'static str, Json)> {
 fn image(node: &Node, params: &[Json]) -> Answer {
     let world = node.chain.lock().unwrap().head_world().clone();
     let token = arg_address(params, 0)?;
-    let images = world.get(&IMAGES).ok_or_else(|| server("the node has no state"))?;
-    let file = match battle::image_of(Some(images), &token) {
+    world.get(&IMAGES).ok_or_else(|| server("the node has no state"))?;
+    let file = match battle::picture(&world, &token) {
         Some(f) => f,
         None => return Ok(Json::Null),
     };
+    let (id, is_here, is_kept) = {
+        let images = node.images.lock().unwrap();
+        (images.meme_of(&token), images.has(&file), images.is_listed(&file))
+    };
     let mut out = show_file(&file);
-    out.push(("isFinal", Json::Bool(battle::is_last(images, &token))));
-    out.push(("isHere", Json::Bool(node.images.lock().unwrap().has(&file))));
+    out.push(("isFinal", Json::Bool(battle::is_final(&world, &token, id))));
+    out.push(("isHere", Json::Bool(is_here)));
+    out.push(("isKept", Json::Bool(is_kept)));
     Ok(object(out))
 }
 
@@ -1591,7 +1596,7 @@ fn estimate_calls(node: &Node, params: &[Json]) -> Answer {
 
 fn add_image(node: &Node, params: &[Json]) -> Answer {
     let d = arg(params, 0).and_then(|v| v.bytes()).ok_or_else(|| invalid("expected the picture's bytes"))?;
-    let file = node.images.lock().unwrap().offer(d, now()).map_err(server)?;
+    let file = images::offer(node, d).map_err(server)?;
     Ok(object(show_file(&file)))
 }
 
@@ -2141,16 +2146,18 @@ fn file_at(node: &Node, path: &str, token: Option<Address>) -> Option<(Arc<Vec<u
     } else {
         let file = cid::read(path)?;
         let found = images.get(&file);
+        // The owner may want to keep one that is only in memory.
+        let is_settled = found.is_some() && (images.rooms().1 == 0 || images.is_listed(&file));
         drop(images);
-        match (found, token) {
-            (None, Some(t)) => {
+        match token.filter(|_| !is_settled) {
+            Some(t) => {
                 let world = node.chain.lock().unwrap().head_world().clone();
                 if !images::is_named(&world, &file, &t) {
-                    return None;
+                    return found.map(|d| (d, String::from(path)));
                 }
                 wait_for(|| node.images.lock().unwrap().picture(&file, now()))
             }
-            (found, _) => found,
+            None => found,
         }
     };
     data.map(|d| (d, String::from(path)))

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Checks that Yin's images are on IPFS, with Kubo, IPFS's own program: a file that
 # only Yin has must be found and read by a Kubo that has never heard of Yin, and
-# Yin must get an image that only a Kubo has. Everything runs in Docker, in a
+# Yin must get an image that only a Kubo has. A second node of Yin that keeps what it
+# looks at must give an image to a Kubo when the first one is gone. Everything runs in Docker, in a
 # network without a way out. It needs the images ipfs/kubo:release and
 # python:3.12-slim-bookworm, and Yin for Linux:
 #   YIN=FOLDER/yin tests/ipfs.sh
 set -euo pipefail
 yin=$(cd "$(dirname "$YIN")" && pwd)/$(basename "$YIN")
 net=yin-ipfs-test
-all="$net-k1 $net-k2 $net-y1 $net-y2"
+all="$net-k1 $net-k2 $net-k3 $net-y1 $net-y2"
 clean() { docker rm -f $all >/dev/null 2>&1 || true; docker network rm $net >/dev/null 2>&1 || true; }
 fail() { echo "FAIL: $1"; for c in $all; do echo "--- $c"; docker logs --tail 15 $c 2>&1 | cut -c1-300; done; exit 1; }
 trap clean EXIT
@@ -40,8 +41,9 @@ start_yin() {
     docker run -d --name "$net-$1" --network $net --ip "$2" --memory 768m -v "$yin":/yin:ro python:3.12-slim-bookworm \
         /yin run --dev --slot 1 --day 60 --p2p 0.0.0.0:30946 --quiet "${@:3}" >/dev/null
 }
-start_yin y1 44.7.0.4 --ipfs 44.7.0.2:4001 --threads 1
-start_yin y2 44.7.0.5 --ipfs 44.7.0.2:4001 --peer 44.7.0.4:30946 --threads 0 --run-validators none
+# Each calls the other, since a node only gives files to IPFS once somebody has reached it.
+start_yin y1 44.7.0.4 --ipfs 44.7.0.2:4001 --peer 44.7.0.5:30946 --threads 1
+start_yin y2 44.7.0.5 --ipfs 44.7.0.2:4001 --peer 44.7.0.4:30946 --threads 0 --run-validators none --share-images 5
 # Calls Yin, and makes a meme whose image has a hash.
 talk() { docker exec -i "$net-${from:-y1}" python3 - "$@"; }
 program=$(cat <<'P'
@@ -71,10 +73,10 @@ def meme(name, image):
     assert until(lambda: rpc("eth_getTransactionReceipt", sent))["status"] == "0x1"
 what = sys.argv[1]
 if what == "upload":
-    file = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 900
+    file = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 900 + "".join(sys.argv[2:]).encode()
     until(lambda: rpc("eth_blockNumber"))
     print(rpc("yin_addImage", "0x" + file.hex())["cid"], hashlib.sha256(file).hexdigest())
-    meme("from yin", hashlib.sha256(file).digest())
+    meme("from yin " + "".join(sys.argv[2:]), hashlib.sha256(file).digest())
 elif what == "wish":
     meme("from ipfs", bytes.fromhex(sys.argv[2]))
 elif what == "get":
@@ -157,3 +159,17 @@ at=$(talk collection "$own" "$folder" <<<"$program") || fail "Yin doesn't find a
 got=$(from=y2 talk show "$at/2" <<<"$program") || fail "the second Yin doesn't get a picture"
 [ "$got" = "$hash" ] || fail "the second Yin has $got instead of $hash"
 echo "ok: a Yin node shows a collection that only IPFS had"
+# Somebody looks at an image on the second Yin, which keeps it. No Kubo has ever had it.
+read -r cid hash < <(talk upload again <<<"$program") || fail "Yin takes no second image"
+got=$(from=y2 talk get "$cid" <<<"$program") || fail "the second Yin doesn't get the image"
+[ "$got" = "$hash" ] || fail "the second Yin has $got instead of $hash"
+docker rm -f "$net-y1" >/dev/null
+start_kubo k3 44.7.0.6 "ipfs bootstrap add /ip4/44.7.0.2/tcp/4001/p2p/$first"
+ready k3
+got=""
+for _ in $(seq 6); do
+    got=$(docker exec $net-k3 sh -c "timeout 15 ipfs cat $cid | sha256sum" | cut -d' ' -f1)
+    [ "$got" = "$hash" ] && break
+done
+[ "$got" = "$hash" ] || fail "IPFS gave $got instead of $hash once the first Yin was gone"
+echo "ok: a Yin node that only looked at an image gives it to IPFS once its creator's is gone"

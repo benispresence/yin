@@ -2,7 +2,7 @@
 //! time) and gives back effects (a screen, a request, something to save). It
 //! does nothing by itself, so a test can play every situation.
 
-use crate::account::{address_of, Address, H256, COLLECTIONS, IMAGES, MARKET, MAX_DAYS, MEME, NAMES, POSITIONS, PROFILES, ROUTER, STAKING, TIME, WYIN};
+use crate::account::{address_of, Address, H256, COLLECTIONS, IMAGES, MARKET, MAX_DAYS, MEME, NAMES, NEW_IMAGES, POSITIONS, PROFILES, ROUTER, STAKING, TIME, WYIN};
 use crate::crypto::keccak::keccak256;
 use crate::crypto::leansphincs::{PrivateKey, Profile};
 use crate::crypto::sha2::sha256;
@@ -1805,7 +1805,7 @@ impl App {
                 let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
                 item.what = String::from(if Swap::is_one(&function) { "Swapped" } else { "Changed liquidity" });
             }
-            if out && (to == Some(MEME) || to == Some(IMAGES)) {
+            if out && matches!(to, Some(MEME | IMAGES | NEW_IMAGES)) {
                 let function = t.get("function").and_then(|f| f.bytes()).unwrap_or_default();
                 item.what = String::from(meme::did(&function));
             }
@@ -2297,7 +2297,7 @@ impl App {
             }
             None => {}
         }
-        if let Some(Act::Commit { id, .. } | Act::TakeBack { id, .. } | Act::SetImage { id, .. }) = d.act() {
+        if let Some(Act::Commit { id, .. } | Act::TakeBack { id, .. } | Act::SetImage { id, .. } | Act::Replace { id, .. }) = d.act() {
             calls.push(call("yin_meme", vec![quantity(id), data(&me)]));
         }
         match d.good() {

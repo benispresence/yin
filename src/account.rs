@@ -35,6 +35,17 @@ pub const QUOTER: Address = native(0x4e);
 /// Where memes are proposed and launched, and the registry of tokens' images.
 pub const MEME: Address = native(0x4f);
 pub const IMAGES: Address = native(0x50);
+/// Where the creators of memes replace those before the launch. It isn't part of
+/// genesis: its code decides its address (see `meme::NEW_IMAGES_CODE`).
+pub const NEW_IMAGES: Address = [
+    0xfe, 0xd4, 0x70, 0xe6, 0x8f, 0xb8, 0xee, 0x9d, 0xeb, 0x95, 0xae, 0x7f, 0xb3, 0x95, 0x41, 0x75, 0x36, 0x70, 0x7e,
+    0x87,
+];
+/// The contract that creates others with CREATE2, as on most chains.
+pub const CREATE2_FACTORY: Address = [
+    0x4e, 0x59, 0xb4, 0x48, 0x47, 0xb3, 0x79, 0x57, 0x85, 0x88, 0x92, 0x0c, 0xa7, 0x8f, 0xbf, 0x26, 0xc0, 0xb4, 0x95,
+    0x6c,
+];
 /// Names such as alice.yin, collections of pictures, where NFTs are sold, and
 /// which picture an address shows. All collections run the code of the last one.
 pub const NAMES: Address = native(0x51);

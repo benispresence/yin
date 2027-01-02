@@ -38,8 +38,7 @@ Some routers don't allow it, or only after you have changed a setting. Then forw
 computer's firewall. The node finds out by itself that it can be reached, because others try and then pass its address on.
 The page "Network" shows it.
 
-A node that others can reach also gives the [pictures](NFT.md#where-the-pictures-are) that its owner uploaded to IPFS,
-over the same port. `--ipfs off` turns that off.
+A node that others can reach also gives the [pictures](MEME.md#pictures) that it keeps to IPFS, over the same port. `--ipfs off` turns that off.
 
 Never forward port 8545: that one is for your own programs and pages.
 
@@ -108,8 +107,10 @@ So without any transactions, the chain grows by about 2 GB a year, and by 9 MB m
 weeks take 0.4 GB on top, and 23 MB for each validator. With 100 validators, that is about 5.5 GB after a year and 8.5 GB
 after two. Blocks full of transfers would add 0.15 GB a day, and some 60 GB for the latest two weeks.
 
-**Pictures of others are never on the disk,** neither those of tokens nor those of NFTs. The chain has their hashes, and the
-node gets a file when somebody looks at it. Only what its owner uploads stays, up to 2 GB or what `--images` says.
+**Pictures of others are not on the disk,** neither those of tokens nor those of NFTs. The chain has their hashes, and the
+node gets a file when somebody looks at it. Only what its owner uploads stays, up to 2 GB or what `--images` says. If the
+owner wants to [host the pictures of tokens](MEME.md#pictures) that they look at, those take up to 1 GB more, or what
+`--share-images` says.
 
 **In memory** are the accounts and contracts of today, the latest 1,400 blocks, at most 64 MB of pictures, and for each
 older block and each transaction a line in an index: about 200 bytes, or 0.5 GB a year for the blocks. Mining with the
@@ -119,6 +120,7 @@ full dataset takes over 1 GB more.
 |---|---|
 | `--disk GB` | stops the node when the chain takes that much |
 | `--images MB` | how much of its owner's pictures it keeps. 0 is for nothing to do with pictures |
+| `--share-images MB` | how many pictures of tokens that others uploaded it keeps and gives to everybody. Usually none |
 | `--archive` | keeps all signatures, and the state of every block |
 
 **A new node gets the old blocks without signatures too.** It executes each of them, and checks everything but the

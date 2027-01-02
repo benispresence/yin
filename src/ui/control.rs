@@ -783,23 +783,70 @@ fn network(v: &View) -> Html {
         out.raw("<div><dt>Meeting points</dt><dd>").add(&meet).raw("</dd></div>");
         line(&mut out, "Other known nodes", &count(open));
     }
-    let (own, bytes, others) = v.node.images.lock().unwrap().sums();
-    let mega = |b: u64| format!("{} MB", units(U256::from_u64(b / 10_000), 2));
-    line(&mut out, "Your pictures", &format!("{} files, {}", count(own as u64), mega(bytes)));
-    let mut memory = Html::new();
-    memory.text(&mega(others)).info("They come from other nodes or from IPFS when you look at them, and are only in memory.");
-    out.raw("<div><dt>Pictures of others</dt><dd>").add(&memory).raw("</dd></div>");
+    line(&mut out, "Files", setup.dir.as_deref().unwrap_or("None: everything is in memory"));
+    line(&mut out, "Genesis", &hex::encode0x(&genesis));
+    out.raw("</dl></section></div>");
+    storage(&mut out, v);
+    out.titled("h2", "Stop the node", "Mining and validating stop too. These pages work again once you \
+        start the node.");
+    if setup.dir.is_none() {
+        out.raw("<p class=\"warn\">Its chain is only in memory, and will be lost.</p>");
+    }
+    out.add(&button(v, "/stop", "sure", "yes", "Stop the node", "danger"));
+    out.raw("</section>");
+    out
+}
+
+/// The choices for pictures: the value of each, and what it is called.
+const STORAGE: [(&str, &str); 3] = [("off", "Off"), ("own", "My own"), ("all", "Also what I look at")];
+
+/// Which pictures this node keeps and gives to others.
+fn storage(out: &mut Html, v: &View) {
+    let ((own, bytes, memory), (others, shared), (room, share)) = {
+        let i = v.node.images.lock().unwrap();
+        (i.sums(), i.sums_of_others(), i.rooms())
+    };
     let (on, reached, told, id) = {
         let i = v.node.ipfs.lock().unwrap();
         (i.on, i.is_reached(), i.announced(), i.name())
     };
+    let now = if !crate::images::can_take(v.node) { "off" } else if share > 0 { "all" } else { "own" };
+    let mega = |b: u64| format!("{} MB", units(U256::from_u64(b / 10_000), 2));
+    let files = |n: usize| if n == 1 { String::from("1 file") } else { format!("{} files", count(n as u64)) };
+    let mut words = Html::new();
+    words.raw("<p>IPFS only has what somebody's computer keeps. With this, yours is one of them.</p>");
+    words.raw("<p>It has to be on to upload a picture. \"Also what I look at\" keeps the pictures of memes and other tokens that you \
+        see here, and gives them to everybody, so they stay there when their creator's computer is off. Nobody checks what \
+        they show.</p>");
+    if let Some(d) = &v.node.setup.dir {
+        words.fill("<p>When you turn it off, the files stay in {}/images.</p>", &[d]);
+    }
+    out.raw("<section id=\"pictures\"><div class=\"titled\"><h2>Picture storage</h2>").info_with(&words).raw("</div>");
+    form(out, v, "/network/pictures");
+    out.raw("<div class=\"choices\">");
+    for (value, label) in STORAGE {
+        out.fill("<label><input type=\"radio\" name=\"keep\" value=\"{}\"", &[value]).raw(if value == now { " checked>" } else { ">" });
+        out.fill("<span>{}</span></label>", &[label]);
+    }
+    out.raw("</div><label for=\"room\">Room for pictures of others, in MB</label>");
+    let most = format!("{}", if share > 0 { share } else { crate::images::SHARE });
+    out.fill("<input id=\"room\" name=\"room\" type=\"number\" min=\"1\" max=\"1000000\" value=\"{}\">", &[&most]);
+    out.raw("<button>Apply</button></form><dl class=\"facts\">");
+    if room > 0 {
+        line(out, "Yours", &format!("{}, {}", files(own), mega(bytes)));
+        if share > 0 {
+            line(out, "Of others", &format!("{}, {}", files(others), mega(shared)));
+        }
+        out.raw("<div><dt>In memory</dt><dd>").text(&mega(memory));
+        out.info("They come from other nodes or from IPFS when you look at them.").raw("</dd></div>");
+    }
     out.raw("<div><dt>On IPFS</dt><dd>");
     match (on, reached) {
         (false, _) => out.raw("Off"),
         (_, false) => {
             let port = v.node.p2p_port;
             let mut why = Html::new();
-            why.raw("Nodes that others can reach give their owner's pictures to IPFS. ").raw(match *v.node.door.lock().unwrap() {
+            why.raw("Nodes that others can reach give their pictures to IPFS. ").raw(match *v.node.door.lock().unwrap() {
                 Door::Open => "Your router lets them in, but nobody has come over the internet yet.",
                 _ => "Your router doesn't let them in by itself. In its settings, forward this port to your computer: ",
             });
@@ -810,17 +857,30 @@ fn network(v: &View) -> Html {
         }
         _ => out.fill("Announced {} of them, as {}", &[&count(told as u64), &id]),
     };
-    out.raw("</dd></div>");
-    line(&mut out, "Files", setup.dir.as_deref().unwrap_or("None: everything is in memory"));
-    line(&mut out, "Genesis", &hex::encode0x(&genesis));
-    out.raw("</dl></section></div>").titled("h2", "Stop the node", "Mining and validating stop too. These pages work again once you \
-        start the node.");
-    if setup.dir.is_none() {
-        out.raw("<p class=\"warn\">Its chain is only in memory, and will be lost.</p>");
+    out.raw("</dd></div></dl></section>");
+}
+
+fn set_storage(v: &View, q: &Fields) -> Result<String, String> {
+    use crate::images::ROOM;
+    let keep = q.get("keep");
+    let share = match keep {
+        "off" | "own" => 0,
+        "all" => q.number("room").filter(|r| (1..=1_000_000).contains(r)).ok_or("How many MB for the pictures of others?")?,
+        _ => return Err(String::from("Which pictures should the node keep?")),
+    };
+    {
+        let mut images = v.node.images.lock().unwrap();
+        let own = images.rooms().0;
+        images.set_room(if keep == "off" { 0 } else if own == 0 { ROOM } else { own });
+        images.set_share(share);
     }
-    out.add(&button(v, "/stop", "sure", "yes", "Stop the node", "danger"));
-    out.raw("</section>");
-    out
+    v.node.ipfs.lock().unwrap().on = keep != "off";
+    remember(v.node);
+    Ok(String::from(match keep {
+        "off" => "The picture storage is off.",
+        "own" => "This node keeps the pictures that you upload.",
+        _ => "This node also keeps the pictures that you look at.",
+    }))
 }
 
 fn add_peer(v: &View, q: &Fields) -> Result<String, String> {
@@ -898,6 +958,7 @@ pub fn act(v: &View, path: &str, q: &Fields) -> Done {
         _ if path.starts_with("/nfts/") => nfts::act(v, &path[6..], q),
         "/network/add" => told("/network", add_peer(v, q)),
         "/network/drop" => told("/network", drop_peer(v, q)),
+        "/network/pictures" => told("/network", set_storage(v, q)),
         "/stop" => stop(v),
         _ => Done::Failed("/node", String::from("The node can't do that.")),
     }

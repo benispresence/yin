@@ -109,10 +109,12 @@ fn the_numbers_are_those_of_the_code() {
     for a in [
         account::STAKING, account::TIME, account::WYIN, account::ROUTER, account::POSITIONS, account::MEME,
         account::IMAGES, account::NAMES, account::COLLECTIONS, account::MARKET, account::PROFILES,
+        account::NEW_IMAGES,
     ] {
         has("addresses", &hex::encode0x(&a));
     }
     has("pictures", &hex::encode0x(&account::IMAGES));
+    has("pictures", &hex::encode0x(&account::NEW_IMAGES));
     has("pictures", &hex::encode0x(&account::COLLECTIONS));
     has("pictures", &hex::encode0x(&account::PROFILES));
     has("stake", &format!("1 to {} days", account::MAX_DAYS));

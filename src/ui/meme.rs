@@ -9,7 +9,7 @@ use super::swap::{
     amount_of, big, choose_account, enter, main_button, news, number, part_of, payer, percent, picture, pressed, side, visitor, Side, DOWN,
 };
 use super::{Fields, Page, View};
-use crate::account::{Address, H256, IMAGES, MEME};
+use crate::account::{Address, H256, MEME, NEW_IMAGES};
 use crate::battle::{self, Battle, Contender};
 use crate::block::Receipt;
 use crate::exchange::{Asker, Token};
@@ -19,7 +19,7 @@ use crate::state::Account;
 use crate::ticks::mul_div;
 use crate::trade::{input, Call, YIN};
 use crate::u256::U256;
-use crate::{cid, hex, rpc};
+use crate::{cid, hex, images, rpc};
 
 /// How many memes a page lists.
 const LISTED: usize = 50;
@@ -60,7 +60,7 @@ fn until(out: &mut Html, time: u64, late: &str) {
 }
 
 fn image_of(a: &Asker, token: &Address) -> Option<H256> {
-    battle::image_of(a.world.get(&IMAGES), token)
+    battle::picture(&a.world, token)
 }
 
 fn face(a: &Asker, c: &Contender, class: &str) -> Html {
@@ -298,8 +298,16 @@ fn wish(c: &Contender, back: bool, q: &Fields) -> Result<Wish, &'static str> {
     Ok(Wish { act: if back { Act::TakeBack { id: c.id, amount } } else { Act::Commit { id: c.id, amount } }, amount })
 }
 
-fn calls_of(act: Option<&Act>) -> Vec<Call> {
-    act.map(|a| a.call()).into_iter().collect()
+/// The calls for it. Whoever replaces the first picture also puts the contract for
+/// that on the chain.
+fn calls_of(a: &Asker, act: Option<&Act>) -> Vec<Call> {
+    let is_first = matches!(act, Some(Act::Replace { .. })) && !is_prepared(a);
+    let first = if is_first { Some(Act::Prepare) } else { None };
+    first.iter().chain(act).map(|a| a.call()).collect()
+}
+
+fn is_prepared(a: &Asker) -> bool {
+    a.world.get(&NEW_IMAGES).is_some_and(|c| !c.code.is_empty())
 }
 
 /// Who acts: the owner chooses one of their accounts, and a visitor has theirs
@@ -374,6 +382,8 @@ fn one(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, id: u64
     match image_of(a, &c.token) {
         Some(file) => {
             out.fill("<a href=\"/ipfs/{}\"><code>{}</code></a>", &[&cid::show(&file), &cid::path(&file)]);
+            let is_creator = accounts.iter().any(|h| h.account == c.creator) || (!v.owner && who == Some(c.creator));
+            whereabouts(out, v, &file, &token, is_creator && !c.has_launched());
         }
         None => {
             out.fill("None. Its creator can <a href=\"{}/meme/picture?token={}\">add one</a>.", &[&v.base, &token]);
@@ -451,9 +461,37 @@ fn one(out: &mut Html, v: &View, a: &Asker, memes: &Account, b: &Battle, id: u64
         words.raw("<p>Your part of the tokens gets smaller with every YIN that others add.</p>");
         out.raw("<div class=\"warn\">Locked until the round ends.").info_with(&words).raw("</div>");
     }
-    finish(out, v, &accounts, &who, [label, doing], on, calls_of(w.ok().map(|w| w.act).as_ref()));
+    finish(out, v, &accounts, &who, [label, doing], on, calls_of(a, w.ok().map(|w| w.act).as_ref()));
     out.raw("</form></div>");
     Some(c.name)
+}
+
+/// Whether a meme's picture is here and others can get it, and what can be done
+/// about it. Whoever has the file can add it if nobody gives it.
+fn whereabouts(out: &mut Html, v: &View, file: &H256, token: &str, can_change: bool) {
+    let (room, is_here, is_kept) = {
+        let i = v.node.images.lock().unwrap();
+        (i.rooms().0, i.has(file), i.is_listed(file))
+    };
+    if room > 0 {
+        let is_out = {
+            let i = v.node.ipfs.lock().unwrap();
+            i.on && i.is_reached()
+        };
+        out.raw("<br><small>").raw(match (is_here, is_kept, is_out) {
+            (_, true, true) => "This node keeps it and gives it to IPFS.",
+            (_, true, false) => "This node keeps it. IPFS can't reach it here yet.",
+            (true, false, _) => "Somebody else keeps it.",
+            (false, false, _) => "Nobody has given it to this node so far.",
+        });
+        if !is_here && !is_kept {
+            out.fill(" <a href=\"{}/meme/picture?token={}\">Add the file</a>", &[&v.base, token]);
+        }
+        out.raw("</small>");
+    }
+    if can_change {
+        out.fill(" <small><a href=\"{}/meme/picture?token={}\">Change it</a></small>", &[&v.base, token]);
+    }
 }
 
 fn sent(hash: &H256) -> Fields {
@@ -530,7 +568,18 @@ fn chosen(v: &View, q: &Fields) -> Result<Option<H256>, String> {
 
 /// The field for a picture. upload.js makes it small enough and shows it. Without
 /// the script, the form brings the file along.
-fn picture_field(out: &mut Html, file: &Option<H256>) {
+fn picture_field(out: &mut Html, v: &View, file: &Option<H256>) {
+    if !images::can_take(v.node) {
+        out.raw("<div class=\"warn\">Pictures need the picture storage of a node, and it is off here.");
+        if v.owner {
+            out.fill(" <a href=\"{}/network#pictures\">Turn it on</a>", &[&v.base]);
+        } else {
+            out.info("IPFS only has what somebody's computer keeps. So a picture goes to your own node, which gives it to everybody.");
+        }
+        out.raw("</div>");
+        hidden(out, "image", "");
+        return;
+    }
     out.raw("<label class=\"upload\">");
     match file {
         Some(f) => out.add(&picture(&Some(*f), &[0; 20], "coin")).raw("<span><b>Change the picture</b>"),
@@ -575,7 +624,7 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
     out.raw("<div class=\"desk-top\"><h1>Create a meme</h1>").info_with(&words);
     who_acts(out, v, &accounts, &who, q);
     out.raw("</div><fieldset class=\"fields\">");
-    picture_field(out, file.as_ref().unwrap_or(&None));
+    picture_field(out, v, file.as_ref().unwrap_or(&None));
     out.raw("<div class=\"ends\">");
     for (i, (label, hint)) in [("Name", "Grumpy Cat"), ("Symbol", "GRUMP")].iter().enumerate() {
         out.fill("<label>{}<input name=\"{}\" value=\"{}\" ", &[label, TEXTS[i], &texts[i]]);
@@ -606,7 +655,7 @@ fn create(out: &mut Html, v: &View, a: &Asker, b: &Battle, q: &Fields) {
         _ => {}
     }
     let proposal = first.ok().map(|amount| Act::Propose { texts, image: file.ok().flatten().unwrap_or([0; 32]), amount });
-    finish(out, v, &accounts, &who, [label, if on { "Create the meme" } else { label }], on, calls_of(proposal.as_ref()));
+    finish(out, v, &accounts, &who, [label, if on { "Create the meme" } else { label }], on, calls_of(a, proposal.as_ref()));
     out.raw("</form>");
 }
 
@@ -639,13 +688,13 @@ fn propose(v: &View, q: &Fields) -> Result<Done, String> {
         Some(f) => {
             facts.fill("<div><dt>Picture</dt><dd><code>{}</code></dd></div>", &[&cid::path(f)]);
         }
-        None => fact(&mut facts, "Picture", "None. You can add one once, later"),
+        None => fact(&mut facts, "Picture", "None. You can add one later"),
     }
     if b.round_end != 0 {
         fact(&mut facts, "YIN stays in until", &date(b.round_end));
     }
-    warning.raw("<div class=\"warn\">Public, and nobody can change or delete it later.").info("This goes for the texts and the picture. Only \
-        use pictures that you may use.").raw("</div>");
+    warning.raw("<div class=\"warn\">Public, and nobody can change or delete it later.").info("You can only replace the picture, and only \
+        until the meme launches. Others can keep the old one. Only use pictures that you may use.").raw("</div>");
     let mut form = q.only(&["from", "name", "symbol", "about", "link", "pay"]);
     if let Some(f) = &file {
         form.set("image", &cid::show(f));
@@ -667,17 +716,17 @@ fn propose(v: &View, q: &Fields) -> Result<Done, String> {
 
 /// Finds the way in which an account can set a token's picture.
 fn way(v: &View, a: &Asker, memes: &Account, who: &Address, token: &Address, image: H256) -> Result<Act, String> {
-    let images = a.world.get(&IMAGES).ok_or("The node has no state.")?;
-    if battle::is_last(images, token) {
+    let id = v.node.images.lock().unwrap().meme_of(token);
+    if battle::is_final(&a.world, token, id) {
         return Err(String::from("Its creator has chosen its picture, and that is final."));
     }
-    let id = v.node.images.lock().unwrap().meme_of(token);
     if let Some(c) = id.and_then(|id| battle::contender(memes, id)) {
         if c.creator == *who {
-            return Ok(Act::SetImage { id: c.id, image });
+            let has_one = battle::picture(&a.world, token).is_some();
+            return Ok(if has_one { Act::Replace { id: c.id, image } } else { Act::SetImage { id: c.id, image } });
         }
         if !c.has_launched() {
-            return Err(String::from("Until it launches, only its creator can add the picture."));
+            return Err(String::from("Until it launches, only its creator can choose the picture."));
         }
     }
     if a.world.get(token).is_none_or(|t| t.code.is_empty()) {
@@ -690,7 +739,7 @@ fn way(v: &View, a: &Asker, memes: &Account, who: &Address, token: &Address, ima
     if made.is_some() || owner.is_some_and(|o| U256::from_be(&o) == U256::from_address(who)) {
         return Ok(Act::AsCreator { token: *token, nonce: made.unwrap_or(0), image });
     }
-    if battle::image_of(Some(images), token).is_some() {
+    if battle::picture(&a.world, token).is_some() {
         return Err(String::from("It has a picture already, and only its creator can change it."));
     }
     Ok(Act::AsFirst { token: *token, image })
@@ -704,12 +753,15 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
     let id = token.and_then(|t| v.node.images.lock().unwrap().meme_of(&t));
     let c = id.and_then(|id| battle::contender(memes, id));
     let file = chosen(v, q);
+    // Whoever adds the file that the chain names already has nothing more to do.
+    let is_it = token.is_some_and(|t| matches!(&file, Ok(Some(f)) if image_of(a, &t) == Some(*f)));
     let act = match (&file, token, who) {
-        (Ok(Some(f)), Some(t), Some(w)) => Some(way(v, a, memes, &w, &t, *f)),
+        (Ok(Some(f)), Some(t), Some(w)) if !is_it => Some(way(v, a, memes, &w, &t, *f)),
         _ => None,
     };
     let (label, on) = match (&act, &file, token) {
         (_, _, None) => ("Enter the token's address", false),
+        _ if is_it => ("Nothing more to do", false),
         (_, Err(_), _) => ("Choose the picture again", false),
         (_, Ok(None), _) => ("Choose a picture", false),
         (Some(Err(_)), ..) => ("This account can't set it", false),
@@ -721,16 +773,20 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
     out.raw(if v.owner { " method=\"post\"" } else { "" }).fill(" action=\"{}\">", &[&to]);
     enter(out, on || !v.owner);
     out.raw("<div class=\"desk-top\"><h1>Token picture</h1>").info("<p>Yin's registry keeps the path of one picture for each token, and \
-        wallets and exchanges can look it up there. The file itself is on IPFS.</p><p>A token's creator sets it once. While there is \
-        none, anybody else can add one for 1 YIN.</p>");
+        wallets and exchanges can look it up there. The file itself is on IPFS.</p><p>A meme's creator can change it until the meme \
+        launches. The creator of any other token sets it once. While there is none, anybody else can add one for 1 YIN.</p><p>If nobody \
+        gives the file of a picture, whoever has it can add it here again, for free.</p>");
     who_acts(out, v, &accounts, &who, q);
     out.raw("</div><fieldset class=\"fields\"><label>The token's address");
     out.fill("<input name=\"token\" value=\"{}\" placeholder=\"0x…\" autocomplete=\"off\" spellcheck=\"false\"></label>", &[q.get("token")]);
     if let (Some(t), Some(symbol)) = (token, c.as_ref().map(|c| &c.symbol).or(known.as_ref().map(|k| &k.symbol))) {
         out.raw("<p class=\"pool\">").add(&picture(&image_of(a, &t), &t, "coin")).fill("<b>{}</b></p>", &[symbol]);
     }
-    picture_field(out, file.as_ref().unwrap_or(&None));
+    picture_field(out, v, file.as_ref().unwrap_or(&None));
     out.raw("</fieldset>");
+    if is_it {
+        out.raw("<p class=\"warn\">This is its picture. The node keeps the file now, and gives it to others.</p>");
+    }
     if let Err(why) = &file {
         out.fill("<p class=\"warn bad\">{}</p>", &[why]);
     }
@@ -742,13 +798,16 @@ fn for_token(out: &mut Html, v: &View, a: &Asker, memes: &Account, q: &Fields) {
             out.raw("<div class=\"warn\">Costs 1 YIN, which burns.").info("This account didn't make the token. Its creator can still replace \
                 the picture.").raw("</div>");
         }
+        Some(Ok(_)) if c.as_ref().is_some_and(|c| !c.has_launched()) => {
+            out.raw("<p class=\"warn\">You can change it until the meme launches.</p>");
+        }
         Some(Ok(_)) => {
             out.raw("<p class=\"warn\">You can choose it once, and that is final.</p>");
         }
         None => {}
     }
     let act = act.and_then(|a| a.ok());
-    finish(out, v, &accounts, &who, [label, if on { "Set the picture" } else { label }], on, calls_of(act.as_ref()));
+    finish(out, v, &accounts, &who, [label, if on { "Set the picture" } else { label }], on, calls_of(a, act.as_ref()));
     out.raw("</form>");
 }
 
@@ -758,8 +817,11 @@ fn set_picture(v: &View, q: &Fields) -> Result<Done, String> {
     let memes = a.world.get(&MEME).ok_or("The node has no state.")?;
     let token = hex::address(q.get("token")).ok_or("A token's address has 0x and 40 hexadecimal digits.")?;
     let file = chosen(v, q)?.ok_or("Choose a picture.")?;
+    if image_of(&a, &token) == Some(file) {
+        return Err(String::from("This is its picture already, and this node has the file now."));
+    }
     let act = way(v, &a, memes, &from, &token, file)?;
-    let calls = rpc::as_txs(&from, vec![act.call()]);
+    let calls = rpc::as_txs(&from, calls_of(&a, Some(&act)));
     if q.get("sure") == "yes" {
         let mut to = sent(&rpc::spend(v.node, &calls)?);
         to.set("token", q.get("token"));
@@ -769,11 +831,17 @@ fn set_picture(v: &View, q: &Fields) -> Result<Done, String> {
     top.raw("<div class=\"side said-so\"><p>The picture</p>").add(&picture(&Some(file), &token, "coin portrait"));
     let id = v.node.images.lock().unwrap().meme_of(&token);
     let meme = id.and_then(|id| battle::contender(memes, id));
+    let is_open = meme.as_ref().is_some_and(|c| !c.has_launched());
     let name = meme.map(|c| c.symbol).or(a.token(&token).map(|t| t.symbol)).unwrap_or(String::from("Token"));
     top.fill("<b class=\"amount\">{}</b></div>", &[&name]);
     facts.fill("<div><dt>Token</dt><dd><code>{}</code></dd></div>", &[&hex::encode0x(&token)]);
     facts.fill("<div><dt>Picture</dt><dd><code>{}</code></dd></div>", &[&cid::path(&file)]);
-    if let Act::AsFirst { .. } = act {
+    if calls.len() > 1 {
+        fact(&mut facts, "Also", "Puts the contract for new pictures on the chain, once for everybody");
+    }
+    if is_open {
+        warning.raw("<p class=\"warn\">You can change it until the meme launches. Others can keep the old one.</p>");
+    } else if let Act::AsFirst { .. } = act {
         fact(&mut facts, "Price", "1 YIN, which burns");
         warning.raw("<p class=\"warn\">The token's creator can still replace it. You can't.</p>");
     } else {
@@ -822,6 +890,8 @@ pub fn words(v: &View, act: &Act) -> Option<String> {
         Act::TakeBack { id, amount } => format!("Takes {} back from {}", much(amount), named(memes, *id)),
         Act::SetImage { id, image } => format!("Gives {} the picture {}", named(memes, *id), cid::path(image)),
         Act::AsCreator { image, .. } | Act::AsFirst { image, .. } => format!("Gives a token the picture {}", cid::path(image)),
+        Act::Replace { id, image } => format!("Gives {} the new picture {}", named(memes, *id), cid::path(image)),
+        Act::Prepare => String::from("Puts the contract for new pictures of memes on the chain"),
     })
 }
 
@@ -838,6 +908,8 @@ pub fn told(v: &View, act: &Act, r: &Receipt) -> (String, String) {
         Act::Commit { id, amount } => (format!("Done. You committed {} to {}.", amount_of(*amount, &yin()), name(*id)), format!("/meme/{}", id)),
         Act::TakeBack { id, amount } => (format!("Done. You have {} back from {}.", amount_of(*amount, &yin()), name(*id)), format!("/meme/{}", id)),
         Act::SetImage { id, .. } => (format!("Done. {} has its picture.", name(*id)), format!("/meme/{}", id)),
+        Act::Replace { id, .. } => (format!("Done. {} has its new picture.", name(*id)), format!("/meme/{}", id)),
+        Act::Prepare => (String::from("Done. Creators can replace the pictures of their memes now."), String::from("/meme")),
         Act::AsCreator { token, .. } | Act::AsFirst { token, .. } => {
             (String::from("Done. The token has its picture."), format!("/address/{}", hex::encode0x(token)))
         }
@@ -858,7 +930,7 @@ pub fn card(v: &View) -> (String, String) {
 pub fn picture_of(v: &View, token: &Address) -> Html {
     let world = v.node.chain.lock().unwrap().head_world().clone();
     let mut out = Html::new();
-    match battle::image_of(world.get(&IMAGES), token) {
+    match battle::picture(&world, token) {
         Some(file) => {
             out.raw("<span class=\"pool\">").add(&picture(&Some(file), token, "coin"));
             out.fill("<a href=\"/ipfs/{}\"><code>{}</code></a></span>", &[&cid::show(&file), &cid::path(&file)]);

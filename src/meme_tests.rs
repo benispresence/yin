@@ -1,14 +1,18 @@
 //! Tests of the memes on a chain: the battle, what the node launches by itself,
 //! and what it reads from the contract.
 
-use crate::account::{BURN, H256, MEME, WYIN};
+use crate::account::{BURN, CREATE2_FACTORY, H256, IMAGES, MEME, NEW_IMAGES, WYIN};
 use crate::battle::{self, Battle};
 use crate::chain::Chain;
 use crate::chain_tests::{big, coins, key, owner, Net};
 use crate::config::Config;
+use crate::crypto::keccak::{keccak256, keccak256_parts};
+use crate::crypto::sha2::sha256;
 use crate::exchange::Asker;
+use crate::hex;
+use crate::images::{is_named, Images};
 use crate::keys::sign_tx;
-use crate::meme::{Act, LEAST};
+use crate::meme::{Act, LEAST, NEW_IMAGES_CODE};
 use crate::state::Account;
 use crate::trade::{Call, Swap, YIN};
 use crate::u256::U256;
@@ -201,4 +205,62 @@ fn launches_survive_forks() {
     assert_eq!(a.chain.head().hash, b.chain.head().hash);
     assert_eq!(*a.chain.market, *b.chain.market);
     assert_eq!((a.chain.market.pools.len(), a.chain.head().block.header.number), (1, number));
+}
+
+#[test]
+fn a_meme_can_get_another_picture_until_it_launches() {
+    // The code decides the address, so nobody can put something else there.
+    let code = hex::decode(NEW_IMAGES_CODE).unwrap();
+    let hash = keccak256_parts(&[&[0xff], &CREATE2_FACTORY, &[0; 32], &keccak256(&code)]);
+    assert_eq!(hash[12..], NEW_IMAGES);
+
+    let picture = |n: u8| [&b"\x89PNG\r\n\x1a\n"[..], &[n; 50]].concat();
+    let [one, two, three] = [1, 2, 3].map(|n| sha256(&picture(n)));
+    let mut images = Images::new(None, 1);
+    let mut net = net();
+    net.run(1);
+    assert!(act(&mut net, 0, propose("Rolling stone", coins(10), one)));
+    assert!(act(&mut net, 1, propose("Bare stone", coins(4), [0; 32])));
+    let tokens = [1, 2].map(|id| battle::token_of(&contract(&net), id).unwrap());
+    let shown = |net: &Net, i: usize| battle::picture(net.chain.head_world(), &tokens[i]);
+    let is_final = |net: &Net, i: usize| battle::is_final(net.chain.head_world(), &tokens[i], Some(i as u64 + 1));
+    let mut follow = |net: &Net, add: Option<u8>| {
+        images.follow(net.chain.head_world(), 0, true);
+        add.map(|n| images.offer(picture(n), 0).unwrap());
+        [one, two, three].map(|f| images.is_listed(&f))
+    };
+    assert_eq!((shown(&net, 0), shown(&net, 1), is_final(&net, 0)), (Some(one), None, false));
+    // The file was missing, and somebody adds it again.
+    assert_eq!((follow(&net, None), follow(&net, Some(1))), ([false; 3], [true, false, false]));
+
+    // The registry never changes a picture. The first one to replace one brings the
+    // contract along, and the second finds it there.
+    assert!(!act(&mut net, 0, Act::SetImage { id: 1, image: two }));
+    let replace = |id, image| Act::Replace { id, image };
+    assert!(send(&mut net, 0, vec![Act::Prepare.call(), replace(1, two).call()]));
+    assert_eq!(Act::read(&Act::Prepare.call()), Some(Act::Prepare));
+    let head = net.chain.head();
+    let (to, _, data) = head.block.txs[0].main_call();
+    assert_eq!((to, data), (Some(NEW_IMAGES), &replace(1, two).call().data[..]));
+    assert_eq!(Act::read(&Call { value: U256::ONE, ..Act::Prepare.call() }), None);
+    assert!(net.chain.head_world().get(&NEW_IMAGES).is_some_and(|a| !a.code.is_empty()));
+    assert!(!act(&mut net, 2, Act::Prepare), "it is there already");
+    assert_eq!((shown(&net, 0), is_final(&net, 0)), (Some(two), false));
+    assert!(is_named(net.chain.head_world(), &two, &tokens[0]) && !is_named(net.chain.head_world(), &one, &tokens[0]));
+    assert_eq!(asker(&net).world.get(&IMAGES).and_then(|i| battle::image_of(Some(i), &tokens[0])), Some(one));
+    assert_eq!(follow(&net, Some(2)), [true, true, false]);
+
+    // Only its creator can, also where there was none.
+    assert!(!act(&mut net, 2, replace(1, three)) && !act(&mut net, 0, replace(2, three)) && !act(&mut net, 0, replace(9, three)));
+    assert!(act(&mut net, 1, replace(2, three)) && act(&mut net, 1, Act::SetImage { id: 2, image: one }));
+    assert_eq!((shown(&net, 1), is_final(&net, 1)), (Some(three), false));
+    assert!(act(&mut net, 0, replace(1, three)));
+    assert_eq!((shown(&net, 0), follow(&net, Some(3))), (Some(three), [true; 3]));
+
+    // After the launch it is final, and the exchange shows the last one.
+    end_round(&mut net);
+    assert!(battle::contender(&contract(&net), 1).unwrap().has_launched());
+    assert!(!act(&mut net, 0, replace(1, two)));
+    assert_eq!((shown(&net, 0), is_final(&net, 0), is_final(&net, 1)), (Some(three), true, false));
+    assert_eq!(asker(&net).token(&tokens[0]).unwrap().image, Some(three));
 }

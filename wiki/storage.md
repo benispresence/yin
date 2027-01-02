@@ -25,5 +25,6 @@ About 20 MB at the beginning, and about 0.5 GB more for each year. Pictures that
 |---|---|
 | `--disk 10` | Stops the node when the chain takes 10 GB |
 | `--images 500` | Your own pictures may take 500 MB. 0 turns pictures off |
+| `--share-images 500` | Also keeps the [pictures](pictures.md) of memes and tokens that you look at, up to 500 MB |
 | `--archive` | Keeps all signatures and the state of every block. Then it isn't small any more |
 | `--data FOLDER` | Where everything is kept |

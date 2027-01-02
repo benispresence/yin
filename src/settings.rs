@@ -41,6 +41,9 @@ pub fn save(node: &Node) -> Result<(), String> {
         None => Json::Null,
     };
     let fees = json::data(&*node.fees.lock().unwrap());
+    let rooms = node.images.lock().unwrap().rooms();
+    let ipfs = node.ipfs.lock().unwrap().on;
+    let pictures = object(vec![("own", quantity(rooms.0)), ("others", quantity(rooms.1)), ("ipfs", Json::Bool(ipfs))]);
     let file = object(vec![
         ("control", node.setup.control.as_ref().map_or(Json::Null, |c| text(c))),
         ("mine", mine),
@@ -50,6 +53,7 @@ pub fn save(node: &Node) -> Result<(), String> {
         ("accounts", Json::Array(accounts)),
         ("validators", Json::Array(validators)),
         ("peers", Json::Array(peers)),
+        ("pictures", pictures),
     ]);
     let (path, fresh) = (format!("{}/node.json", dir), format!("{}/node.json.new", dir));
     let write = || -> std::io::Result<()> {

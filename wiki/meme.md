@@ -39,7 +39,7 @@ After a launch, the tokens are in your account by themselves. In the wallet, "Sh
 2. Add a picture, a name and a symbol. A description and a link are optional.
 3. Enter your first YIN for it, at least 1, and confirm.
 
-The texts can never change. A picture can be a PNG, JPEG, GIF or WebP. The page makes large ones smaller.
+The texts can never change, and the picture only until the meme launches. It can be a PNG, JPEG, GIF or WebP. The page makes large ones smaller.
 
 Keep your node running afterwards, so that others can get the [picture](pictures.md).
 

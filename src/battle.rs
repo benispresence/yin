@@ -4,12 +4,12 @@
 //! launch the meme with the most YIN. No transaction has to do that, and none
 //! can. The rest here only reads the contract, for pages and for questions.
 
-use crate::account::{Address, H256, IMAGES, MEME};
+use crate::account::{Address, H256, IMAGES, MEME, NEW_IMAGES};
 use crate::config::Config;
 use crate::evm::Env;
 use crate::exchange;
 use crate::meme::HALF;
-use crate::state::{Account, State};
+use crate::state::{Account, State, World};
 use crate::ticks::mul_div;
 use crate::timestake::{entry, first_of, slot};
 use crate::u256::U256;
@@ -242,14 +242,30 @@ pub fn commitments(a: &Account, who: &Address, most: usize) -> Vec<(Contender, U
 }
 
 // The registry of images: slot 0 has the images by token, and slot 1 the tokens.
+// The contract with the images that replaced others begins with the same slots.
 
-/// The hash of a token's image. None if it has none.
+/// The hash of a token's image: the one that its creator chose last. None if it
+/// has none.
+pub fn picture(world: &World, token: &Address) -> Option<H256> {
+    image_of(world.get(&NEW_IMAGES), token).or_else(|| image_of(world.get(&IMAGES), token))
+}
+
+/// Whether nobody can change a token's image any more. `id` is the number of the
+/// meme that it belongs to.
+pub fn is_final(world: &World, token: &Address, id: Option<u64>) -> bool {
+    let meme = world.get(&MEME).zip(id).and_then(|(memes, id)| contender(memes, id));
+    let is_open = meme.is_some_and(|c| !c.has_launched());
+    let is_replaced = image_of(world.get(&NEW_IMAGES), token).is_some();
+    !is_open && (is_replaced || world.get(&IMAGES).is_some_and(|i| is_last(i, token)))
+}
+
+/// The hash of an image in one of the two contracts.
 pub fn image_of(images: Option<&Account>, token: &Address) -> Option<H256> {
     let file = images?.slot(&entry(U256::ZERO, U256::from_address(token)));
     if file.is_zero() { None } else { Some(file.to_be()) }
 }
 
-/// Whether nobody can change a token's image any more.
+/// Whether nobody can change a token's image in the registry any more.
 pub fn is_last(images: &Account, token: &Address) -> bool {
     !images.slot(&entry(U256::ZERO, U256::from_address(token)).wadd(U256::ONE)).is_zero()
 }
@@ -264,7 +280,7 @@ pub fn image_token(images: &Account, i: u64) -> Address {
 }
 
 /// The two contracts after a block.
-pub fn contracts(world: &crate::state::World) -> (Option<&Account>, Option<&Account>) {
+pub fn contracts(world: &World) -> (Option<&Account>, Option<&Account>) {
     (world.get(&MEME), world.get(&IMAGES))
 }
 

@@ -20,6 +20,7 @@ These contracts are part of Yin's first block. They have no owner and no switch,
 | `0x0000000000000000000000000000000000000953` | The market for NFTs |
 | `0x0000000000000000000000000000000000000954` | Profile pictures |
 | `0x0000000000000000000000000000000000000955` | The code that all collections share |
+| `0xfed470e68fb8ee9deb95ae7fb395417536707e87` | Pictures of memes that replaced others. It is there once somebody has used it |
 
 Don't send YIN or tokens to them by hand. Only the burner is made for that.
 

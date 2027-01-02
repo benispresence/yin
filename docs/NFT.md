@@ -81,7 +81,8 @@ On [IPFS](https://ipfs.tech). The chain keeps 32 bytes for a collection: the has
 
 **A node keeps only what its owner uploaded to it,** and gives that to everybody who asks, on IPFS too. Everything else
 it gets when somebody looks at it, from other nodes of Yin or from IPFS. It checks the hash, holds the picture in memory
-for a while, at most 64 MB in all, and never writes it to the disk. So a node doesn't grow with other people's pictures.
+for a while, at most 64 MB in all, and never writes it to the disk. So a node doesn't grow with other people's pictures. An
+owner can choose to [keep the pictures of memes and other tokens too](MEME.md#pictures), but not those of collections.
 
 > **IPFS itself stores nothing.** A picture is there as long as somebody's computer has it: **the creator's node has to
 > stay on and reachable,** or somebody else has to keep the folder. Any IPFS program can: `ipfs pin add FOLDER`, with

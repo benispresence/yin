@@ -5,6 +5,7 @@ import "./Base.sol";
 import {MemeToken} from "../meme/MemeToken.sol";
 import {IMAGES, MEME, YinImages} from "../meme/YinImages.sol";
 import {YinMeme} from "../meme/YinMeme.sol";
+import {YinNewImages} from "../meme/YinNewImages.sol";
 
 /// @dev Proposes a meme and refuses every payment.
 contract Sulky {
@@ -384,6 +385,53 @@ contract MemeTest is Base {
         vm.expectRevert(YinImages.NotAllowed.selector);
         images.setForMeme(address(a), ANN, file);
         vm.stopPrank();
+    }
+
+    function test_NewImagesOfMemes() public {
+        YinNewImages later = new YinNewImages();
+        uint256 id = _propose(ANN, 2 ether);
+        vm.prank(BOB);
+        uint256 bare = meme.propose{value: 1 ether}("Bare", "BARE", "", "", 0);
+        address token = address(uint160(_slot(id, 6)));
+        check(later.fileOf(token) == keccak256("stone"), "the first image");
+        same(bytes(later.imageOf(address(uint160(_slot(bare, 6))))).length, 0, "no image");
+        // Only the creator can replace it, by something else, and again.
+        vm.startPrank(BOB);
+        vm.expectRevert(YinNewImages.NotAllowed.selector);
+        later.replace(id, keccak256("b"));
+        vm.expectRevert(YinNewImages.NotAllowed.selector);
+        later.replace(99, keccak256("b"));
+        // Also where there was none before.
+        later.replace(bare, keccak256("c"));
+        vm.stopPrank();
+        vm.startPrank(ANN);
+        vm.expectRevert(YinNewImages.NotAllowed.selector);
+        later.replace(id, 0);
+        vm.expectRevert(YinNewImages.NotAllowed.selector);
+        later.replace(id, keccak256("stone"));
+        later.replace(id, keccak256("b"));
+        vm.expectRevert(YinNewImages.NotAllowed.selector);
+        later.replace(id, keccak256("b"));
+        // The first one can come back.
+        later.replace(id, keccak256("stone"));
+        later.replace(id, keccak256("d"));
+        vm.stopPrank();
+        check(later.fileOf(token) == keccak256("d"), "the latest image");
+        check(keccak256(bytes(later.imageOf(token))) == keccak256(bytes(images.pathOf(keccak256("d")))), "its path");
+        check(vm.load(address(later), keccak256(abi.encode(token, 0))) == keccak256("d"), "the slot that the client reads");
+        same(later.count(), 4, "all are listed");
+        // The registry still has the first one, and nobody can change a launched meme.
+        (bytes32 first, bool last) = images.fileOf(token);
+        check(first == keccak256("stone") && last, "the registry");
+        (uint256 won, , ) = _endRound();
+        same(won, id, "the winner");
+        vm.prank(ANN);
+        vm.expectRevert(YinNewImages.Launched.selector);
+        later.replace(id, keccak256("e"));
+        check(later.fileOf(token) == keccak256("d"), "the image after the launch");
+        // The other one is still in the battle.
+        vm.prank(BOB);
+        later.replace(bare, keccak256("e"));
     }
 
     function test_ImagesOfMemes() public {

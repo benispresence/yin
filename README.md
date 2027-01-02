@@ -294,6 +294,7 @@ tests/pages.sh                  # the explorer, every link of the wiki, and cont
 tests/validating.sh             # a validator from its key to the return of its bond, and a lent stake
 tests/exchange.sh               # pools of both kinds, swaps, what they burn, and liquidity that comes back
 tests/meme.sh                   # memes, a launch, YIN that comes back, and pictures on two nodes
+tests/pictures.sh               # an upload, another picture before the launch, one that was lost, and who keeps them
 tests/nfts.sh                   # names, collections, the market and profile pictures on two nodes
 tests/ipfs.sh                   # pictures on IPFS, with IPFS's own program, in Docker
 tests/router.sh                 # a home router opens the port, with miniupnpd, in Docker

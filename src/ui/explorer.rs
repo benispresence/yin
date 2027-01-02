@@ -1,7 +1,7 @@
 //! The block explorer.
 
 use super::{meme, names, nfts, stakes, swap, wiki, Fields, Page, View};
-use crate::account::{Address, COLLECTIONS, EXPIRY_VERIFIER, IMAGES, MARKET, MEME, NAMES, POSITIONS, PROFILES, ROUTER};
+use crate::account::{Address, COLLECTIONS, EXPIRY_VERIFIER, IMAGES, MARKET, MEME, NAMES, NEW_IMAGES, POSITIONS, PROFILES, ROUTER};
 use crate::battle;
 use crate::chain::{next_base_fee, Entry, PATIENCE};
 use crate::history;
@@ -325,7 +325,7 @@ fn action(v: &View, tx: &Tx) -> &'static str {
     match (calls, to) {
         (1, Some(ROUTER)) if input.len() > 4 => if Swap::is_one(input) { "Swap" } else { "Liquidity" },
         (1, Some(POSITIONS)) if input.len() > 4 => "Liquidity",
-        (1, Some(MEME | IMAGES)) if input.len() > 4 => did(&input[..4]),
+        (1, Some(MEME | IMAGES | NEW_IMAGES)) if input.len() > 4 => did(&input[..4]),
         (1, Some(NAMES | COLLECTIONS | MARKET | PROFILES)) if input.len() >= 4 => goods::did(&input[..4]).unwrap_or("Contract call"),
         (1, Some(a)) if input.len() >= 4 && crate::nft::is_collection(&v.world, &a) => goods::did(&input[..4]).unwrap_or("Contract call"),
         (0, _) => "No call",

@@ -74,6 +74,7 @@ mod wiki_tests;
 
 use crate::account::Address;
 use crate::crypto::leansphincs::Profile;
+use crate::json::Json;
 use crate::keys::Signer;
 use crate::node::{Owned, Running};
 use crate::u256::U256;
@@ -107,6 +108,8 @@ yin - the client of the Yin blockchain
     --images MB                     how much room your own uploads can take (default 2048). Pictures of others
                                     are only in memory, while somebody looks at them. With 0, the node has
                                     nothing to do with pictures
+    --share-images MB               also keep the pictures of memes and other tokens that you look at, up to
+                                    this much, and give them to IPFS and other nodes (default 0: none)
     --ipfs on|off|HOST:PORT         get pictures from IPFS, and give IPFS your uploads if others can reach
                                     this node (default on, or off with --dev). HOST:PORT is a node of IPFS
                                     to begin with
@@ -228,8 +231,12 @@ fn run(mut o: Options) -> Result<(), String> {
     let accounts = o.values("--account")?;
     let archive = o.flag("--archive") || dev;
     let disk = o.number("--disk", 0)?;
-    let room = o.number("--images", images::ROOM)?.min(1 << 20);
-    let ipfs_how = o.value("--ipfs")?.unwrap_or(String::from(if dev { "off" } else { "on" }));
+    let number = |v: Option<String>, name: &str| {
+        v.map(|v| v.parse::<u64>().map_err(|_| format!("{} needs a number", name))).transpose()
+    };
+    let room = number(o.value("--images")?, "--images")?;
+    let share = number(o.value("--share-images")?, "--share-images")?;
+    let ipfs_how = o.value("--ipfs")?;
     let ask_router = match o.value("--router")?.as_deref() {
         None => !dev,
         Some("on") => true,
@@ -320,8 +327,19 @@ fn run(mut o: Options) -> Result<(), String> {
     let setup = node::Setup { dir, rpc: rpc_at.clone(), p2p: p2p_at.clone(), control };
     let node = Arc::new(node::Node::new(chain, u64::from_be_bytes(id), port, quiet, setup));
     node.stop_when_full.store(disk > 0, Ordering::SeqCst);
-    node.images.lock().unwrap().set_room(room);
-    node.ipfs.lock().unwrap().set(&ipfs_how);
+    // What the command line doesn't say is what the owner chose on the pages.
+    let chosen = saved.as_ref().and_then(|s| s.get("pictures"));
+    let kept = |name: &str| chosen.and_then(|c| c.get(name)).and_then(|n| n.u64());
+    {
+        let mut images = node.images.lock().unwrap();
+        images.set_room(room.or(kept("own")).unwrap_or(images::ROOM).min(1 << 20));
+        images.set_share(share.or(kept("others")).unwrap_or(0).min(1 << 20));
+    }
+    let usual = match chosen.and_then(|c| c.get("ipfs")) {
+        Some(on) => *on == Json::Bool(true),
+        None => !dev,
+    };
+    node.ipfs.lock().unwrap().set(&ipfs_how.unwrap_or(String::from(if usual { "on" } else { "off" })));
     *node.accounts.lock().unwrap() = unlocked;
     *node.validators.lock().unwrap() = validators;
     *node.fees.lock().unwrap() = fees;

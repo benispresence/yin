@@ -191,7 +191,11 @@ pub fn one(app: &App, id: u64, out: &mut Html) {
 /// The file that `act` makes a token's picture, if any.
 pub fn file_of(act: &Act) -> Option<H256> {
     match act {
-        Act::Propose { image, .. } | Act::SetImage { image, .. } | Act::AsCreator { image, .. } | Act::AsFirst { image, .. } => {
+        Act::Propose { image, .. }
+        | Act::SetImage { image, .. }
+        | Act::AsCreator { image, .. }
+        | Act::AsFirst { image, .. }
+        | Act::Replace { image, .. } => {
             if *image == [0; 32] { None } else { Some(*image) }
         }
         _ => None,
@@ -223,7 +227,8 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
             if *image != [0; 32] {
                 file(out, image);
             }
-            warning.raw("<div class=\"warn\">Nobody can change this later.").info("The YIN stays in until the round ends. If the meme \
+            warning.raw("<div class=\"warn\">Nobody can change this later.").info("You can only replace the picture, until the meme \
+                launches. The YIN stays in until the round ends. If the meme \
                 doesn\u{2019}t launch then, you can take it back in the days after.").raw("</div>");
         }
         Act::Commit { id, .. } => {
@@ -238,7 +243,7 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
                 take the YIN back in the days after the round.").raw("</div>");
         }
         Act::TakeBack { id, .. } => fact(out, "Meme", &name(*id)),
-        Act::SetImage { id, image } => {
+        Act::SetImage { id, image } | Act::Replace { id, image } => {
             fact(out, "Meme", &name(*id));
             file(out, image);
         }
@@ -246,9 +251,13 @@ pub fn explain(app: &App, d: &Draft, act: &Act, q: &Quote, out: &mut Html) -> Ht
             out.fill("<div><dt>Token</dt><dd><code>{}</code></dd></div>", &[&hex::encode0x(token)]);
             file(out, image);
         }
+        Act::Prepare => fact(out, "Adds", "the contract for new pictures of memes, once for everybody"),
     }
     match act {
-        Act::SetImage { .. } | Act::AsCreator { .. } => {
+        Act::SetImage { .. } | Act::Replace { .. } => {
+            warning.raw("<p class=\"warn\">You can change the picture until the meme launches.</p>");
+        }
+        Act::AsCreator { .. } => {
             warning.raw("<p class=\"warn\">Nobody can change the picture later.</p>");
         }
         Act::AsFirst { .. } => {

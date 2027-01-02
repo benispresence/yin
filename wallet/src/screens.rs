@@ -1,7 +1,7 @@
 //! What the wallet shows. Every button names what it does in `data-do`, and
 //! every form too; the page only passes that on.
 
-use crate::account::{Address, COLLECTIONS, IMAGES, MARKET, MEME, NAMES, POSITIONS, PROFILES, ROUTER, STAKING, TIME};
+use crate::account::{Address, COLLECTIONS, IMAGES, MARKET, MEME, NAMES, NEW_IMAGES, POSITIONS, PROFILES, ROUTER, STAKING, TIME};
 use crate::app::{least_bond, App, Bond, Draft, Quote, Screen, Stake, TimeNote, Wish};
 use crate::app::{APPROVE, APPROVE_ALL, LEAST_DAYS, REGISTER, TRANSFER};
 use crate::hex;
@@ -245,6 +245,7 @@ fn who(out: &mut Html, app: &App, a: &Address) {
         None if *a == ROUTER => out.raw("<span>Swap</span></span>"),
         None if *a == MEME => out.raw("<span>Meme</span></span>"),
         None if *a == IMAGES => out.raw("<span>Token images</span></span>"),
+        None if *a == NEW_IMAGES => out.raw("<span>New meme pictures</span></span>"),
         None if *a == POSITIONS => out.raw("<span>Liquidity positions</span></span>"),
         None if *a == NAMES => out.raw("<span>Names</span></span>"),
         None if *a == COLLECTIONS => out.raw("<span>Collections</span></span>"),

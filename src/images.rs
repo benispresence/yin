@@ -3,10 +3,12 @@
 //! IPFS. The chain has only the hashes, and a node has only the files that were
 //! uploaded to it. Those it gives to everybody who asks, on IPFS too. All others
 //! it gets when somebody looks at them, from nodes of Yin or from IPFS, and has
-//! them in memory for a while. A file is what its hash says, whoever it comes
-//! from. A node without room for pictures has nothing to do with them.
+//! them in memory for a while. If its owner wants that, it keeps the pictures of
+//! tokens that it gets this way, and gives them to everybody too. A file is what
+//! its hash says, whoever it comes from. A node without room for pictures has
+//! nothing to do with them.
 
-use crate::account::{Address, H256, IMAGES};
+use crate::account::{Address, H256, NEW_IMAGES};
 use crate::battle;
 use crate::cid::{self, kind, Codec};
 use crate::crypto::sha2::sha256;
@@ -14,7 +16,7 @@ use crate::folder::{self, Folder, Traits};
 use crate::nft;
 use crate::node::Node;
 use crate::p2p;
-use crate::state::World;
+use crate::state::{Account, World};
 use crate::term;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -24,6 +26,9 @@ use std::time::Duration;
 pub const LARGEST: usize = 256 << 10;
 /// How many megabytes of uploads a node keeps, unless its owner says otherwise.
 pub const ROOM: u64 = 2048;
+/// How many megabytes of other people's pictures a node keeps if its owner wants to
+/// keep them, unless they say otherwise.
+pub const SHARE: u64 = 1024;
 /// Pictures that anybody hands in and the chain doesn't have: how many bytes, and
 /// for how long. The owner's can stay for as long too.
 const WAITING_BYTES: usize = 8 << 20;
@@ -55,6 +60,10 @@ struct Held {
     data: Option<Arc<Vec<u8>>>,
     since: u64,
     part: Part,
+    /// Whether it was uploaded here. All others came from elsewhere.
+    own: bool,
+    /// The last turn in which it was of use
+    turn: u64,
 }
 
 /// What a file has to be.
@@ -94,13 +103,48 @@ impl<T> Found<T> {
     }
 }
 
+/// The folders for uploads that the chain hasn't named yet, and for the pictures of
+/// others, next to those that were uploaded here
+const WAITING: &str = "waiting";
+const OTHERS: &str = "others";
+
+/// The files in a folder whose names are hashes: when each was written, its hash and
+/// its size. The oldest ones come first.
+fn files_in(dir: &str) -> Vec<(u64, H256, u64)> {
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let (Some(file), Ok(m)) = (f.file_name().to_str().and_then(cid::read), f.metadata()) {
+            let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            out.push((time.map_or(0, |t| t.as_secs()), file, m.len()));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn write(dir: &str, file: &H256, data: &[u8]) -> Result<(), &'static str> {
+    let path = format!("{}/{}", dir, cid::show(file));
+    // Under another name first, so that no half file has the right one.
+    let half = format!("{}.part", path);
+    let written = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&half, data)).and_then(|_| std::fs::rename(&half, &path));
+    written.map_err(|e| {
+        term::note(&format!("can't keep a picture: {}", e));
+        "the node can't write the picture to its disk"
+    })
+}
+
 pub struct Images {
     dir: Option<String>,
     /// How many bytes of uploads there can be, and how many there are.
     room: u64,
     used: u64,
     held: HashMap<H256, Held>,
-    /// Uploads by anybody that the registry doesn't have yet.
+    /// How many bytes of others' pictures there can be, and how many there are. With
+    /// no room for them, the node doesn't keep any.
+    share: u64,
+    shared: u64,
+    /// Uploads by anybody that the registry doesn't have yet. They are on the disk
+    /// too, so that they are still here after a restart.
     waiting: VecDeque<(u64, H256, Arc<Vec<u8>>)>,
     /// Files of others, each with the last turn in which it was of use.
     cache: HashMap<H256, (u64, Arc<Vec<u8>>)>,
@@ -109,8 +153,12 @@ pub struct Images {
     wanted: HashMap<H256, Want>,
     folders: HashMap<H256, Arc<Folder>>,
     traits: HashMap<H256, Option<Arc<Traits>>>,
-    /// How much of the registry, of the collections and of the memes was read.
+    /// The picture that the chain names for each token.
+    shown: HashMap<Address, H256>,
+    /// How much of the registry, of the replaced pictures, of the collections and of
+    /// the memes was read.
     read: u64,
+    replaced: u64,
     collections: u64,
     memes: HashMap<Address, u64>,
 }
@@ -123,6 +171,8 @@ impl Images {
             room: megabytes << 20,
             used: 0,
             held: HashMap::new(),
+            share: 0,
+            shared: 0,
             waiting: VecDeque::new(),
             cache: HashMap::new(),
             cached: 0,
@@ -130,17 +180,26 @@ impl Images {
             wanted: HashMap::new(),
             folders: HashMap::new(),
             traits: HashMap::new(),
+            shown: HashMap::new(),
             read: 0,
+            replaced: 0,
             collections: 0,
             memes: HashMap::new(),
         };
-        let files = out.dir.as_ref().and_then(|d| std::fs::read_dir(d).ok());
-        for f in files.into_iter().flatten().flatten() {
-            let file = f.file_name().to_str().and_then(cid::read);
-            if let (Some(file), Ok(m)) = (file, f.metadata()) {
-                out.used += m.len();
-                let since = crate::chain::now();
-                out.held.insert(file, Held { size: m.len(), data: None, since, part: Part::Draft });
+        let since = crate::chain::now();
+        for (_, file, size) in out.dir.as_ref().map_or(Vec::new(), |d| files_in(d)) {
+            out.used += size;
+            out.held.insert(file, Held { size, data: None, since, part: Part::Draft, own: true, turn: 0 });
+        }
+        if let Some(d) = out.folder_of(WAITING) {
+            for (time, file, _) in files_in(&d) {
+                let path = format!("{}/{}", d, cid::show(&file));
+                match std::fs::read(&path).ok().filter(|data| sha256(data) == file) {
+                    Some(data) => out.waiting.push_back((time.min(since), file, Arc::new(data))),
+                    None => {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
             }
         }
         out
@@ -150,8 +209,45 @@ impl Images {
         self.room = megabytes << 20;
     }
 
-    fn place(&self, file: &H256) -> Option<String> {
-        self.dir.as_ref().map(|d| format!("{}/{}", d, cid::show(file)))
+    /// Sets how much room there is for the pictures of others. Those that the disk
+    /// has from before count again. Without any room they stay on the disk, but
+    /// nobody gets them from there.
+    pub fn set_share(&mut self, megabytes: u64) {
+        self.share = megabytes << 20;
+        if self.share == 0 || self.dir.is_some() {
+            self.held.retain(|_, h| h.own);
+            self.shared = 0;
+        }
+        let dir = self.folder_of(OTHERS).filter(|_| self.share > 0);
+        let since = crate::chain::now();
+        for (_, file, size) in dir.map_or(Vec::new(), |d| files_in(&d)) {
+            if !self.held.contains_key(&file) {
+                self.turn += 1;
+                let part = if self.is_shown(&file) { Part::Named } else { Part::Draft };
+                self.held.insert(file, Held { size, data: None, since, part, own: false, turn: self.turn });
+                self.shared += size;
+            }
+        }
+        self.make_room(0);
+    }
+
+    /// How many megabytes there can be: of uploads, and of others' pictures
+    pub fn rooms(&self) -> (u64, u64) {
+        (self.room >> 20, self.share >> 20)
+    }
+
+    fn folder_of(&self, which: &str) -> Option<String> {
+        self.dir.as_ref().map(|d| format!("{}/{}", d, which))
+    }
+
+    fn place(&self, file: &H256, own: bool) -> Option<String> {
+        let dir = if own { self.dir.clone() } else { self.folder_of(OTHERS) };
+        dir.map(|d| format!("{}/{}", d, cid::show(file)))
+    }
+
+    /// Whether the chain names this file for a token.
+    fn is_shown(&self, file: &H256) -> bool {
+        self.shown.values().any(|f| f == file)
     }
 
     /// A file, if this node has it.
@@ -160,6 +256,9 @@ impl Images {
             return None;
         }
         self.turn += 1;
+        if let Some(h) = self.held.get_mut(file) {
+            h.turn = self.turn;
+        }
         if let Some((turn, data)) = self.cache.get_mut(file) {
             *turn = self.turn;
             return Some(data.clone());
@@ -167,10 +266,11 @@ impl Images {
         if let Some((.., data)) = self.waiting.iter().find(|w| w.1 == *file) {
             return Some(data.clone());
         }
-        if let Some(data) = &self.held.get(file)?.data {
+        let held = self.held.get(file)?;
+        if let Some(data) = &held.data {
             return Some(data.clone());
         }
-        let data = self.place(file).and_then(|p| std::fs::read(p).ok()).filter(|d| sha256(d) == *file);
+        let data = self.place(file, held.own).and_then(|p| std::fs::read(p).ok()).filter(|d| sha256(d) == *file);
         if data.is_none() {
             // The disk lost or changed it, so it has to come from others.
             self.drop(file);
@@ -182,7 +282,9 @@ impl Images {
         self.held.contains_key(file) || self.cache.contains_key(file) || self.waiting.iter().any(|w| w.1 == *file)
     }
 
-    /// Whether it was uploaded here and the chain names it, or the folder it is in.
+    /// Whether this node keeps it for everybody: it was uploaded here, or the owner
+    /// wants to keep what others uploaded. The chain has to name it, or the folder it
+    /// is in.
     pub fn is_listed(&self, file: &H256) -> bool {
         self.room > 0 && self.held.get(file).is_some_and(|h| h.part != Part::Draft)
     }
@@ -205,42 +307,67 @@ impl Images {
 
     fn drop(&mut self, file: &H256) {
         if let Some(h) = self.held.remove(file) {
-            self.used = self.used.saturating_sub(h.size);
-            if let Some(p) = self.place(file) {
+            let sum = if h.own { &mut self.used } else { &mut self.shared };
+            *sum = sum.saturating_sub(h.size);
+            if let Some(p) = self.place(file, h.own) {
                 let _ = std::fs::remove_file(p);
             }
         }
     }
 
-    /// Keeps a file that was uploaded here.
-    fn keep(&mut self, file: &H256, data: Arc<Vec<u8>>, part: Part, now: u64) -> Result<(), &'static str> {
+    /// Keeps a file that was uploaded here, or else one of somebody else.
+    fn keep(&mut self, file: &H256, data: Arc<Vec<u8>>, part: Part, now: u64, own: bool) -> Result<(), &'static str> {
         if let Some(h) = self.held.get_mut(file) {
-            h.since = now;
-            return Ok(());
+            if h.own || !own {
+                h.since = now;
+                return Ok(());
+            }
+            // It was somebody else's, and is the owner's now.
+            self.drop(file);
         }
         let size = data.len() as u64;
-        if self.used + size > self.room {
+        if own && self.used + size > self.room {
             return Err("this node has no more room for pictures: start it with a larger --images");
         }
-        let mut held = Held { size, data: Some(data), since: now, part };
-        if let (Some(d), Some(p), Some(data)) = (&self.dir, self.place(file), &held.data) {
-            // Under another name first, so that no half file has the right one.
-            let half = format!("{}.part", p);
-            let written = std::fs::create_dir_all(d).and_then(|_| std::fs::write(&half, &data[..])).and_then(|_| std::fs::rename(&half, &p));
-            if let Err(e) = written {
-                term::note(&format!("can't keep a picture: {}", e));
-                return Err("the node can't write the picture to its disk");
-            }
+        if !own && self.shared + size > self.share {
+            return Err("this node has no more room for the pictures of others");
+        }
+        self.turn += 1;
+        let mut held = Held { size, data: Some(data), since: now, part, own, turn: self.turn };
+        let dir = if own { self.dir.clone() } else { self.folder_of(OTHERS) };
+        if let (Some(d), Some(data)) = (dir, &held.data) {
+            write(&d, file, data)?;
             held.data = None;
         }
-        self.used += size;
+        *(if own { &mut self.used } else { &mut self.shared }) += size;
         self.held.insert(*file, held);
         Ok(())
     }
 
+    /// Drops those pictures of others that nobody has looked at for the longest time,
+    /// until there is room for so many bytes.
+    fn make_room(&mut self, size: u64) {
+        while self.shared + size > self.share {
+            let oldest = self.held.iter().filter(|h| !h.1.own).min_by_key(|h| h.1.turn).map(|h| *h.0);
+            match oldest {
+                Some(f) => self.drop(&f),
+                None => break,
+            }
+        }
+    }
+
+    /// Keeps somebody else's picture of a token, if the owner wants that.
+    fn adopt(&mut self, file: &H256, data: &Arc<Vec<u8>>, now: u64) {
+        let size = data.len() as u64;
+        if size <= self.share && !self.held.contains_key(file) {
+            self.make_room(size);
+            let _ = self.keep(file, data.clone(), Part::Named, now, false);
+        }
+    }
+
     fn check(&self, data: &[u8]) -> Result<(), &'static str> {
         if self.room == 0 {
-            return Err("this node keeps no pictures: it was started with --images 0");
+            return Err("the picture storage of this node is off");
         }
         if data.len() > LARGEST {
             return Err("the picture is too large: it can have 256 KB");
@@ -249,18 +376,39 @@ impl Images {
     }
 
     /// Takes a file that somebody wants to use as an image. The node keeps it for
-    /// a day, or for good once the registry has it.
+    /// a day, or for good once the chain names it. If it does already, this is the
+    /// file that was missing.
     pub fn offer(&mut self, data: Vec<u8>, now: u64) -> Result<H256, &'static str> {
         self.check(&data)?;
         let file = sha256(&data);
-        if !self.held.contains_key(&file) && !self.waiting.iter().any(|w| w.1 == file) {
-            self.waiting.push_back((now, file, Arc::new(data)));
-            let size = |w: &VecDeque<(u64, H256, Arc<Vec<u8>>)>| w.iter().map(|x| x.2.len()).sum::<usize>();
-            while size(&self.waiting) > WAITING_BYTES || self.waiting.front().is_some_and(|w| w.0 + WAITING_TIME < now) {
-                self.waiting.pop_front();
+        if self.is_shown(&file) {
+            self.keep(&file, Arc::new(data), Part::Named, now, true)?;
+            self.wanted.remove(&file);
+        } else if !self.held.contains_key(&file) && !self.waiting.iter().any(|w| w.1 == file) {
+            if let Some(d) = self.folder_of(WAITING) {
+                write(&d, &file, &data)?;
             }
+            self.waiting.push_back((now, file, Arc::new(data)));
+            self.drop_waiting(now);
         }
         Ok(file)
+    }
+
+    /// Drops the uploads that the chain hasn't named for a day, and the oldest ones if
+    /// there are too many.
+    fn drop_waiting(&mut self, now: u64) {
+        let size = |w: &VecDeque<(u64, H256, Arc<Vec<u8>>)>| w.iter().map(|x| x.2.len()).sum::<usize>();
+        while size(&self.waiting) > WAITING_BYTES || self.waiting.front().is_some_and(|w| w.0 + WAITING_TIME < now) {
+            self.take_waiting(0);
+        }
+    }
+
+    fn take_waiting(&mut self, at: usize) -> Option<Arc<Vec<u8>>> {
+        let (_, file, data) = self.waiting.remove(at)?;
+        if let Some(d) = self.folder_of(WAITING) {
+            let _ = std::fs::remove_file(format!("{}/{}", d, cid::show(&file)));
+        }
+        Some(data)
     }
 
     /// Takes a picture of a collection from the node's owner.
@@ -270,7 +418,7 @@ impl Images {
             return Err("the pictures of a collection are JPEG files");
         }
         let file = sha256(&data);
-        self.keep(&file, Arc::new(data), Part::Draft, now)?;
+        self.keep(&file, Arc::new(data), Part::Draft, now, true)?;
         Ok(file)
     }
 
@@ -291,16 +439,16 @@ impl Images {
         }
         let hash = sha256(&list);
         files.insert(String::from(folder::LIST), (hash, list.len()));
-        self.keep(&hash, Arc::new(list), Part::Draft, now)?;
+        self.keep(&hash, Arc::new(list), Part::Draft, now, true)?;
         let block = folder::block(&files);
         let root = sha256(&block);
-        self.keep(&root, Arc::new(block), Part::Draft, now)?;
+        self.keep(&root, Arc::new(block), Part::Draft, now, true)?;
         Ok(root)
     }
 
     /// Reads which files the chain names, after it has changed. If this node is
     /// up to date, uploads that it hasn't named for a day go.
-    fn follow(&mut self, world: &World, now: u64, is_late: bool) {
+    pub fn follow(&mut self, world: &World, now: u64, is_late: bool) {
         let (memes, images) = match battle::contracts(world) {
             (Some(m), Some(i)) => (m, i),
             _ => return,
@@ -315,20 +463,10 @@ impl Images {
         if self.room == 0 {
             return;
         }
-        let count = battle::images_count(images);
-        // Forks can have changed the latest ones.
-        for i in self.read.min(count).saturating_sub(64)..count {
-            let token = battle::image_token(images, i);
-            if let Some(file) = battle::image_of(Some(images), &token) {
-                if let Some(at) = self.waiting.iter().position(|w| w.1 == file) {
-                    if let Some((.., data)) = self.waiting.remove(at) {
-                        let _ = self.keep(&file, data, Part::Named, now);
-                    }
-                }
-                self.name(&file, Part::Named);
-            }
+        self.read = self.follow_list(world, images, self.read, now);
+        if let Some(replaced) = world.get(&NEW_IMAGES) {
+            self.replaced = self.follow_list(world, replaced, self.replaced, now);
         }
-        self.read = count;
         let count = nft::count(world);
         for i in self.collections.min(count).saturating_sub(16)..count {
             let root = nft::nth(world, i).and_then(|a| nft::folder_of(world, &a));
@@ -347,7 +485,28 @@ impl Images {
             for file in self.held.iter().filter(|h| old(h.1)).map(|h| *h.0).collect::<Vec<_>>() {
                 self.drop(&file);
             }
+            self.drop_waiting(now);
         }
+    }
+
+    /// Reads which pictures a contract has named since the last time, and returns how
+    /// many it has named in all.
+    fn follow_list(&mut self, world: &World, list: &Account, read: u64, now: u64) -> u64 {
+        let count = battle::images_count(list);
+        // Forks can have changed the latest ones.
+        for i in read.min(count).saturating_sub(64)..count {
+            let token = battle::image_token(list, i);
+            if let Some(file) = battle::picture(world, &token) {
+                self.shown.insert(token, file);
+                if let Some(at) = self.waiting.iter().position(|w| w.1 == file) {
+                    if let Some(data) = self.take_waiting(at) {
+                        let _ = self.keep(&file, data, Part::Named, now, true);
+                    }
+                }
+                self.name(&file, Part::Named);
+            }
+        }
+        count
     }
 
     fn name(&mut self, file: &H256, part: Part) {
@@ -374,6 +533,7 @@ impl Images {
     /// A picture that the chain names. If it isn't here, it may be soon.
     pub fn picture(&mut self, file: &H256, now: u64) -> Found<Arc<Vec<u8>>> {
         if let Some(d) = self.get(file) {
+            self.adopt(file, &d, now);
             return Found::Here(d);
         }
         self.want(file, What::Picture(Codec::Raw), None, now);
@@ -462,8 +622,8 @@ impl Images {
     /// Takes a file that somebody else sent, if it is one of those that are wanted.
     pub fn receive(&mut self, data: Vec<u8>) {
         let file = sha256(&data);
-        let what = match self.wanted.get(&file) {
-            Some(w) => w.what,
+        let (what, is_of_token, asked) = match self.wanted.get(&file) {
+            Some(w) => (w.what, matches!(w.what, What::Picture(Codec::Raw)) && w.within.is_none(), w.asked),
             None => return,
         };
         let good = match what {
@@ -481,7 +641,11 @@ impl Images {
         self.wanted.remove(&file);
         self.turn += 1;
         self.cached += data.len();
-        self.cache.insert(file, (self.turn, Arc::new(data)));
+        let data = Arc::new(data);
+        self.cache.insert(file, (self.turn, data.clone()));
+        if is_of_token {
+            self.adopt(&file, &data, asked);
+        }
         while self.cached > CACHE {
             let oldest = self.cache.iter().min_by_key(|c| c.1.0).map(|c| *c.0);
             match oldest.and_then(|f| self.cache.remove(&f)) {
@@ -512,13 +676,34 @@ impl Images {
     /// How many uploads there are and how many bytes they take, and how many bytes
     /// of other files are in memory.
     pub fn sums(&self) -> (usize, u64, u64) {
-        (self.held.len(), self.used, self.cached as u64)
+        (self.held.values().filter(|h| h.own).count(), self.used, self.cached as u64)
+    }
+
+    /// How many pictures of others this node keeps, and how many bytes they take.
+    pub fn sums_of_others(&self) -> (usize, u64) {
+        (self.held.values().filter(|h| !h.own).count(), self.shared)
     }
 }
 
 /// Whether the chain names this picture for a token.
 pub fn is_named(world: &World, file: &H256, token: &Address) -> bool {
-    battle::image_of(world.get(&IMAGES), token) == Some(*file)
+    battle::picture(world, token) == Some(*file)
+}
+
+/// Whether this node can take pictures of tokens: it has room for them and is a node
+/// of IPFS, so that others can get them. A local chain has no others.
+pub fn can_take(node: &Node) -> bool {
+    let is_alone = node.chain.lock().unwrap().config.name == "dev";
+    let is_on = is_alone || node.ipfs.lock().unwrap().on;
+    is_on && node.images.lock().unwrap().room > 0
+}
+
+/// Takes an upload, if it can get to others from here.
+pub fn offer(node: &Node, data: Vec<u8>) -> Result<H256, &'static str> {
+    if !can_take(node) {
+        return Err("the picture storage of this node is off");
+    }
+    node.images.lock().unwrap().offer(data, crate::chain::now())
 }
 
 /// Follows the chain, and asks other nodes for what somebody wants to see.
@@ -674,6 +859,93 @@ mod tests {
         assert_eq!(i.picture(&file, 0), Found::Not);
         i.receive(png(6, 100));
         assert!(i.due(0).is_empty() && !i.has(&file) && i.sums() == (0, 0, 0));
+    }
+
+    fn folder(name: &str) -> String {
+        format!("{}/yin-{}-{}", std::env::temp_dir().display(), name, std::process::id())
+    }
+
+    #[test]
+    fn an_upload_outlives_a_restart() {
+        let dir = folder("waiting");
+        let world = crate::config::Config::dev(1, 12, 0).genesis_world();
+        let now = crate::chain::now();
+        let mut i = Images::new(Some(dir.clone()), 1);
+        let file = i.offer(png(1, 3000), now).unwrap();
+        let path = format!("{}/{}/{}", dir, WAITING, cid::show(&file));
+        assert!(std::path::Path::new(&path).exists());
+        let mut again = Images::new(Some(dir.clone()), 1);
+        assert_eq!(again.get(&file), Some(Arc::new(png(1, 3000))));
+        assert!(!again.is_listed(&file) && again.sums() == (0, 0, 0));
+        // It goes after a day, but not while the node still loads the chain.
+        again.follow(&world, now + 2 * WAITING_TIME, true);
+        assert!(again.has(&file));
+        again.follow(&world, now + 2 * WAITING_TIME, false);
+        assert!(!again.has(&file) && !std::path::Path::new(&path).exists());
+        // What isn't what its name says is nothing.
+        std::fs::write(&path, b"half").unwrap();
+        assert!(!Images::new(Some(dir.clone()), 1).has(&file) && !std::path::Path::new(&path).exists());
+        std::fs::remove_dir(format!("{}/{}", dir, WAITING)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_the_chain_names_can_come_back() {
+        let mut i = Images::new(None, 1);
+        let file = sha256(&png(1, 100));
+        i.shown.insert([1; 20], file);
+        assert_eq!(i.picture(&file, 0), Found::Loading);
+        assert_eq!(i.offer(png(1, 100), 5), Ok(file));
+        // It is for everybody at once, and nobody is asked for it any more.
+        assert!(i.is_listed(&file) && i.listed() == [file] && i.waiting.is_empty() && i.wanted.is_empty());
+    }
+
+    #[test]
+    fn the_owner_can_keep_the_pictures_of_others() {
+        let dir = folder("others");
+        let others = format!("{}/{}", dir, OTHERS);
+        let on_disk = || std::fs::read_dir(&others).map_or(0, |d| d.count());
+        let mut i = Images::new(Some(dir.clone()), 4);
+        let get = |i: &mut Images, n: u8| {
+            let file = sha256(&png(n, LARGEST));
+            i.picture(&file, 0);
+            i.receive(png(n, LARGEST));
+            file
+        };
+        // Usually it keeps none.
+        let first = get(&mut i, 1);
+        assert!(i.has(&first) && !i.is_listed(&first) && on_disk() == 0);
+        // From then on, it also keeps what is in memory already and is looked at.
+        i.set_share(1);
+        assert!(matches!(i.picture(&first, 1), Found::Here(_)));
+        assert!(i.is_listed(&first) && i.listed() == [first] && on_disk() == 1);
+        let rest: Vec<H256> = (2..=4).map(|n| get(&mut i, n)).collect();
+        assert_eq!((i.sums_of_others(), i.sums().0), ((4, 1 << 20), 0));
+        // The one that was of no use for the longest time makes room for the next.
+        assert!(i.get(&first).is_some());
+        let last = get(&mut i, 5);
+        assert!(!i.is_listed(&rest[0]) && i.is_listed(&first) && i.is_listed(&last) && on_disk() == 4);
+        // Files of a collection are never kept.
+        let inside = sha256(&jpeg(9, 100));
+        i.want(&inside, What::Picture(Codec::Raw), Some([9; 32]), 0);
+        i.receive(jpeg(9, 100));
+        assert!(i.has(&inside) && !i.is_listed(&inside));
+        // If the owner uploads one of them, it is theirs.
+        i.shown.insert([1; 20], last);
+        i.offer(png(5, LARGEST), 2).unwrap();
+        assert_eq!((i.sums().0, i.sums_of_others().0, on_disk()), (1, 3, 3));
+
+        // After a restart they are still here, but for everybody only once the chain
+        // names them, and not without room for them.
+        let mut again = Images::new(Some(dir.clone()), 4);
+        assert_eq!((again.sums_of_others().0, again.get(&first)), (0, None));
+        again.set_share(1);
+        assert!(again.sums_of_others() == (3, 3 * LARGEST as u64) && again.get(&first).is_some() && !again.is_listed(&first));
+        again.name(&first, Part::Named);
+        assert!(again.is_listed(&first));
+        again.set_share(0);
+        assert!(!again.is_listed(&first) && !again.has(&first) && on_disk() == 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
